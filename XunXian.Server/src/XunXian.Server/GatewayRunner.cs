@@ -1,3 +1,4 @@
+using XunXian.Gameplay.Inventory;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Session;
@@ -20,12 +21,12 @@ public sealed record GatewayOptions(
     ushort? SceneId,
     double SightRadius,
     bool SpawnSentry,
-    bool ShowHelp, int[]? LinePorts = null, string? SceneNavigationPath = null);
+    bool ShowHelp, int[]? LinePorts = null, string? SceneNavigationPath = null, int ServerType = 0);
 
 public static class GatewayRunner
 {
     public const string Usage =
-        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--scene-navigation <area-dir>] [--sight-radius 60] [--spawn-sentry]";
+        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--scene-navigation <area-dir>] [--server-type <type>] [--sight-radius 60] [--spawn-sentry]";
 
     public static GatewayOptions ParseOptions(string[] args)
     {
@@ -37,6 +38,7 @@ public static class GatewayRunner
         string? dpkPath = null;
         ushort? sceneId = null;
         string? sceneNavigationPath = null;
+        int serverType = 0;
         double sightRadius = 60.0;
         bool spawnSentry = false;
         bool showHelp = false;
@@ -76,6 +78,10 @@ public static class GatewayRunner
                 case "--scene-navigation" when i + 1 < args.Length:
                     sceneNavigationPath = args[++i];
                     break;
+                case "--server-type" when i + 1 < args.Length:
+                    if (!int.TryParse(args[++i], out serverType) || serverType < 0)
+                        throw new ArgumentException("invalid --server-type");
+                    break;
                 case "--sight-radius" when i + 1 < args.Length:
                     if (!double.TryParse(args[++i], out sightRadius) || !double.IsFinite(sightRadius) || sightRadius <= 0)
                         throw new ArgumentException("invalid --sight-radius");
@@ -92,7 +98,7 @@ public static class GatewayRunner
         if (sceneNavigationPath != null && !sceneId.HasValue)
             throw new ArgumentException("--scene-navigation requires --scene-id");
         return new GatewayOptions(host, port, saveDir, worldRoot, dpkPath, sceneId, sightRadius, spawnSentry, showHelp,
-            lines.ToArray(), sceneNavigationPath);
+            lines.ToArray(), sceneNavigationPath, serverType);
     }
 
     public static int Run(string[] args)
@@ -108,6 +114,7 @@ public static class GatewayRunner
         ResidentSceneService? sceneService = null;
         GameplayRuntime? gameplay = null;
         ItemUseRuntime? itemUseRuntime = null;
+        ResourceCatalog? dpkCatalog = null;
         TableManager? dpkTables = null;
         SkillCatalog? dpkSkills = null;
         TrialCombatEngine? trialCombat = null;
@@ -126,7 +133,9 @@ public static class GatewayRunner
 
         if (!string.IsNullOrWhiteSpace(opts.DpkPath))
         {
-            dpkTables = ResourceCatalog.Read(opts.DpkPath).OpenTableManager([
+            dpkCatalog = ResourceCatalog.Read(opts.DpkPath);
+            dpkTables = dpkCatalog.OpenTableManager([
+                StarterInventory.BoxTable,
                 KnownTableIds.Item,
                 KnownTableIds.Model,
                 KnownTableIds.Career,
@@ -199,6 +208,12 @@ public static class GatewayRunner
             var entryNavigation = opts.SceneNavigationPath != null ? SceneNavigation.Load(opts.SceneNavigationPath) : null;
             if (entryNavigation != null && opts.SceneId is ushort navigationScene)
                 server.Handlers.Lobby.EntryNavigation = (navigationScene, entryNavigation);
+            if (entryNavigation != null && dpkCatalog != null && dpkTables != null)
+            {
+                var setup = LoadCharacterSetup(dpkCatalog, dpkTables, opts, entryNavigation);
+                server.Handlers.Lobby.CharacterSetup = setup;
+                Console.WriteLine(FormattableString.Invariant($"CREATION READY type={opts.ServerType} scene={setup.SceneId} position=({setup.Position.X},{setup.Position.Y},{setup.Position.Z})"));
+            }
 
             if (opts.SpawnSentry)
             {
@@ -246,6 +261,29 @@ public static class GatewayRunner
             }
             resources?.Dispose();
         }
+    }
+
+    private static NewCharacterSetup LoadCharacterSetup(ResourceCatalog catalog, TableManager tables,
+        GatewayOptions opts, SceneNavigation navigation)
+    {
+        const int InitialSceneTable = 137, SceneTable = 123, SceneStartMarkerColumn = 16;
+        if (!ushort.TryParse(catalog.Lookup(InitialSceneTable, opts.ServerType, 1).Text, out ushort sceneId) || sceneId == 0)
+            throw new InvalidDataException($"no initial scene configured for server type {opts.ServerType}");
+
+        var map = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(opts.SceneNavigationPath!)))!;
+        var sceneDirectory = catalog.Lookup(SceneTable, sceneId, 0).Text;
+        if (opts.SceneId != sceneId || !string.Equals(Path.GetFileName(map), sceneDirectory, StringComparison.Ordinal))
+            throw new InvalidDataException($"configured initial scene {sceneId} requires navigation for {sceneDirectory}");
+
+        var alias = catalog.Lookup(SceneTable, sceneId, SceneStartMarkerColumn).Text;
+        var markers = new RefreshMarkers(File.ReadAllText(Path.Combine(map, "mark.xml")));
+        if (string.IsNullOrEmpty(alias) || markers.Group(alias) is not [RefreshMarker marker] ||
+            navigation.ResolveEntry(marker) is not { } placement)
+            throw new InvalidDataException($"scene {sceneId} has no unique navigable start marker {alias}");
+
+        var position = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
+        return new(sceneId, position, new TableSet(tables, new Dictionary<int, int>(),
+            new Dictionary<string, string>(), new Dictionary<int, IReadOnlyList<string>>()));
     }
 
     private static IDisposable RunHostBlocking(

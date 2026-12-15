@@ -33,5 +33,5 @@ public sealed class RefreshMarkers
         return new(alias,xyz[0],xyz[1],xyz[2],yaw);
     }
 
-    internal IReadOnlyList<RefreshMarker?> Group(string alias) => groups.TryGetValue(alias,out var values) ? values : [];
+    public IReadOnlyList<RefreshMarker?> Group(string alias) => groups.TryGetValue(alias,out var values) ? values : [];
 }

@@ -27,6 +27,7 @@ public sealed class LobbyPacketHandler
     private int nextTransactionId = 1000;
 
     public (ushort SceneId, SceneNavigation Navigation)? EntryNavigation { private get; set; }
+    public NewCharacterSetup? CharacterSetup { private get; set; }
 
     private static void LogEntry(GatewayPeerSession session, FormattableString detail)
     {
@@ -137,19 +138,26 @@ public sealed class LobbyPacketHandler
                     deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x01]));
                     return deliveries;
                 }
-                session.CharacterName = req.Name;
-                session.Appearance = (req.Model, 0, req.Career);
-                if (session.SceneId == 0) session.SceneId = 80;
-                if (session.GzsIndex == 0) session.GzsIndex = req.Line;
-                var blob = GatewayLobby.FixturePlayerData(
-                    session.CharacterId,
-                    session.AccountId,
-                    session.CharacterName,
-                    session.SceneId,
-                    session.GzsIndex,
-                    (session.Position.X, session.Position.Y, session.Position.Z),
-                    session.Appearance);
-                controlPlane.WriteSave(session.CharacterId.ToString(), blob);
+                if (CharacterSetup == null || controlPlane.ReadSave(session.CharacterId.ToString()) != null)
+                {
+                    LogEntry(session, $"creation rejected: missing starter configuration or occupied character slot");
+                    deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x01]));
+                    return deliveries;
+                }
+
+                byte[] blob;
+                try
+                {
+                    blob = CharacterSetup.Create(session.CharacterId, session.AccountId, req.Name, req.Line, req.Model, req.Career);
+                    controlPlane.WriteSave(session.CharacterId.ToString(), blob);
+                }
+                catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
+                {
+                    LogEntry(session, $"creation failed: {error.Message}");
+                    deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x01]));
+                    return deliveries;
+                }
+                HydrateSessionFromSave(session, blob);
                 deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x00]));
                 deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, blob, originalClient: session.OriginalClient)));
                 return deliveries;
@@ -205,6 +213,22 @@ public sealed class LobbyPacketHandler
             if (session.AutoId == 0) session.AutoId = session.PeerSlot + 1;
 
             var blob = LoadOrCreateCharacterBlob(session);
+            bool initialized = false;
+            if (session.OriginalClient && CharacterSetup != null)
+            {
+                try
+                {
+                    var prepared = CharacterSetup.InitializeIncompleteSave(blob);
+                    initialized = !ReferenceEquals(prepared, blob);
+                    blob = prepared;
+                }
+                catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
+                {
+                    LogEntry(session, $"starter initialization failed: {error.Message}");
+                    deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(2, 0)));
+                    return deliveries;
+                }
+            }
             HydrateSessionFromSave(session, blob);
             LogEntry(session, $"start scene={session.SceneId} line={session.GzsIndex} position=({session.Position.X},{session.Position.Y},{session.Position.Z})");
             if (session.OriginalClient && EntryNavigation is { } navigation && navigation.SceneId == session.SceneId)
@@ -228,6 +252,12 @@ public sealed class LobbyPacketHandler
                         [3] = session.Position.Z,
                     }));
                 LogEntry(session, $"start navigation=0x{session.AreaId:X16} resolvedPosition=({session.Position.X},{session.Position.Y},{session.Position.Z})");
+            }
+            if (initialized)
+            {
+                controlPlane.WriteSave(session.CharacterId.ToString(), blob);
+                var inventory = SavedInventory.Read(blob);
+                LogEntry(session, $"initialized starter save level={session.Appearance.Level} items={inventory.Units.Count} boxes={inventory.Capacities.Count}");
             }
             session.InWorld = true;
             var activeScene = ResolveScene((ushort)session.SceneId, (byte)session.GzsIndex);
