@@ -417,11 +417,23 @@ public sealed partial class CombatPacketHandler
                 ? new Vec3F(2411.43f, 14.0f, 1292.02f)
                 : new Vec3F(0f, 0f, 0f);
 
+        ulong navigationId = 1;
+        if (session.Navigation is { } navigation)
+        {
+            var landing = navigation.ResolveEntry(new RefreshMarker("revival", portal.X, portal.Y, portal.Z, "0"));
+            if (landing == null) return [];
+            portal = new Vec3F((float)landing.Point.X, (float)landing.Height, (float)landing.Point.Z);
+            navigationId = landing.NavigationId;
+        }
+
         session.CombatHealth = Math.Max(1, session.MaxHealth / 5);
-        session.CombatMana = Math.Max(1, session.MaxMana / 5);
+        session.CombatMana = session.MaxMana / 5;
         session.Stamina = Math.Max(1, session.MaxStamina / 5);
         session.DeadAreaId = 0;
         session.Position = portal;
+        session.AreaId = navigationId;
+        if (session.ActiveScene is { } activeScene && session.SceneMember is { } member)
+            activeScene.Move(member, activeScene.Revision(member), session.NextOperationId++, portal.X, portal.Y, portal.Z);
         session.LastCombatMs = Environment.TickCount64;
 
         var save = ReadPlayerSave(session);
@@ -446,7 +458,7 @@ public sealed partial class CombatPacketHandler
 
         return
         [
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeRevivalMove((ushort)session.AutoId, portal.X, portal.Y, portal.Z, 1)),
+            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeRevivalMove((ushort)session.AutoId, portal.X, portal.Y, portal.Z, navigationId)),
             new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeRevivalClear((ushort)session.AutoId)),
             new OutboundDelivery(session, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, session.CombatHealth)),
             new OutboundDelivery(session, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Mana, session.CombatMana)),

@@ -88,6 +88,16 @@ public static class GatewayWorldEntry
         return buf;
     }
 
+    public static byte[] EncodeSkillStop(ushort actor, ushort yaw)
+    {
+        var packet = new byte[15];
+        packet[0] = 0x71;
+        packet[1] = 0x87;
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(2), actor);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(13), yaw);
+        return packet;
+    }
+
     public static byte[] EncodeLoadData(ReadOnlySpan<byte> playerData, byte mode, byte flag, int value)
     {
         var buf = new byte[9 + playerData.Length];

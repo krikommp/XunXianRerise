@@ -48,8 +48,10 @@ public sealed partial class CombatPacketHandler
     private IReadOnlyList<OutboundDelivery> BeginOnlineCast(GatewayPeerSession peer, WorldSkillTaskCommand request,
         IReadOnlyCollection<GatewayPeerSession> peers, double sight)
     {
-        if (!peer.InWorld || peer.CombatHealth <= 0 || peer.OnlineCast != null || onlineSkills == null ||
-            ReadPlayerSave(peer) is not { } save) return [];
+        if (!peer.InWorld || peer.OnlineCast != null || onlineSkills == null || ReadPlayerSave(peer) is not { } save)
+            return [];
+        if (peer.CombatHealth <= 0 || peer.DeadAreaId != 0)
+            return RejectSkill(peer, request.SkillId, "caster is dead");
         int rank = SavedSkills.ReadPlayerSkills(save).GetValueOrDefault(request.SkillId);
         if (rank <= 0) return RejectSkill(peer, request.SkillId, "skill not learned");
 
@@ -111,7 +113,8 @@ public sealed partial class CombatPacketHandler
         packet[0] = 0x71;
         packet[1] = 0xBA;
         BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(3), code);
-        return [new(peer, 0, packet)];
+        if (peer.OnlineCast != null) return [new(peer, 0, packet)];
+        return [new(peer, 0, packet), new(peer, 0, GatewayWorldEntry.EncodeSkillStop((ushort)peer.AutoId, peer.Yaw))];
     }
 
     private static IEnumerable<GatewayPeerSession> Viewers(GatewayPeerSession peer,
