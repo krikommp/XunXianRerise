@@ -49,7 +49,9 @@ internal sealed class DpkDirectory
         return result;
     }
 
+    internal IReadOnlyDictionary<string, int> Entries => entries;
     internal bool Contains(string member) => entries.ContainsKey(member.Replace('\\','/'));
+    internal byte[] ReadBlock(int block) => DpkPackage.Read(file, block);
     internal byte[] Read(string member) => entries.TryGetValue(member.Replace('\\','/'),out int block)
         ? DpkPackage.Read(file,block) : throw new FileNotFoundException("missing DPK entry",member);
 }
