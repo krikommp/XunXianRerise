@@ -12,13 +12,17 @@ public sealed partial class CombatPacketHandler
     private static readonly bool TraceSkills = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_WORLD") == "1";
     internal sealed record Target(GatewayPeerSession? Player, GatewayNpcEntity? Npc)
     {
+        private readonly int? npcObjectId = Npc?.ObjectId;
         public Vec3F Position => Player?.Position ?? Npc!.Position;
         public bool Present(GatewayPeerSession source) => Player is { InWorld: true, CombatHealth: > 0 }
             ? Player.SceneId == source.SceneId
-            : Npc is { Actor.IsAlive: true } && Npc.SceneId == source.SceneId;
+            : Npc is { Actor.IsAlive: true } && Npc.ObjectId == npcObjectId && Npc.SceneId == source.SceneId;
     }
 
     internal sealed record OnlineCast(TimedSkillCast Clock, int Scene, ushort Skill, double Sight, Target? Target);
+    internal sealed record SkillApproach(WorldSkillTaskCommand Request, Target Target, GroundMotion Motion,
+        RefreshPlacement Destination, double Sight);
+    internal sealed record ProjectileImpact(Target Target, CastContact Hit, ushort Skill, int Scene, double Due, double Sight);
     internal sealed record PeriodicRage(ushort Group, double Next, double End, int Interval, int Amount);
     private OnlineSkillRules? onlineSkills;
 
@@ -59,6 +63,9 @@ public sealed partial class CombatPacketHandler
             p.SceneId == peer.SceneId && p.CombatHealth > 0);
         var npc = FindVisibleNpc(peer, request.TargetId, sight);
         Target? target = targetPeer != null || npc != null ? new(targetPeer, npc) : null;
+        if (peer.SkillApproach?.Request is { } walking && walking.SkillId == request.SkillId && walking.TargetId == request.TargetId)
+            return [];
+        peer.SkillApproach = null;
         CastProgram program;
         try
         {
@@ -69,8 +76,6 @@ public sealed partial class CombatPacketHandler
             if (program.RequiresTarget)
             {
                 if (target == null) return RejectSkill(peer, request.SkillId, "target unavailable", 0x94);
-                if (Vec3F.DistanceXZ(peer.Position, target.Position) > program.Reach + TargetRadii(peer, target))
-                    return RejectSkill(peer, request.SkillId, "target out of cast range", 0x8A);
                 _ = DamageFor(peer, target, program.Effects.OfType<CastContact>().First(), save);
             }
         }
@@ -88,6 +93,13 @@ public sealed partial class CombatPacketHandler
                 return RejectSkill(peer, request.SkillId, "insufficient resources");
 
         double start = now / 1000.0;
+        if (program.RequiresTarget && target != null)
+        {
+            float reach = program.Reach + TargetRadii(peer, target);
+            if (Vec3F.DistanceXZ(peer.Position, target.Position) > reach)
+                return program.AutoApproach && TryBeginApproach(peer, request, target, reach, start, sight, peers) is { } move
+                    ? move : RejectSkill(peer, request.SkillId, "target out of cast range", 0x8A);
+        }
         peer.OnlineCast = new(new TimedSkillCast(program, start), peer.SceneId, request.SkillId, sight,
             program.RequiresTarget ? target : null);
         var packet = GatewayWorldEntry.EncodeSkillStart((ushort)peer.AutoId, request.SkillId,
@@ -127,8 +139,26 @@ public sealed partial class CombatPacketHandler
         if (peer.CombatHealth <= 0)
         {
             peer.OnlineCast = null;
+            peer.SkillApproach = null;
+            peer.SkillProjectiles.Clear();
             peer.SkillRageStates.Clear();
             return;
+        }
+        AdvanceSkillApproach(peer, peers, now, deliveries);
+        foreach (var impact in peer.SkillProjectiles.Where(impact => impact.Due <= now).ToArray())
+        {
+            peer.SkillProjectiles.Remove(impact);
+            if (peer.SceneId != impact.Scene || !impact.Target.Present(peer) || ReadPlayerSave(peer) is not { } save) continue;
+            var viewers = Viewers(peer, peers, impact.Sight).ToArray();
+            try
+            {
+                ApplyOnlineHit(peer, impact.Target, DamageFor(peer, impact.Target, impact.Hit, save), viewers, now, deliveries);
+                if (TraceSkills) Console.WriteLine($"{DateTimeOffset.Now:O} CAST projectile impact peer={peer.PeerSlot} skill={impact.Skill}");
+            }
+            catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
+            {
+                deliveries.AddRange(RejectSkill(peer, impact.Skill, error.Message));
+            }
         }
         if (peer.OnlineCast is { } cast)
         {
@@ -179,7 +209,14 @@ public sealed partial class CombatPacketHandler
                     if (!AddSkillState(peer, state, now, viewers, deliveries)) return false;
                     break;
                 case CastContact hit when target != null:
-                    if (target.Present(peer) && Vec3F.DistanceXZ(peer.Position, target.Position) <= hit.Reach)
+                    if (!target.Present(peer)) break;
+                    float distance = Vec3F.DistanceXZ(peer.Position, target.Position);
+                    if (hit.TravelPerStep > 0)
+                    {
+                        double travel = Math.Max(1, Math.Truncate(distance / hit.TravelPerStep)) * (WorldClock.StepMs / 1000d);
+                        peer.SkillProjectiles.Add(new(target, hit, cast.Skill, cast.Scene, now + travel, cast.Sight));
+                    }
+                    else if (distance <= hit.Reach + TargetRadii(peer, target))
                         ApplyOnlineHit(peer, target, DamageFor(peer, target, hit, save), viewers, now, deliveries);
                     break;
             }

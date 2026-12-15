@@ -481,6 +481,11 @@ public sealed partial class CombatPacketHandler
         {
             if (npc.Actor.IsAlive)
             {
+                if (npcCasts.TryGetValue(npc, out var activeCast))
+                {
+                    AdvanceNpcCast(npc, activeCast, nowSec, sightRadius, peersInWorld, deliveries);
+                    continue;
+                }
                 if (fieldEngine == null || npc.Actor.ThreatTargets.Count == 0) continue;
                 var step = fieldEngine.StepAi(
                     npc.Actor,
@@ -491,6 +496,11 @@ public sealed partial class CombatPacketHandler
                 if (step.State == "cast" && step.SelectedTargetId.HasValue && step.SelectedSkillId.HasValue &&
                     byAutoId.TryGetValue(step.SelectedTargetId.Value, out var targetPeer) && targetPeer.CombatHealth > 0)
                 {
+                    if (onlineSkills != null && targetPeer.OriginalClient)
+                    {
+                        BeginNpcCast(npc, targetPeer, step.SelectedSkillId.Value, nowSec, sightRadius, peersInWorld, deliveries);
+                        continue;
+                    }
                     int dmg = Math.Max(1, npc.Actor.Profile.BaseAttack);
                     targetPeer.CombatHealth = Math.Max(0, targetPeer.CombatHealth - dmg);
                     targetPeer.LastCombatMs = nowMs;
@@ -535,6 +545,7 @@ public sealed partial class CombatPacketHandler
             }
             else if (fieldEngine != null && npc.Actor.DeadUntil.HasValue && nowSec >= npc.Actor.DeadUntil.Value)
             {
+                npcCasts.Remove(npc);
                 int oldId = npc.ObjectId;
                 bool sendOldRemove = !npc.CorpseRemoved;
                 int newId = AllocateActorId();

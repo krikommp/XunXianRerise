@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using XunXian.Gameplay.Skills;
 
 namespace XunXian.Gateway.Session;
 
@@ -298,6 +299,21 @@ public static class GatewayWorldEntry
         buf[0] = 0x71; buf[1] = 0xBA; buf[2] = 7;
         BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), corpseAutoId);
         return buf;
+    }
+
+    public static byte[] EncodeGroundMove(ushort actor, byte mode, Vec3F point, ulong navigation, float speed)
+    {
+        var packet = new byte[29];
+        packet[0] = 0x71;
+        packet[1] = 0x81;
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(2), actor);
+        packet[4] = mode;
+        BinaryPrimitives.WriteSingleLittleEndian(packet.AsSpan(5), point.X);
+        BinaryPrimitives.WriteSingleLittleEndian(packet.AsSpan(9), point.Y);
+        BinaryPrimitives.WriteSingleLittleEndian(packet.AsSpan(13), point.Z);
+        BinaryPrimitives.WriteUInt64LittleEndian(packet.AsSpan(17), navigation);
+        BinaryPrimitives.WriteSingleLittleEndian(packet.AsSpan(25), speed);
+        return packet;
     }
 
     public static byte[] EncodeRevivalMove(ushort actorAutoId, float x, float y, float z, ulong navId)

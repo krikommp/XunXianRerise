@@ -35,6 +35,8 @@ public sealed class GatewayPeerSession
     internal HashSet<int> VisibleNpcs { get; } = [];
     internal RageClock RageClock { get; set; } = new();
     internal CombatPacketHandler.OnlineCast? OnlineCast { get; set; }
+    internal CombatPacketHandler.SkillApproach? SkillApproach { get; set; }
+    internal List<CombatPacketHandler.ProjectileImpact> SkillProjectiles { get; } = [];
     internal Dictionary<ushort, CombatPacketHandler.PeriodicRage> SkillRageStates { get; } = [];
     public int AutoId { get; set; }
     public bool OriginalClient { get; set; }

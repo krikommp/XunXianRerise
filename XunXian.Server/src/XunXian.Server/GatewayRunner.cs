@@ -142,7 +142,8 @@ public static class GatewayRunner
                 KnownTableIds.GlobalSetting,
                 KnownTableIds.Drop,
                 GatewayWorldEntry.PlayerAttributeTable,
-                33, 82, 88, 204, 205, 209,
+                33, 82, 83, 88, 204, 205, 206, 209,
+                .. MethodUnitIndex.MethodUnitInputs,
                 .. SkillCatalog.GroupTables.SelectMany(group => new[] { group, group + 1, group + 2 }),
             ]);
             dpkSkills = new SkillCatalog(dpkTables);

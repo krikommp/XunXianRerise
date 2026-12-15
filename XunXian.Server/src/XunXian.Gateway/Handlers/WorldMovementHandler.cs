@@ -27,8 +27,10 @@ public sealed class WorldMovementHandler
         var deliveries = new List<OutboundDelivery>();
         var task = NativeAppCodecs.DecodeWorldTask(body);
         var activeScene = session.ActiveScene ?? scene;
+        if (task.Task == 0) session.SkillApproach = null;
         if (task.Task == 4)
         {
+            session.SkillApproach = null;
             var position = new Vec3F(task.X, task.Y, task.Z);
             ulong area = task.AreaId;
             if (session.OriginalClient && session.Navigation is { } navigation)

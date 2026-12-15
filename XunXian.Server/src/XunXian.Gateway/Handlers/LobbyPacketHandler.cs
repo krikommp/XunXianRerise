@@ -335,6 +335,8 @@ public sealed class LobbyPacketHandler
         session.RecoverySecond = null;
         session.Yaw = 0;
         session.OnlineCast = null;
+        session.SkillApproach = null;
+        session.SkillProjectiles.Clear();
         session.SkillRageStates.Clear();
         session.ActiveStates.Clear();
         deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsEndGameReply(true)));
@@ -353,6 +355,9 @@ public sealed class LobbyPacketHandler
         movement.RemoveFromSight(session, allPeers, deliveries);
 
         session.SceneId = targetSceneId;
+        session.OnlineCast = null;
+        session.SkillApproach = null;
+        session.SkillProjectiles.Clear();
         session.Navigation = EntryNavigation is { } navigation && navigation.SceneId == targetSceneId
             ? navigation.Navigation : null;
         session.Position = targetPos;
