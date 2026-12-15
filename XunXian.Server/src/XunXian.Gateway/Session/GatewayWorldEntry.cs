@@ -1,0 +1,177 @@
+using System.Buffers.Binary;
+using System.Text;
+
+namespace XunXian.Gateway.Session;
+
+public static class GatewayWorldEntry
+{
+    private static readonly Encoding GbkEncoding = CodePagesEncodingProvider.Instance.GetEncoding(936)
+        ?? CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
+
+    public const int PlayerAttributeTable = 22;
+
+    public static byte[] EncodePlayerAttribute(ushort index, int value)
+    {
+        var buf = new byte[8];
+        buf[0] = 0x71; buf[1] = 0xB6;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), index);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(4, 4), value);
+        return buf;
+    }
+
+    public static byte[] EncodePlayerBitFlag(ushort index, bool enabled)
+    {
+        var buf = new byte[6];
+        buf[0] = 0x71; buf[1] = 0xB7; buf[2] = 5;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), index);
+        buf[5] = enabled ? (byte)1 : (byte)0;
+        return buf;
+    }
+
+    public static byte[] EncodeEquipmentAppearance(ushort objectAutoId, byte slot, ushort model)
+    {
+        var buf = new byte[7];
+        buf[0] = 0x71; buf[1] = 0x89;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), objectAutoId);
+        buf[4] = (byte)(slot << 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), model);
+        return buf;
+    }
+
+    public static byte[] EncodeFightStatus(ushort objectAutoId, bool active)
+    {
+        var buf = new byte[19];
+        buf[0] = 0x71; buf[1] = 0x85;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), objectAutoId);
+        buf[4] = 1;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), active ? (ushort)1 : (ushort)0);
+        return buf;
+    }
+
+    public static byte[] EncodeSwordState(ushort objectAutoId, ushort group, ushort serial, bool remove, int duration = -1, int tip = 0)
+    {
+        if (remove)
+        {
+            var buf = new byte[9];
+            buf[0] = 0x71; buf[1] = 0x8F;
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), objectAutoId);
+            buf[4] = 1;
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), group);
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(7, 2), serial);
+            return buf;
+        }
+        var add = new byte[25];
+        add[0] = 0x71; add[1] = 0x8F;
+        BinaryPrimitives.WriteUInt16LittleEndian(add.AsSpan(2, 2), objectAutoId);
+        add[4] = 0;
+        BinaryPrimitives.WriteUInt16LittleEndian(add.AsSpan(5, 2), group);
+        BinaryPrimitives.WriteUInt16LittleEndian(add.AsSpan(7, 2), serial);
+        BinaryPrimitives.WriteInt32LittleEndian(add.AsSpan(17, 4), duration);
+        BinaryPrimitives.WriteInt32LittleEndian(add.AsSpan(21, 4), tip);
+        return add;
+    }
+
+    public static byte[] EncodeSkillStart(ushort actor, ushort skill, ushort target, byte method, uint seed, ushort yaw, float x, float z, ulong navigation)
+    {
+        var buf = new byte[32];
+        buf[0] = 0x71; buf[1] = 0x88;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), actor);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(4, 2), skill);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(6, 2), target);
+        buf[8] = method;
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(9, 4), seed);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(13, 2), yaw);
+        BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(15, 4), x);
+        BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(19, 4), z);
+        BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(23, 8), navigation);
+        return buf;
+    }
+
+    public static byte[] EncodeLoadData(ReadOnlySpan<byte> playerData, byte mode, byte flag, int value)
+    {
+        var buf = new byte[9 + playerData.Length];
+        buf[0] = 0x71; buf[1] = 0xC9; buf[2] = 0; buf[3] = mode; buf[4] = flag;
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(5, 4), value);
+        playerData.CopyTo(buf.AsSpan(9));
+        return buf;
+    }
+
+    public static byte[] EncodeSceneInit(ushort sceneId, ushort sceneAutoId, ushort objectAutoId, float x, float z, uint gameTime)
+    {
+        if (!float.IsFinite(x) || !float.IsFinite(z))
+            throw new ArgumentException("scene init coordinates must be finite");
+        var buf = new byte[21];
+        buf[0] = 0x71; buf[1] = 0xCA; buf[2] = 0;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), sceneId);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), sceneAutoId);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(7, 2), objectAutoId);
+        BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(9, 4), x);
+        BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(13, 4), z);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(17, 4), gameTime);
+        return buf;
+    }
+
+    public static byte[] EncodePlayerCreate(
+        ushort objectAutoId,
+        ushort model,
+        byte level,
+        byte career,
+        (float X, float Y, float Z) xyz,
+        ulong navId,
+        ulong onlyId,
+        string name,
+        ushort[]? equipment = null,
+        byte moveMethod = 1)
+    {
+        var rawName = GbkEncoding.GetBytes(name);
+        if (rawName.Length is < 1 or > 31 || rawName.Contains((byte)0))
+            throw new ArgumentException("player create requires a GBK name of at most 31 bytes");
+
+        var frame = new byte[112];
+        frame[0] = 0x71;
+        frame[1] = 0xB4;
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(2, 2), objectAutoId);
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(4, 2), model);
+        frame[6] = 1;
+        frame[8] = moveMethod;
+        frame[9] = level;
+        int ratios = 100 | (100 << 7) | (100 << 14);
+        frame[10] = (byte)(ratios & 0xff);
+        frame[11] = (byte)((ratios >> 8) & 0xff);
+        frame[12] = (byte)((ratios >> 16) & 0xff);
+        BinaryPrimitives.WriteSingleLittleEndian(frame.AsSpan(13, 4), xyz.X);
+        BinaryPrimitives.WriteSingleLittleEndian(frame.AsSpan(17, 4), xyz.Y);
+        BinaryPrimitives.WriteSingleLittleEndian(frame.AsSpan(21, 4), xyz.Z);
+        BinaryPrimitives.WriteUInt64LittleEndian(frame.AsSpan(25, 8), navId);
+        BinaryPrimitives.WriteUInt64LittleEndian(frame.AsSpan(1 + 0x24, 8), onlyId);
+        rawName.CopyTo(frame.AsSpan(1 + 0x2C));
+        if (equipment != null)
+        {
+            for (int i = 0; i < Math.Min(8, equipment.Length); i++)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(1 + 0x4C + i * 2, 2), equipment[i]);
+            }
+        }
+        frame[1 + 0x5C] = career;
+        frame[1 + 0x6E] = 100;
+        return frame;
+    }
+
+    public static byte[] EncodeCharacterOutOfSight(ushort objectAutoId)
+    {
+        var buf = new byte[5];
+        buf[0] = 0x71; buf[1] = 0x80;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), objectAutoId);
+        buf[4] = 2;
+        return buf;
+    }
+
+    public static byte[] EncodeStillOutOfSight(ushort objectAutoId)
+    {
+        var buf = new byte[6];
+        buf[0] = 0x71; buf[1] = 0xD0; buf[2] = 0;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), objectAutoId);
+        buf[5] = 2;
+        return buf;
+    }
+}
