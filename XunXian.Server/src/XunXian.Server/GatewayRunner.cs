@@ -196,8 +196,9 @@ public static class GatewayRunner
                 fieldEngine: fieldCombat,
                 itemUseRuntime: itemUseRuntime);
 
-            if (opts.SceneNavigationPath != null && opts.SceneId is ushort navigationScene)
-                server.Handlers.Lobby.EntryNavigation = (navigationScene, SceneNavigation.Load(opts.SceneNavigationPath).Resolver);
+            var entryNavigation = opts.SceneNavigationPath != null ? SceneNavigation.Load(opts.SceneNavigationPath) : null;
+            if (entryNavigation != null && opts.SceneId is ushort navigationScene)
+                server.Handlers.Lobby.EntryNavigation = (navigationScene, entryNavigation.Resolver);
 
             if (opts.SpawnSentry)
             {
@@ -214,7 +215,16 @@ public static class GatewayRunner
                     Bands: [new AttackBand(0f, 30f, [6010, 6011])],
                     Rules: [],
                     CooldownsSeconds: new Dictionary<int, int> { [6010] = 1, [6011] = 1 });
-                server.Handlers.Combat.SpawnNpc(sentryScene, profile, spawnPos, "妖魔哨兵", navId: 1, dropTableId: null, respawnSeconds: 2.0);
+                ulong navigationId = 1;
+                if (entryNavigation != null)
+                {
+                    var marker = new RefreshMarker("sentry", spawnPos.X, spawnPos.Y, spawnPos.Z, "0");
+                    if (entryNavigation.Resolver.Resolve(marker, literal: false) is not { Failure: null, NavigationId: > 0 } placement)
+                        throw new InvalidDataException($"sentry spawn has no navigation area in scene {sentryScene}");
+                    navigationId = placement.NavigationId;
+                }
+                server.Handlers.Combat.SpawnNpc(sentryScene, profile, spawnPos, "妖魔哨兵", navId: navigationId, dropTableId: null, respawnSeconds: 2.0);
+                Console.WriteLine($"SENTRY READY scene={sentryScene} template={profile.TemplateId} navigation=0x{navigationId:X16}");
             }
             using var stopSignal = new ManualResetEventSlim(false);
             Console.CancelKeyPress += (_, e) =>
