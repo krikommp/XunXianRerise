@@ -36,7 +36,11 @@ public sealed class InventoryUnit
     InventoryUnit() => bytes = new byte[Size];
 
     internal static InventoryUnit Create(ushort template, ulong id, ushort position, ushort durability,
-        ushort quantity, bool bound, uint created)
+        ushort quantity, bool bound, uint created) =>
+        Create(template, id, position, durability, durability, quantity, bound ? BoundFlag : (byte)0, created);
+
+    internal static InventoryUnit Create(ushort template, ulong id, ushort position, ushort wear, ushort maxWear,
+        ushort quantity, byte flags, uint created)
     {
         var unit = new InventoryUnit();
         Span<byte> raw = unit.bytes;
@@ -44,10 +48,10 @@ public sealed class InventoryUnit
         BinaryPrimitives.WriteUInt16LittleEndian(raw[TemplateOffset..], template);
         BinaryPrimitives.WriteUInt64LittleEndian(raw[IdOffset..], id);
         BinaryPrimitives.WriteUInt16LittleEndian(raw[PositionOffset..], position);
-        BinaryPrimitives.WriteUInt16LittleEndian(raw[WearOffset..], durability);
-        BinaryPrimitives.WriteUInt16LittleEndian(raw[MaxWearOffset..], durability);
+        BinaryPrimitives.WriteUInt16LittleEndian(raw[WearOffset..], wear);
+        BinaryPrimitives.WriteUInt16LittleEndian(raw[MaxWearOffset..], maxWear);
         BinaryPrimitives.WriteUInt16LittleEndian(raw[QuantityOffset..], quantity);
-        if (bound) raw[FlagsOffset] = BoundFlag;
+        raw[FlagsOffset] = flags;
         BinaryPrimitives.WriteUInt32LittleEndian(raw[CreatedOffset..], created);
         return unit;
     }

@@ -56,34 +56,11 @@ public static class StarterInventory
         ushort maxWear,
         ushort quantity,
         byte flags,
-        uint createdTimestamp)
-    {
-        var unit = new byte[140];
-        unit[0] = 1;
-        unit[1] = 0;
-        BinaryPrimitives.WriteUInt16LittleEndian(unit.AsSpan(2, 2), templateId);
-        BinaryPrimitives.WriteUInt64LittleEndian(unit.AsSpan(4, 8), itemId);
-        BinaryPrimitives.WriteUInt16LittleEndian(unit.AsSpan(12, 2), position);
-        BinaryPrimitives.WriteUInt16LittleEndian(unit.AsSpan(14, 2), wear);
-        BinaryPrimitives.WriteUInt16LittleEndian(unit.AsSpan(16, 2), maxWear);
-        BinaryPrimitives.WriteUInt16LittleEndian(unit.AsSpan(18, 2), quantity);
-        unit[20] = flags;
-        BinaryPrimitives.WriteUInt32LittleEndian(unit.AsSpan(24, 4), createdTimestamp);
-        return unit;
-    }
+        uint createdTimestamp) =>
+        Server.InventoryUnit.Create(templateId, itemId, position, wear, maxWear, quantity, flags, createdTimestamp).Raw.ToArray();
 
-    public static byte[] EncodeItemAdd(ReadOnlySpan<byte> unit)
-    {
-        if (unit.Length != 140) throw new ArgumentException("unit must be 140 bytes", nameof(unit));
-        var packet = new byte[3 + 3 + 9 + 112];
-        packet[0] = 0x71;
-        packet[1] = 0xcc;
-        packet[2] = 0x00;
-        unit.Slice(1, 3).CopyTo(packet.AsSpan(3, 3));
-        unit.Slice(12, 9).CopyTo(packet.AsSpan(6, 9));
-        unit.Slice(24, 112).CopyTo(packet.AsSpan(15, 112));
-        return packet;
-    }
+    public static byte[] EncodeItemAdd(ReadOnlySpan<byte> unit) =>
+        Server.GiftPackets.Add(new Server.InventoryUnit(unit));
 
     public static Dictionary<int, int> InitialPlayerAttributes(LoadedTableRow model, LoadedTableRow career, int careerId)
     {

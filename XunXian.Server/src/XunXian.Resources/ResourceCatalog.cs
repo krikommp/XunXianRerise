@@ -1,4 +1,5 @@
 using System.Text;
+using XunXian.Resources.Tables;
 
 namespace Server;
 
@@ -66,6 +67,15 @@ public sealed class ResourceCatalog
     }
 
     public static ResourceCatalog Read(string root) => new(root);
+
+    public TableManager OpenTableManager(IEnumerable<int>? tableIds = null)
+    {
+        var mount = archive != null
+            ? new TableMount(Path.GetDirectoryName(root)!, root)
+            : new TableMount(root);
+        var ids = tableIds ?? Rows.Where(r => r.Id.HasValue && r.Status == "ok").Select(r => r.Id!.Value).Distinct();
+        return TableManager.Load(mount.Read, ids);
+    }
 
     internal Registration SingleRegistration(int id)
     {
