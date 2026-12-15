@@ -86,11 +86,13 @@ public sealed class NativeGatewayHost : IAsyncDisposable
 
     private async Task MaintenanceLoopAsync(CancellationToken ct)
     {
+        const int resendIntervalMs = 200;
+        long nextResend = Environment.TickCount64 + resendIntervalMs;
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                await Task.Delay(200, ct);
+                await Task.Delay((int)global::Server.WorldClock.StepMs, ct);
                 if (udp == null) continue;
                 var toSend = new List<(IPEndPoint Endpoint, byte[] Datagram)>();
                 long nowMs = Environment.TickCount64;
@@ -119,8 +121,10 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                     }
                     var combatDeliveries = Server.Handlers.Combat.TickWorldCombat(
                         Server.Sessions.Values.ToArray(),
-                        nowMs / 1000.0);
+                        nowMs / 1000.0, SightRadius);
                     EnqueueDeliveries(combatDeliveries, toSend);
+                    if (nowMs < nextResend) goto Send;
+                    nextResend = nowMs + resendIntervalMs;
                     foreach (var kv in sessionsByEndpoint.ToArray())
                     {
                         var session = kv.Value;
@@ -139,6 +143,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                         }
                     }
                 }
+                Send:
                 foreach (var (ep, dg) in toSend)
                 {
                     await udp.SendAsync(dg, ep, ct);

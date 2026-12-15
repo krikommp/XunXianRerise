@@ -29,6 +29,10 @@ public sealed class GatewayPeerSession
     public ulong AreaId { get; set; } = 1;
     internal SceneNavigation? Navigation { get; set; }
     internal byte MoveMethod { get; set; } = 1;
+    internal ushort Yaw { get; set; }
+    internal bool InFight { get; set; }
+    internal int? RecoverySecond { get; set; }
+    internal HashSet<int> VisibleNpcs { get; } = [];
     internal RageClock RageClock { get; set; } = new();
     internal CombatPacketHandler.OnlineCast? OnlineCast { get; set; }
     internal Dictionary<ushort, CombatPacketHandler.PeriodicRage> SkillRageStates { get; } = [];

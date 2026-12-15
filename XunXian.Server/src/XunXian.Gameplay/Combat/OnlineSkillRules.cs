@@ -114,6 +114,9 @@ public sealed class OnlineSkillRules(ResourceCatalog catalog, TableManager table
             reach, Math.Max(elapsed, effects.Max(effect => effect.At)), effects.OrderBy(effect => effect.At).ToArray());
     }
 
+    public RecoveryRules Recovery => stats.Recovery;
+
+    public float ActorRadius(int template) => npcs.Radius(template);
     public bool HasWeapons(byte[] save, int flags)
     {
         if ((flags & 3072) == 0) return true;

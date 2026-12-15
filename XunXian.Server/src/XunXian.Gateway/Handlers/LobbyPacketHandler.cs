@@ -295,23 +295,7 @@ public sealed class LobbyPacketHandler
                 deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)session.AutoId)));
                 deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(1, queueSize: null)));
                 movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
-                if (combat != null)
-                {
-                    foreach (var npc in combat.GetNpcsInScene(session.SceneId))
-                    {
-                        if (!npc.Actor.IsAlive) continue;
-                        if (Vec3F.DistanceXZ(session.Position, npc.Position) > sightRadius) continue;
-                        LogEntry(session, $"spawn npc={npc.ObjectId} template={npc.TemplateId} position=({npc.Position.X},{npc.Position.Y},{npc.Position.Z}) nav=0x{npc.NavId:X16}");
-                        deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeNpcCreate(
-                            (ushort)npc.ObjectId,
-                            (ushort)npc.TemplateId,
-                            (byte)npc.Level,
-                            (npc.Position.X, npc.Position.Y, npc.Position.Z),
-                            npc.NavId,
-                            npc.Name)));
-                        deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)npc.ObjectId)));
-                    }
-                }
+                combat?.SyncNpcSight(session, sightRadius, deliveries);
                 LogEntry(session, $"prepared world entry scene={session.SceneId} messages={deliveries.Count}");
                 return deliveries;
             }
@@ -344,8 +328,12 @@ public sealed class LobbyPacketHandler
         PersistSessionSave(session);
         movement.RemoveFromSight(session, allPeers, deliveries);
         session.InWorld = false;
+        session.VisibleNpcs.Clear();
         session.Navigation = null;
         session.RageClock = new();
+        session.InFight = false;
+        session.RecoverySecond = null;
+        session.Yaw = 0;
         session.OnlineCast = null;
         session.SkillRageStates.Clear();
         session.ActiveStates.Clear();
@@ -399,7 +387,12 @@ public sealed class LobbyPacketHandler
         }
         movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
 
-        if (combat != null)
+        if (session.OriginalClient)
+        {
+            session.VisibleNpcs.Clear();
+            combat?.SyncNpcSight(session, sightRadius, deliveries);
+        }
+        else if (combat != null)
         {
             foreach (var npc in combat.GetNpcsInScene(session.SceneId))
             {
@@ -412,10 +405,6 @@ public sealed class LobbyPacketHandler
                     (npc.Position.X, npc.Position.Y, npc.Position.Z),
                     npc.NavId,
                     npc.Name)));
-                if (session.OriginalClient)
-                {
-                    deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)npc.ObjectId)));
-                }
             }
         }
 
@@ -544,6 +533,9 @@ public sealed class LobbyPacketHandler
         }
         if (tableRowLookup != null)
         {
+            if (attrs.ContainsKey(4) && attrs.ContainsKey(5) && attrs.ContainsKey(6))
+                (session.MaxHealth, session.MaxMana, session.MaxStamina) =
+                    VitalLimits.ForPortal(attrs, EquipmentRuntime.FlatEquipmentAttributes(tableRowLookup, blob));
             session.VisibleEquipment = EquipmentAppearance.PlayerEquipmentAppearance(tableRowLookup, blob, model & 0xffff);
         }
     }
