@@ -172,3 +172,5 @@
 掉落与拾取流程：固定抽取验证派生、堆叠、金钱和失败重试，集中回归 270 项通过。npc-hit 接受已计算的直接伤害，按表 88 读取生命，验证首击者优先、离场后的在线仇恨回退和奖励距离严格上限。仅验证直接玩家与基础伤害仇恨，尚未接入召唤物、周期伤害及完整威胁修正。普通无状态、非暴击物理与法术命中已共用 Worker 公式，已验证多人命中、归属和入包。技能系数和幸运值仍由离线调用方提供。连续技能已完成部分代码迁移。用编译夹具验证分段释放、飞行延迟、范围目标、代次失效和首要目标死亡后同段其他目标继续结算。原始 DPK 的七组连续技能均可编译。场景 300 子进程验证 2045 学习、手动轮询、命中和结束。集中回归 272 项通过。series-cast 已接入职业与装备资格、等级消耗、距离和冷却。真实技能 2045 子进程验证资源不足不写入、同号重试与重开存档一致，相关专项 10 项通过。扣费持久化，正在施放的技能和冷却为进程内状态。场景 300 归档子进程已验证 npc-tick 依据当前坐标及视野半径推进付费技能，拒绝手动重复轮询。当前以可见存活 NPC 为候选，下一步接入敌对关系筛选、实时网关计时和命中通知。状态效果、击飞、暴击和负系数尚未接入该流程。
 
 实际网络发送、活动计时器和脚本回调仍待验证。P1–P10 其余流程和 P11 完整替换仍未验收。
+
+M5 常驻多场景、脚本调度与控制面路由：已补实 `ResidentSceneService` 多场景实例化与 `TransferPlayer` 跨场景迁移（复用 `SaveWriter.Scalars` + `SaveDelta.Append` 更新场景/线/坐标），`GameplayRuntime` 接入 `PixelScriptVm` / `WorldScriptHost` 脚本注册与公告队列（`QueueNotice` / `DrainNotices`），`ControlPlaneProtocol` 补齐 `RegisterLineRoute` / `ResolveGzsForScene`，`GatewayRunner` 接入 `ResidentSceneService.GetOrCreateSavedScene`。`.\tools\build.ps1` 编译 0 警告 0 错误，`.\tools\test.ps1 -Full -NoBuild` 全量通过（319 passed, 0 failed, 0 skipped，含 `M5ResidentServiceTests`）。

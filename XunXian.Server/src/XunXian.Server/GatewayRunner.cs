@@ -69,12 +69,13 @@ public static class GatewayRunner
         }
 
         WorldResources? resources = null;
+        ResidentSceneService? sceneService = null;
         GameplayRuntime? gameplay = null;
         if (!string.IsNullOrWhiteSpace(opts.WorldRoot))
         {
             resources = new WorldResources(opts.WorldRoot, ["mb", "dynamicmb", "script"]);
             var snapshot = WorldResourceSnapshot.Load(resources);
-            var sceneService = new ResidentSceneService(snapshot);
+            sceneService = new ResidentSceneService(snapshot);
             gameplay = new GameplayRuntime(sceneService);
         }
 
@@ -84,10 +85,10 @@ public static class GatewayRunner
             var plane = new OfflineControlPlane(opts.SaveDir);
             if (!string.IsNullOrWhiteSpace(opts.SaveDir))
             {
-                savedScene = new SavedScene(
-                    Path.Combine(opts.SaveDir, "scene"),
-                    new SceneTemplate(1, 1, (ushort)Math.Clamp(opts.SightRadius, 1, 65535)),
-                    1);
+                var template = new SceneTemplate(1, 1, (ushort)Math.Clamp(opts.SightRadius, 1, 65535));
+                savedScene = sceneService != null
+                    ? sceneService.GetOrCreateSavedScene(Path.Combine(opts.SaveDir, "scene"), template, 1)
+                    : new SavedScene(Path.Combine(opts.SaveDir, "scene"), template, 1);
             }
             var server = new NativeGatewayServer(plane, savedScene, gameplay?.Skills);
             using var stopSignal = new ManualResetEventSlim(false);
@@ -102,7 +103,8 @@ public static class GatewayRunner
         }
         finally
         {
-            savedScene?.Dispose();
+            if (sceneService != null) sceneService.Dispose();
+            else savedScene?.Dispose();
             resources?.Dispose();
         }
     }

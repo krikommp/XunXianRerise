@@ -32,6 +32,17 @@ public static class SaveWriter
         }
     }
 
+    public static byte[] Scalars(IReadOnlyDictionary<int, object> scalars)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        foreach (var key in scalars.Keys.Order())
+        {
+            Scalar(writer, checked((ushort)key), scalars[key]);
+        }
+        return stream.ToArray();
+    }
+
     public static byte[] Array(int propertyId, IReadOnlyDictionary<int, int> cells, char format = 'i')
     {
         if (format is not ('i' or 'I' or 'H' or 'B')) throw new ArgumentException("Unsupported cell format", nameof(format));

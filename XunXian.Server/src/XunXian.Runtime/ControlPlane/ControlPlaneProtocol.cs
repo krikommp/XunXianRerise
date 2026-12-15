@@ -191,10 +191,19 @@ public sealed class OfflineControlPlane
     private readonly Dictionary<int, GmsSession> gmsSessions = [];
     private readonly Dictionary<long, long> accountOwners = [];
     private readonly Dictionary<string, byte[]> memorySaves = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, int> sceneToGzs = [];
     private uint nextCorrId = 100;
 
     public IReadOnlyDictionary<int, ClsRouteEntry> ClsRoutes => clsRoutes;
     public IReadOnlyDictionary<int, GmsSession> GmsSessions => gmsSessions;
+
+    public void RegisterLineRoute(int gzsIndex, IEnumerable<int> sceneIds)
+    {
+        foreach (int sid in sceneIds) sceneToGzs[sid] = gzsIndex;
+    }
+
+    public int ResolveGzsForScene(int sceneId, int fallbackGzs = 1) =>
+        sceneToGzs.TryGetValue(sceneId, out int gzs) ? gzs : fallbackGzs;
 
     public OfflineControlPlane(string? saveDir = null)
     {
