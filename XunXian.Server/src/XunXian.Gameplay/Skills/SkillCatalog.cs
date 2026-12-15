@@ -122,6 +122,87 @@ public sealed partial class SkillCatalog
         return new AreaAction(skill, resolved, method, new SkillTiming(method.Frames, releaseFrames), areaEvents);
     }
 
+    public static Dictionary<string, Dictionary<int, bool>> IntervalSwitches(string[][] events, int lifetime, string kind)
+    {
+        var targets = new Dictionary<string, (string Phase, string Kind)>();
+        foreach (var e in events)
+        {
+            int k = TableReader.ParseInt(e[2]);
+            if (k is < 30000 or >= 40000)
+                targets[e[0]] = (e[1], e[2]);
+        }
+
+        var switches = new Dictionary<string, Dictionary<int, bool>>();
+        foreach (var ev in events)
+        {
+            if (ev[2] != "10005") continue;
+            if (!targets.TryGetValue(ev[4], out var target)) continue;
+            if (ev[1] != "0" || target != ("1", kind) || ev[5] is not ("" or "0" or "1"))
+                throw new InvalidOperationException($"unsupported trigger switch {ev[0]}");
+            int frame = SkillMotionMath.TriggerFrames(0, TableReader.ParseInt(string.IsNullOrWhiteSpace(ev[3]) ? "0" : ev[3]), lifetime)[0];
+            if (!switches.TryGetValue(ev[4], out var map))
+            {
+                map = [];
+                switches[ev[4]] = map;
+            }
+            map[frame] = ev[5] == "1";
+        }
+        return switches;
+    }
+
+    public static IEnumerable<int> EnabledFrames(string[] ev, int lifetime, IReadOnlyDictionary<string, Dictionary<int, bool>> switches)
+    {
+        switches.TryGetValue(ev[0], out var gates);
+        var frames = SkillMotionMath.TriggerFrames(
+            TableReader.ParseInt(string.IsNullOrWhiteSpace(ev[1]) ? "0" : ev[1]),
+            TableReader.ParseInt(string.IsNullOrWhiteSpace(ev[3]) ? "0" : ev[3]),
+            lifetime);
+        foreach (int frame in frames)
+        {
+            bool disabled = false;
+            if (gates != null)
+            {
+                int? last = null;
+                foreach (int at in gates.Keys)
+                {
+                    if (at <= frame && (!last.HasValue || at > last.Value)) last = at;
+                }
+                if (last.HasValue) disabled = gates[last.Value];
+            }
+            if (!disabled) yield return frame;
+        }
+    }
+
+    public static IReadOnlyList<(int Group, int Chance, int Source)> HitStateSlots(SkillMethod method)
+    {
+        var list = new List<(int, int, int)>();
+        for (int offset = 19; offset + 2 < Math.Min(31, method.Row.Length); offset += 3)
+        {
+            int group = TableReader.ParseInt(string.IsNullOrWhiteSpace(method.Row[offset]) ? "0" : method.Row[offset]);
+            int chance = TableReader.ParseInt(string.IsNullOrWhiteSpace(method.Row[offset + 1]) ? "0" : method.Row[offset + 1]);
+            int source = TableReader.ParseInt(string.IsNullOrWhiteSpace(method.Row[offset + 2]) ? "0" : method.Row[offset + 2]);
+            if (group != 0 || chance != 0 || source != 0)
+                list.Add((group, chance, source));
+        }
+        return list;
+    }
+
+    public bool HasDelayedServerRelease(int table, int skill, int? slot = null)
+    {
+        var def = GetDefinition(table, skill);
+        int resolved = def.ResolveSlot(slot);
+        var method = def.Methods[resolved];
+        foreach (var ev in method.Triggers(20018))
+        {
+            var unit = MethodUnitRow.Resolve(manager, TableReader.ParseInt(ev[4]));
+            if (unit.EventIds.Length == 0) throw new InvalidOperationException($"empty server unit: {unit.UnitId}");
+            var bank = manager.Table(unit.TriggerBankTableId);
+            if (unit.EventIds.Any(k => bank.Row(k).Cells[2] == "20017"))
+                return true;
+        }
+        return false;
+    }
+
     [GeneratedRegex(@"^\s*([+-]?[0-9]+)")]
     private static partial Regex LeadingSignedIntRegex();
 }

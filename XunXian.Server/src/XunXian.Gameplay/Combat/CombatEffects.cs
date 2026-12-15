@@ -300,4 +300,185 @@ public static class CombatEffectMath
             }
         }
     }
+
+    public static IEnumerable<(StateDataRow Child, StateTraitRow Trait)> StateChildren(
+        CombatEffectContext context,
+        int group,
+        double remaining)
+    {
+        if (!context.Manager.Tables.TryGetValue(KnownTableIds.StateGroup, out var groupTable)
+            || !groupTable.ByKey.TryGetValue(group, out var rawGroup))
+            yield break;
+
+        var gRow = new StateGroupRow(rawGroup);
+        context.EffectsByGroup.TryGetValue(group, out var effect);
+        foreach (int childId in gRow.ChildIds)
+        {
+            if (childId <= 0) continue;
+            if (!context.Manager.Tables.TryGetValue(KnownTableIds.StateData, out var dataTable)
+                || !dataTable.ByKey.TryGetValue(childId, out var rawChild))
+                continue;
+            var child = new StateDataRow(rawChild);
+            int seconds = child.DurationSeconds;
+            if (effect?.DurationSeconds is > 0 && seconds > 0 && seconds < effect.DurationSeconds.Value
+                && remaining <= effect.DurationSeconds.Value - seconds)
+            {
+                continue;
+            }
+            if (child.TraitId > 0
+                && context.Manager.Tables.TryGetValue(KnownTableIds.StateTrait, out var traitTable)
+                && traitTable.ByKey.TryGetValue(child.TraitId, out var rawTrait))
+            {
+                yield return (child, new StateTraitRow(rawTrait));
+            }
+        }
+    }
+
+    public static IEnumerable<StateTraitRow> LiveBases(
+        CombatEffectContext context,
+        IReadOnlyDictionary<int, (int Serial, double Deadline)> active,
+        double now)
+    {
+        foreach (var (group, (_, until)) in active)
+        {
+            if (until <= now) continue;
+            foreach (var (_, trait) in StateChildren(context, group, until - now))
+                yield return trait;
+        }
+    }
+
+    public static (bool Physical, bool Spell)? DamageChannels(
+        CombatEffectContext context,
+        IReadOnlyDictionary<int, (int Serial, double Deadline)> active,
+        double now)
+    {
+        bool physical = true, spell = true;
+        foreach (var trait in LiveBases(context, active, now))
+        {
+            if (trait.RejectsImpact) return null;
+            physical &= !trait.IgnoresPhysical;
+            spell &= !trait.IgnoresSpell;
+        }
+        return (physical, spell);
+    }
+
+    public static int SpellResistance(CombatEffectContext context, IEnumerable<int> active, int baseValue = 0)
+    {
+        var list = active as IReadOnlyCollection<int> ?? active.ToArray();
+        int value = baseValue + Modifier(context, list, 0, 29);
+        return Math.Max(0, value * (10000 + Modifier(context, list, 1, 29)) / 10000);
+    }
+
+    public static bool BlocksMotion(
+        CombatEffectContext context,
+        IReadOnlyDictionary<int, (int Serial, double Deadline)> active,
+        double now) =>
+        LiveBases(context, active, now).Any(t => t.BlocksMotion);
+
+    public static bool BlocksCast(
+        CombatEffectContext context,
+        IReadOnlyDictionary<int, (int Serial, double Deadline)> active,
+        double now,
+        IReadOnlySet<int>? exceptions = null)
+    {
+        if (!LiveBases(context, active, now).Any(t => t.BlocksCast)) return false;
+        if (exceptions == null || exceptions.Count == 0) return true;
+        return !active.Any(kv => exceptions.Contains(kv.Key) && kv.Value.Deadline > now);
+    }
+
+    public static bool ResistsPosture(
+        CombatEffectContext context,
+        IReadOnlyDictionary<int, (int Serial, double Deadline)> active,
+        double now) =>
+        LiveBases(context, active, now).Any(t => t.ResistsPosture);
+
+    public static bool BreaksOnHit(CombatEffectContext context, int group)
+    {
+        if (!context.Manager.Tables.TryGetValue(KnownTableIds.StateGroup, out var table)
+            || !table.ByKey.TryGetValue(group, out var row))
+            return false;
+        return new StateGroupRow(row).BreaksOnHit;
+    }
+
+    public static bool ResistsEffect(
+        CombatEffectContext context,
+        IReadOnlyDictionary<int, (int Serial, double Deadline)> active,
+        int group,
+        double now)
+    {
+        if (active.Count == 0) return false;
+        int category = StateGroupRow.Read(context.Manager, group).Category;
+        foreach (var (source, (_, end)) in active)
+        {
+            if (end <= now) continue;
+            foreach (var (child, trait) in StateChildren(context, source, end - now))
+            {
+                int param = child.Amount;
+                if (trait.ImmuneCategory != 0)
+                {
+                    int targetCat = param != 0 ? param : trait.ImmuneCategory;
+                    if (targetCat == -10 || targetCat == category) return true;
+                }
+                if (end > now + ContactEpsilon && trait.ExclusionSpec != 0)
+                {
+                    int val = param != 0 ? param : trait.ExclusionSpec;
+                    if (val > 100000)
+                    {
+                        if (!CastStateGroups(context.Manager, val.ToString()).Contains(group))
+                            return true;
+                    }
+                    else if (val == group || (val == -1 && group == source))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        return active.Any(kv => kv.Value.Deadline > now
+            && context.EffectsByGroup.TryGetValue(kv.Key, out var spec)
+            && spec.ImmuneCategories.Contains(category));
+    }
+}
+
+public sealed record VitalLoss(int IntervalSeconds, int Health, int Mana, int Stamina, bool Percent, bool Control)
+{
+    public static VitalLoss Read(StateDataRow child, TableManager manager)
+    {
+        int interval = child.IntervalSeconds;
+        int life = -child.HealthDelta;
+        int mana = -child.ManaDelta;
+        int stamina = -child.StaminaDelta;
+        if (interval <= 0 || Math.Min(life, Math.Min(mana, stamina)) < 0 || (life == 0 && mana == 0 && stamina == 0))
+            throw new InvalidOperationException($"unsupported periodic loss: {child.Row.Cells[0]}");
+        bool control = child.TraitId > 0 && StateTraitRow.Read(manager, child.TraitId).BlocksCast;
+        return new VitalLoss(interval, life, mana, stamina, child.IsPercent, control);
+    }
+
+    public (int Health, int Mana, int Stamina) Amounts(int maxHp, int maxMp, int maxStamina)
+    {
+        int Calc(int value, int maximum) => Percent ? (int)((float)value * maximum / 100f) : value;
+        return (Calc(Health, maxHp), Calc(Mana, maxMp), Calc(Stamina, maxStamina));
+    }
+}
+
+public sealed record StateDispel(int Limit, IReadOnlySet<int> Categories, IReadOnlySet<int> Groups)
+{
+    public static StateDispel Compile(TableManager? manager, string[] ev, int limit)
+    {
+        if (limit < 0) throw new InvalidOperationException($"unresolved dispel limit {ev[0]}");
+        string mode = ev[5];
+        int value = TableReader.ParseInt(string.IsNullOrWhiteSpace(ev[6]) ? "0" : ev[6]);
+        if (mode == "0" && value > 0)
+            return new StateDispel(limit, new HashSet<int>(), new HashSet<int> { value });
+        if (mode == "1" && value > 0 && manager != null)
+            return new StateDispel(limit, new HashSet<int>(), new HashSet<int>(StateBindingRow.Read(manager, value).StateGroups));
+        if (mode == "2" && value is 0 or 1)
+            return new StateDispel(limit, value == 0 ? new HashSet<int> { 0 } : CombatEffectMath.DispellableDebuffs, new HashSet<int>());
+        if (mode == "3" && value >= 0)
+            return new StateDispel(limit, new HashSet<int> { value }, new HashSet<int>());
+        throw new InvalidOperationException($"unsupported dispel {ev[0]}");
+    }
+
+    public int Apply(CombatEffectContext context, IDictionary<int, (int Serial, double Deadline)> active) =>
+        CombatEffectMath.CleanseEffects(context, active, Categories, Limit, Groups);
 }

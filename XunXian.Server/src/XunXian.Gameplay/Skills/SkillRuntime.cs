@@ -214,4 +214,236 @@ public static class SkillMotionMath
 
     public static double TravelDelay(float distance, float travelPerStep) =>
         Math.Max(1, (int)(distance / travelPerStep)) * (LogicStepMs / 1000.0);
+
+    public static int MethodRandom(int seed)
+    {
+        int state = seed ^ 123459876;
+        int value = 16807 * (state % 127773) - 2836 * (state / 127773);
+        if (value < 0) value += 2147483647;
+        return value ^ 123459876;
+    }
+
+    public static int[] TriggerFrames(int phase, int step, int lifetime)
+    {
+        if (phase == 0 && step >= 0 && step <= lifetime) return [step];
+        if (phase == 1 && step > 0 && lifetime >= 0)
+        {
+            var list = new List<int>();
+            for (int f = 0; f <= lifetime; f += step) list.Add(f);
+            return list.ToArray();
+        }
+        throw new ArgumentException($"invalid frame trigger: {phase}, {step}, {lifetime}");
+    }
+
+    public static int WorldHeading(Vec3F origin, Vec3F destination) =>
+        (270 + (int)(Math.Atan2(origin.Z - destination.Z, destination.X - origin.X) * (180.0 / Math.PI))) % 360;
+
+    public static bool InArc(Vec3F origin, Vec3F destination, int yaw, int halfAngle)
+    {
+        if (halfAngle >= 180) return true;
+        int heading = WorldHeading(origin, destination);
+        int diff = ((heading - yaw + 180) % 360 + 360) % 360 - 180;
+        return Math.Abs(diff) <= halfAngle;
+    }
+
+    public static bool InScope3D(
+        Vec3F origin,
+        Vec3F destination,
+        double yawDeg,
+        double pitchDeg,
+        float radius,
+        int halfAngle,
+        float halfHeight,
+        float casterSize = 0f,
+        float targetSize = 0f,
+        float innerRadius = 0f,
+        Vec3F? segmentEnd = null,
+        bool centresCoincide = false)
+    {
+        if (innerRadius == 0f && centresCoincide) return true;
+        float dx = destination.X - origin.X;
+        float dy = destination.Y - origin.Y;
+        float dz = destination.Z - origin.Z;
+        float cx = dx, cy = dy, cz = dz;
+        if (segmentEnd.HasValue)
+        {
+            float ax = segmentEnd.Value.X - origin.X;
+            float ay = segmentEnd.Value.Y - origin.Y;
+            float az = segmentEnd.Value.Z - origin.Z;
+            double sq = ax * ax + ay * ay + az * az;
+            if (sq > 0)
+            {
+                double t = Math.Clamp((dx * ax + dy * ay + dz * az) / sq, 0.0, 1.0);
+                cx = (float)(dx - t * ax);
+                cy = (float)(dy - t * ay);
+                cz = (float)(dz - t * az);
+            }
+        }
+        float clearance = MathF.Sqrt(cx * cx + cy * cy + cz * cz) - casterSize - targetSize;
+        if (clearance > radius || (innerRadius > 0f && clearance < innerRadius)) return false;
+
+        double p = pitchDeg * (Math.PI / 180.0);
+        double y = yawDeg * (Math.PI / 180.0);
+        double cp = Math.Cos(p), sp = Math.Sin(p), cyaw = Math.Cos(y), syaw = Math.Sin(y);
+        float localY = (float)(cp * dy + sp * dz);
+        if (Math.Abs(localY) > halfHeight) return false;
+        double levelZ = cp * dz - sp * dy;
+        float localX = (float)(cyaw * dx - syaw * levelZ);
+        float localZ = (float)(syaw * dx + cyaw * levelZ);
+        double length = double.Hypot(localX, localZ);
+        double cosine = length > 0 ? -localZ / length : 0.0;
+        float angle = (float)(Math.Acos(Math.Clamp(cosine, -1.0, 1.0)) * (180.0 / Math.PI));
+        return (int)angle <= halfAngle;
+    }
+
+    public static int[] SelectComboSlots(int kind, IReadOnlyList<int> weights, Func<int, int> draw)
+    {
+        int Roll()
+        {
+            int value = draw(100);
+            if (value is < 0 or >= 100) throw new ArgumentException("invalid combo roll");
+            return value;
+        }
+
+        if (kind == 1)
+        {
+            int val = Roll();
+            int total = 0;
+            for (int i = 0; i < weights.Count; i++)
+            {
+                total += weights[i];
+                if (total >= val) return [i];
+            }
+            return [];
+        }
+        if (kind is 2 or 4)
+        {
+            var result = new List<int>();
+            for (int i = 0; i < weights.Count; i++)
+            {
+                int val = Roll();
+                if (kind == 4 && weights[i] < 0)
+                {
+                    if (val >= -weights[i]) break;
+                    result.Add(i);
+                }
+                else if (val < weights[i])
+                {
+                    result.Add(i);
+                }
+            }
+            return result.ToArray();
+        }
+        throw new ArgumentException($"unknown combo selector {kind}");
+    }
+}
+
+public class GroundMotion
+{
+    public const int LogicStepMs = 40;
+    public Vec3F Origin { get; }
+    public Vec3F Destination { get; }
+    public float Speed { get; }
+    public long LastUpdate { get; protected set; }
+    public float Travelled { get; protected set; }
+    public bool SkillMovement { get; }
+
+    public GroundMotion(Vec3F origin, Vec3F destination, float speed, long lastUpdate, bool skillMovement = false)
+    {
+        Origin = origin;
+        Destination = destination;
+        Speed = speed;
+        LastUpdate = lastUpdate;
+        SkillMovement = skillMovement;
+    }
+
+    public static long UpdateCount(double now, int actor)
+    {
+        long tick = (long)Math.Round(now * 1_000_000_000.0) / (LogicStepMs * 1_000_000L);
+        return (tick + actor) / 5;
+    }
+
+    public virtual Vec3F? Advance(double now, int actor)
+    {
+        long due = UpdateCount(now, actor);
+        if (due <= LastUpdate) return null;
+        Travelled += (due - LastUpdate) * Speed * 5f;
+        LastUpdate = due;
+        double length = double.Hypot(Destination.X - Origin.X, Destination.Z - Origin.Z);
+        if (Travelled >= length || length == 0) return Destination;
+        float r = (float)(Travelled / length);
+        return new Vec3F(
+            Origin.X + (Destination.X - Origin.X) * r,
+            Origin.Y + (Destination.Y - Origin.Y) * r,
+            Origin.Z + (Destination.Z - Origin.Z) * r);
+    }
+}
+
+public sealed class NpcGroundMotion : GroundMotion
+{
+    public int Mode { get; }
+
+    public NpcGroundMotion(Vec3F origin, Vec3F destination, float speed, long lastUpdate, bool skillMovement = false, int mode = 1)
+        : base(origin, destination, speed, lastUpdate, skillMovement) => Mode = mode;
+
+    public static NpcGroundMotion Start(Vec3F origin, Vec3F destination, float speed, double now, int actor, bool skillMovement = false, int mode = 1) =>
+        new(origin, destination, speed, UpdateCount(now, -actor), skillMovement, mode);
+}
+
+public sealed record TargetShift(string Mode, int Yards = 0, int? DownFrames = null)
+{
+    public Vec3F Endpoint(Vec3F source, Vec3F target, int yaw, float metresPerYard)
+    {
+        if (Mode == "source") return source;
+        float dx = target.X - source.X;
+        float dz = target.Z - source.Z;
+        float distance = Yards * metresPerYard;
+        if (Mode == "area")
+        {
+            float gap = MathF.Sqrt(dx * dx + dz * dz);
+            if (gap <= distance || gap == 0f) return target;
+            return new Vec3F(source.X + dx * distance / gap, target.Y, source.Z + dz * distance / gap);
+        }
+        double rad = (yaw - 270) * (Math.PI / 180.0);
+        return new Vec3F(
+            target.X + (float)(distance * Math.Cos(rad)),
+            target.Y,
+            target.Z - (float)(distance * Math.Sin(rad)));
+    }
+}
+
+public sealed record DamagePart(int Power, int Base, int Percent, int Defense, int LevelFactor, int CriticalChance, int Scaling = 100);
+
+public sealed record SkillHit(
+    int Level,
+    int Luck,
+    DamagePart? Physical = null,
+    DamagePart? Spell = null,
+    int Flat = 0,
+    int OutputBonus = 0)
+{
+    public int AdjustReduction(int amount, DamagePart part, int bonus, bool physical)
+    {
+        int numerator = physical ? 11000 : 10000;
+        int offset = physical ? 100 : 20;
+        int rate = part.Defense * numerator / (part.Defense + Level * part.LevelFactor + offset);
+        int adjusted = (int)(rate * (1f + bonus / 10000f));
+        return amount * Math.Max(0, 10000 - adjusted) / 10000;
+    }
+
+    public int ResolveTotal(int reductionBonus = 0)
+    {
+        int total = Flat;
+        if (Physical != null)
+        {
+            int raw = (Physical.Power + Physical.Base) * Physical.Percent / 100;
+            total += Math.Max(1, AdjustReduction(raw, Physical, reductionBonus, true));
+        }
+        if (Spell != null)
+        {
+            int raw = (Spell.Power + Spell.Base) * Spell.Percent / 100;
+            total += Math.Max(1, AdjustReduction(raw, Spell, reductionBonus, false));
+        }
+        return Math.Max(0, total * (10000 + OutputBonus) / 10000);
+    }
 }

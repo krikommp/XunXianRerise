@@ -3,6 +3,7 @@ namespace XunXian.Resources.Tables;
 public static class KnownTableIds
 {
     public const int Level = 32;
+    public const int GlobalSetting = 23;
     public const int Item = 41;
     public const int ItemUse = 43;
     public const int Animation = 63;
@@ -17,6 +18,8 @@ public static class KnownTableIds
     public const int StateGroup = 205;
     public const int StateBinding = 208;
     public const int GiftPackage = 966;
+
+    public static readonly int[] MethodUnitBanks = [199, 226, 228, 230, 1402, 1412];
 }
 
 public readonly record struct ItemTableRow(LoadedTableRow Row)
@@ -71,11 +74,15 @@ public readonly record struct SkillGroupRow(LoadedTableRow Row)
 public readonly record struct StateGroupRow(LoadedTableRow Row)
 {
     public int[] ChildIds => TableReader.ParseIntArray(Row.Cells[3]);
-    public int Family => TableReader.ParseInt(Row.Cells[6]);
+    public int Category => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[4]) ? "0" : Row.Cells[4]);
+    public int Family => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[6]) ? "0" : Row.Cells[6]);
+    public int Strength => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[8]) ? "0" : Row.Cells[8]);
     public bool IsStackableFlag => Row.Cells[13] == "1";
     public int[] BeforeTransitions => TableReader.ParseIntArray(Row.Cells[14]);
     public int[] AfterTransitions => TableReader.ParseIntArray(Row.Cells[15]);
     public int Marker => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[16]) ? "0" : Row.Cells[16]);
+    public int CallbackScriptId => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[17]) ? "0" : Row.Cells[17]);
+    public bool BreaksOnHit => Row.Cells.Length > 20 && TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[20]) ? "0" : Row.Cells[20]) > 0;
 
     public static StateGroupRow Read(TableManager manager, int groupId) =>
         new(manager.Table(KnownTableIds.StateGroup).Row(groupId));
@@ -83,13 +90,70 @@ public readonly record struct StateGroupRow(LoadedTableRow Row)
 
 public readonly record struct StateDataRow(LoadedTableRow Row)
 {
-    public int DurationSeconds => TableReader.ParseInt(Row.Cells[2]);
-    public int TraitId => TableReader.ParseInt(Row.Cells[3]);
-    public int Amount => TableReader.ParseInt(Row.Cells[4]);
-    public int PulsePercent => TableReader.ParseInt(Row.Cells[13]);
+    public int DurationSeconds => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[2]) ? "0" : Row.Cells[2]);
+    public int TraitId => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[3]) ? "0" : Row.Cells[3]);
+    public int Amount => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[4]) ? "0" : Row.Cells[4]);
+    public string ModifierSpec => Row.Cells.Length > 8 ? Row.Cells[8] : "";
+    public int IntervalSeconds => Row.Cells.Length > 10 ? TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[10]) ? "0" : Row.Cells[10]) : 0;
+    public bool IsPercent => Row.Cells.Length > 12 && Row.Cells[12] == "1";
+    public int HealthDelta => Row.Cells.Length > 13 ? TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[13]) ? "0" : Row.Cells[13]) : 0;
+    public int ManaDelta => Row.Cells.Length > 14 ? TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[14]) ? "0" : Row.Cells[14]) : 0;
+    public int StaminaDelta => Row.Cells.Length > 16 ? TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[16]) ? "0" : Row.Cells[16]) : 0;
+    public int PulsePercent => HealthDelta;
 
     public static StateDataRow Read(TableManager manager, int childId) =>
         new(manager.Table(KnownTableIds.StateData).Row(childId));
+}
+
+public readonly record struct StateTraitRow(LoadedTableRow Row)
+{
+    public int CellInt(int col) => col < Row.Cells.Length && !string.IsNullOrWhiteSpace(Row.Cells[col])
+        ? TableReader.ParseInt(Row.Cells[col])
+        : 0;
+
+    public bool ForbidsPhysical => CellInt(2) != 0;
+    public bool ForbidsSpell => CellInt(3) != 0;
+    public bool IgnoresPhysical => CellInt(4) != 0;
+    public bool IgnoresSpell => CellInt(5) != 0;
+    public bool RejectsImpact => CellInt(6) != 0;
+    public bool BlocksCast => CellInt(7) != 0 || CellInt(9) != 0;
+    public bool BlocksMotion => CellInt(8) != 0 || CellInt(9) != 0;
+    public bool IsShieldFlag => CellInt(13) == 1;
+    public int ExclusionSpec => CellInt(17);
+    public int FearSteps => CellInt(24);
+    public int ImmuneCategory => CellInt(29);
+    public bool ResistsPosture => CellInt(31) != 0;
+
+    public static StateTraitRow Read(TableManager manager, int traitId) =>
+        new(manager.Table(KnownTableIds.StateTrait).Row(traitId));
+}
+
+public readonly record struct StateBindingRow(LoadedTableRow Row)
+{
+    public int[] StateGroups => TableReader.ParseIntArray(Row.Cells.Length > 2 ? Row.Cells[2] : "");
+
+    public static StateBindingRow Read(TableManager manager, int bindingId) =>
+        new(manager.Table(KnownTableIds.StateBinding).Row(bindingId));
+}
+
+public readonly record struct MethodUnitRow(LoadedTableRow Row, int TriggerBankTableId)
+{
+    public int UnitId => TableReader.ParseInt(Row.Cells[1]);
+    public int[] EventIds => TableReader.ParseIntArray(Row.Cells.Length > 2 ? Row.Cells[2] : "");
+    public string Kind => Row.Cells.Length > 3 ? Row.Cells[3] : "";
+    public int LifetimeFrames => Row.Cells.Length > 4 ? TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[4]) ? "0" : Row.Cells[4]) : 0;
+    public float Speed => Row.Cells.Length > 8 ? TableReader.ParseFloat(string.IsNullOrWhiteSpace(Row.Cells[8]) ? "0" : Row.Cells[8]) : 0f;
+
+    public static MethodUnitRow Resolve(TableManager manager, int unitId)
+    {
+        foreach (int bank in KnownTableIds.MethodUnitBanks)
+        {
+            if (!manager.Tables.TryGetValue(bank, out var table)) continue;
+            if (table.ByKey.TryGetValue(unitId, out var row))
+                return new MethodUnitRow(row, bank + 1);
+        }
+        throw new KeyNotFoundException($"unknown method unit: {unitId}");
+    }
 }
 
 public readonly record struct NpcTemplateRow(LoadedTableRow Row)
