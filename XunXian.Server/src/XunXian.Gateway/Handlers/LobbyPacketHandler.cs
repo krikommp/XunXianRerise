@@ -231,11 +231,14 @@ public sealed class LobbyPacketHandler
             }
             HydrateSessionFromSave(session, blob);
             LogEntry(session, $"start scene={session.SceneId} line={session.GzsIndex} position=({session.Position.X},{session.Position.Y},{session.Position.Z})");
-            if (session.OriginalClient && EntryNavigation is { } navigation && navigation.SceneId == session.SceneId)
+            session.Navigation = EntryNavigation is { } navigation && navigation.SceneId == session.SceneId
+                ? navigation.Navigation : null;
+            session.MoveMethod = 1;
+            if (session.OriginalClient && session.Navigation is { } entryNavigation)
             {
                 var position = session.Position;
                 var marker = new RefreshMarker("player entry", position.X, position.Y, position.Z, "0");
-                var placement = navigation.Navigation.ResolveEntry(marker);
+                var placement = entryNavigation.ResolveEntry(marker);
                 if (placement == null)
                 {
                     LogEntry(session, $"start rejected: unresolved navigation or ground height");
@@ -340,6 +343,11 @@ public sealed class LobbyPacketHandler
         PersistSessionSave(session);
         movement.RemoveFromSight(session, allPeers, deliveries);
         session.InWorld = false;
+        session.Navigation = null;
+        session.PendingFury = null;
+        session.FurySeal = null;
+        session.FuryClock = new();
+        session.ActiveStates.Clear();
         deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsEndGameReply(true)));
         return deliveries;
     }
@@ -356,6 +364,8 @@ public sealed class LobbyPacketHandler
         movement.RemoveFromSight(session, allPeers, deliveries);
 
         session.SceneId = targetSceneId;
+        session.Navigation = EntryNavigation is { } navigation && navigation.SceneId == targetSceneId
+            ? navigation.Navigation : null;
         session.Position = targetPos;
         byte gzs = (byte)(session.GzsIndex == 0 ? 1 : session.GzsIndex);
         session.GzsIndex = gzs;

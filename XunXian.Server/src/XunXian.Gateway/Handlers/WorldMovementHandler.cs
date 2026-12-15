@@ -29,15 +29,39 @@ public sealed class WorldMovementHandler
         var activeScene = session.ActiveScene ?? scene;
         if (task.Task == 4)
         {
-            session.Position = new Vec3F(task.X, task.Y, task.Z);
-            if (task.AreaId != 0) session.AreaId = task.AreaId;
+            var position = new Vec3F(task.X, task.Y, task.Z);
+            ulong area = task.AreaId;
+            if (session.OriginalClient && session.Navigation is { } navigation)
+            {
+                if (!float.IsFinite(task.X) || !float.IsFinite(task.Y) || !float.IsFinite(task.Z)) return deliveries;
+                float heightHint = task.Y == 0 ? session.Position.Y : task.Y;
+                var placement = navigation.ResolveEntry(new RefreshMarker("movement", task.X, heightHint, task.Z, "0"));
+                if (placement == null || (task.Y == 0 && heightHint != 0 && placement.Height == 0)) return deliveries;
+                position = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
+                area = placement.NavigationId;
+            }
+            session.Position = position;
+            if (area != 0) session.AreaId = area;
             if (activeScene != null && session.SceneMember != null)
             {
-                activeScene.Move(session.SceneMember, activeScene.Revision(session.SceneMember), session.NextOperationId++, task.X, task.Y, task.Z);
+                activeScene.Move(session.SceneMember, activeScene.Revision(session.SceneMember), session.NextOperationId++, position.X, position.Y, position.Z);
             }
         }
         SyncSightForMove(session, allPeers, sightRadius, deliveries);
         return deliveries;
+    }
+
+    public IReadOnlyList<OutboundDelivery> HandleMoveMethod(GatewayPeerSession session, byte method,
+        IReadOnlyCollection<GatewayPeerSession> allPeers, double sightRadius)
+    {
+        if (!session.InWorld || !session.OriginalClient) return [];
+        ushort actor = (ushort)session.AutoId;
+        byte[] packet = [0x71, 0x84, (byte)actor, (byte)(actor >> 8), method];
+        if (method == 6) return [new(session, 0, packet)];
+        session.MoveMethod = method;
+        return allPeers.Where(peer => peer.InWorld && peer.SceneId == session.SceneId &&
+            Vec3F.DistanceXZ(peer.Position, session.Position) <= sightRadius)
+            .Select(peer => new OutboundDelivery(peer, 0, packet)).ToArray();
     }
 
     public void SyncSightForMove(
@@ -111,5 +135,6 @@ public sealed class WorldMovementHandler
             peer.AreaId == 0 ? 1UL : peer.AreaId,
             peer.CharacterId,
             string.IsNullOrEmpty(peer.CharacterName) ? $"p{peer.CharacterId}" : peer.CharacterName,
-            peer.VisibleEquipment);
+            peer.VisibleEquipment,
+            peer.MoveMethod);
 }

@@ -26,6 +26,12 @@ public sealed class GatewayPeerSession
     public int GzsIndex { get; set; }
     public Vec3F Position { get; set; }
     public ulong AreaId { get; set; } = 1;
+    internal SceneNavigation? Navigation { get; set; }
+    internal byte MoveMethod { get; set; } = 1;
+    internal FuryCast? PendingFury { get; set; }
+    internal FurySeal? FurySeal { get; set; }
+    internal StateSlots FurySlots { get; set; } = new();
+    internal RageClock FuryClock { get; set; } = new();
     public int AutoId { get; set; }
     public bool OriginalClient { get; set; }
     public bool InWorld { get; set; }
