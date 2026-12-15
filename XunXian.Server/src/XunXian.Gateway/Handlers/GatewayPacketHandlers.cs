@@ -84,7 +84,7 @@ public sealed class GatewayPacketHandlers
                 return HandleWorldMessage(session, body, allPeers, sightRadius);
 
             bool expression = body.Length == 8 && body[0] == 0x48 && body[1] == 2;
-            int detailLength = expression || body[0] is 0x29 or 0x47 or 0x4A ? Math.Min(body.Length, 52) : Math.Min(body.Length, 2);
+            int detailLength = expression || body[0] is 0x29 or 0x47 or 0x49 or 0x4A ? Math.Min(body.Length, 52) : Math.Min(body.Length, 2);
             Console.WriteLine($"{DateTimeOffset.Now:O} WORLD IN peer={session.PeerSlot} route={routeIdx:X2} len={body.Length} data={Convert.ToHexString(body[..detailLength])}");
             var replies = HandleWorldMessage(session, body, allPeers, sightRadius);
             var codes = string.Join(',', replies.Select(reply => Convert.ToHexString(reply.Payload.AsSpan(0, Math.Min(3, reply.Payload.Length)))));
@@ -103,6 +103,11 @@ public sealed class GatewayPacketHandlers
         double sightRadius)
     {
         if (body.IsEmpty) return [];
+
+        if (body.Length == 3 && body[0] == 0x49)
+        {
+            return Combat.HandleTargetSelection(session, body, allPeers, sightRadius);
+        }
 
         if (body.Length == 2 && body[0] == 0x47 && body[1] <= 6)
         {

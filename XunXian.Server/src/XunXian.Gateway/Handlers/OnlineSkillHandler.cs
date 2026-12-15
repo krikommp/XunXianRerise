@@ -1,0 +1,237 @@
+using System.Buffers.Binary;
+using Server;
+using XunXian.Gameplay.Skills;
+using XunXian.Gateway.Session;
+using XunXian.Gateway.Transport;
+using XunXian.Persistence;
+
+namespace XunXian.Gateway.Handlers;
+
+public sealed partial class CombatPacketHandler
+{
+    private static readonly bool TraceSkills = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_WORLD") == "1";
+    internal sealed record Target(GatewayPeerSession? Player, GatewayNpcEntity? Npc)
+    {
+        public Vec3F Position => Player?.Position ?? Npc!.Position;
+        public bool Present(GatewayPeerSession source) => Player is { InWorld: true, CombatHealth: > 0 }
+            ? Player.SceneId == source.SceneId
+            : Npc is { Actor.IsAlive: true } && Npc.SceneId == source.SceneId;
+    }
+
+    internal sealed record OnlineCast(TimedSkillCast Clock, int Scene, ushort Skill, double Sight, Target? Target);
+    internal sealed record PeriodicRage(ushort Group, double Next, double End, int Interval, int Amount);
+    private OnlineSkillRules? onlineSkills;
+
+    public void ConfigureSkills(OnlineSkillRules rules) => onlineSkills = rules;
+
+    public IReadOnlyList<OutboundDelivery> HandleTargetSelection(GatewayPeerSession peer, ReadOnlySpan<byte> body,
+        IReadOnlyCollection<GatewayPeerSession> peers, double sight)
+    {
+        if (!peer.InWorld) return [];
+        ushort targetId = BinaryPrimitives.ReadUInt16LittleEndian(body[1..]);
+        bool visible = targetId == 0 || peers.Any(player => player.AutoId == targetId && player != peer &&
+            player.InWorld && player.SceneId == peer.SceneId && Vec3F.DistanceXZ(peer.Position, player.Position) <= sight) ||
+            npcs.Any(npc => npc.ObjectId == targetId && npc.SceneId == peer.SceneId && npc.Actor.IsAlive &&
+                Vec3F.DistanceXZ(peer.Position, npc.Position) <= sight);
+        return visible ? [new(peer, 0, GatewayWorldEntry.EncodeUntarget((ushort)peer.AutoId, targetId))] : [];
+    }
+
+    private IReadOnlyList<OutboundDelivery> BeginOnlineCast(GatewayPeerSession peer, WorldSkillTaskCommand request,
+        IReadOnlyCollection<GatewayPeerSession> peers, double sight)
+    {
+        if (!peer.InWorld || peer.CombatHealth <= 0 || peer.OnlineCast != null || onlineSkills == null ||
+            ReadPlayerSave(peer) is not { } save) return [];
+        int rank = SavedSkills.ReadPlayerSkills(save).GetValueOrDefault(request.SkillId);
+        if (rank <= 0) return RejectSkill(peer, request.SkillId, "skill not learned");
+
+        var targetPeer = peers.FirstOrDefault(p => p.AutoId == request.TargetId && p != peer && p.InWorld &&
+            p.SceneId == peer.SceneId && p.CombatHealth > 0);
+        var npc = npcs.FirstOrDefault(n => n.ObjectId == request.TargetId && n.SceneId == peer.SceneId && n.Actor.IsAlive);
+        Target? target = targetPeer != null || npc != null ? new(targetPeer, npc) : null;
+        CastProgram program;
+        try
+        {
+            program = onlineSkills.Compile(request.SkillId, rank,
+                peer.ActiveStates.Values.Select(state => (int)state.Group).ToHashSet(), targetDown: false, NextDraw);
+            if (!onlineSkills.HasWeapons(save, program.WeaponFlags))
+                return RejectSkill(peer, request.SkillId, "required equipment missing");
+            if (program.RequiresTarget)
+            {
+                if (target == null || Vec3F.DistanceXZ(peer.Position, target.Position) > Math.Max(program.Reach, program.Effects.OfType<CastContact>().Max(e => e.Reach)))
+                    return RejectSkill(peer, request.SkillId, "target unavailable or out of range");
+                _ = DamageFor(peer, target, program.Effects.OfType<CastContact>().First(), save);
+            }
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
+        {
+            return RejectSkill(peer, request.SkillId, error.Message);
+        }
+
+        long now = Environment.TickCount64;
+        var key = (peer.CharacterId, program.CooldownGroup);
+        if (program.Cooldown > 0 && cooldownUntilMs.TryGetValue(key, out long ready) && now < ready)
+            return RejectSkill(peer, request.SkillId, "cooldown active");
+        foreach (var cost in program.Effects.OfType<CastSpend>().GroupBy(cost => cost.Attribute))
+            if (PlayerAttributes.Read(save).GetValueOrDefault(cost.Key) < cost.Sum(x => x.Amount))
+                return RejectSkill(peer, request.SkillId, "insufficient resources");
+
+        double start = now / 1000.0;
+        peer.OnlineCast = new(new TimedSkillCast(program, start), peer.SceneId, request.SkillId, sight,
+            program.RequiresTarget ? target : null);
+        var packet = GatewayWorldEntry.EncodeSkillStart((ushort)peer.AutoId, request.SkillId,
+            program.RequiresTarget ? request.TargetId : (ushort)0, 0, request.ClientTick, 0,
+            peer.Position.X, peer.Position.Z, peer.AreaId);
+        var deliveries = Viewers(peer, peers, sight).Select(viewer => new OutboundDelivery(viewer, 0, packet)).ToList();
+        if (program.Cooldown > 0)
+        {
+            cooldownUntilMs[key] = now + 1000L * program.Cooldown;
+            deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCooldown(true, program.CooldownGroup, (uint)program.Cooldown, (uint)program.Cooldown)));
+        }
+        return deliveries;
+    }
+
+    private static IReadOnlyList<OutboundDelivery> RejectSkill(GatewayPeerSession peer, ushort skill, string reason)
+    {
+        if (TraceSkills) Console.WriteLine($"{DateTimeOffset.Now:O} CAST rejected peer={peer.PeerSlot} skill={skill} reason={reason}");
+        return [];
+    }
+
+    private static IEnumerable<GatewayPeerSession> Viewers(GatewayPeerSession peer,
+        IReadOnlyCollection<GatewayPeerSession> peers, double sight) => peers.Where(viewer => viewer.InWorld &&
+            viewer.SceneId == peer.SceneId && Vec3F.DistanceXZ(viewer.Position, peer.Position) <= sight);
+
+    private void AdvanceOnlineSkills(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers,
+        double now, List<OutboundDelivery> deliveries)
+    {
+        if (peer.CombatHealth <= 0)
+        {
+            peer.OnlineCast = null;
+            peer.SkillRageStates.Clear();
+            return;
+        }
+        if (peer.OnlineCast is { } cast)
+        {
+            var target = cast.Target;
+            var viewers = Viewers(peer, peers, cast.Sight).ToArray();
+            if (peer.SceneId != cast.Scene || (target != null && !target.Present(peer)) || cast.Clock.Advance(now, effect =>
+                ApplyCastEffect(peer, target, cast, effect, viewers, now, deliveries)))
+                peer.OnlineCast = null;
+        }
+        foreach (var (serial, pulse) in peer.SkillRageStates.ToArray())
+        {
+            if (!peer.ActiveStates.TryGetValue(serial, out var active) || active.Group != pulse.Group)
+            {
+                peer.SkillRageStates.Remove(serial);
+                continue;
+            }
+            double next = pulse.Next;
+            while (next <= Math.Min(pulse.End, now))
+            {
+                if (!ChangeSkillRage(peer, pulse.Amount, Viewers(peer, peers, 60), deliveries)) break;
+                next += pulse.Interval;
+            }
+            if (next > pulse.End) peer.SkillRageStates.Remove(serial);
+            else peer.SkillRageStates[serial] = pulse with { Next = next };
+        }
+    }
+
+    private bool ApplyCastEffect(GatewayPeerSession peer, Target? target, OnlineCast cast, CastEffect effect,
+        IReadOnlyList<GatewayPeerSession> viewers, double now, List<OutboundDelivery> deliveries)
+    {
+        var save = ReadPlayerSave(peer);
+        if (save == null) return false;
+        try
+        {
+            switch (effect)
+            {
+                case CastSpend cost:
+                    int value = PlayerAttributes.Read(save).GetValueOrDefault(cost.Attribute) - cost.Amount;
+                    if (value < 0) return false;
+                    WritePlayerSave(peer, SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [cost.Attribute] = value }));
+                    if (cost.Attribute == PlayerAttributeIds.Mana) peer.CombatMana = value;
+                    deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodePlayerAttribute((ushort)cost.Attribute, value)));
+                    break;
+                case CastRage rage:
+                    if (!ChangeSkillRage(peer, rage.Amount, viewers, deliveries)) return false;
+                    break;
+                case CastState state:
+                    if (!AddSkillState(peer, state, now, viewers, deliveries)) return false;
+                    break;
+                case CastContact hit when target != null:
+                    if (target.Present(peer) && Vec3F.DistanceXZ(peer.Position, target.Position) <= hit.Reach)
+                        ApplyOnlineHit(peer, target, DamageFor(peer, target, hit, save), viewers, now, deliveries);
+                    break;
+            }
+            if (TraceSkills) Console.WriteLine($"{DateTimeOffset.Now:O} CAST effect peer={peer.PeerSlot} skill={cast.Skill} type={effect.GetType().Name}");
+            return true;
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
+        {
+            RejectSkill(peer, cast.Skill, error.Message);
+            return false;
+        }
+    }
+
+    private bool AddSkillState(GatewayPeerSession peer, CastState state, double now,
+        IReadOnlyList<GatewayPeerSession> viewers, List<OutboundDelivery> deliveries)
+    {
+        ushort serial = Enumerable.Range(1, 100).Select(i => (ushort)i).FirstOrDefault(i => !peer.ActiveStates.ContainsKey(i));
+        if (serial == 0) return false;
+        double end = now + state.Duration;
+        peer.ActiveStates[serial] = (state.Group, end);
+        if (state.Interval > 0 && state.Rage != 0)
+            peer.SkillRageStates[serial] = new(state.Group, now + state.Interval, end, state.Interval, state.Rage);
+        byte[] packet = GatewayWorldEntry.EncodeSwordState((ushort)peer.AutoId, state.Group, serial, remove: false, duration: state.Duration);
+        foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, packet));
+        return true;
+    }
+
+    private bool ChangeSkillRage(GatewayPeerSession peer, int amount, IEnumerable<GatewayPeerSession> viewers,
+        List<OutboundDelivery> deliveries)
+    {
+        if (ReadPlayerSave(peer) is not { } save || RageChange.Apply(save, (ushort)peer.AutoId, amount, 2) is not { } change)
+            return false;
+        if (change.Attribute != null)
+        {
+            WritePlayerSave(peer, change.Save);
+            deliveries.Add(new(peer, 0, change.Attribute));
+        }
+        if (change.Broadcast is { } ratio)
+            foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, ratio));
+        return true;
+    }
+
+    private int DamageFor(GatewayPeerSession peer, Target target, CastContact hit, byte[] save) =>
+        onlineSkills!.PhysicalDamage(save, hit, target.Npc?.TemplateId,
+            target.Player is { } player ? ReadPlayerSave(player) : null);
+
+    private void ApplyOnlineHit(GatewayPeerSession peer, Target target, int damage, IReadOnlyList<GatewayPeerSession> viewers,
+        double now, List<OutboundDelivery> deliveries)
+    {
+        peer.LastCombatMs = Environment.TickCount64;
+        if (target.Player is { } player)
+        {
+            int lost = Math.Min(player.CombatHealth, damage);
+            player.CombatHealth -= lost;
+            player.LastCombatMs = peer.LastCombatMs;
+            PersistPlayerAttributes(player, new Dictionary<int, int> { [PlayerAttributeIds.Health] = player.CombatHealth });
+            deliveries.Add(new(player, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));
+            deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCombatValue((ushort)player.AutoId, (uint)lost, 5)));
+            return;
+        }
+        var npc = target.Npc!;
+        if (!npc.Actor.IsAlive) return;
+        int applied = Math.Min(npc.Actor.Health, damage);
+        if (fieldEngine != null) fieldEngine.OnDamaged(npc.Actor, peer.AutoId, applied, applied, percentageThreat: false);
+        else npc.Actor.Health -= applied;
+        ushort ratio = (ushort)Math.Ceiling(npc.Actor.Health * 100.0 / Math.Max(1, npc.Actor.MaxHealth));
+        var health = GatewayWorldEntry.EncodeHealthRatio((ushort)npc.ObjectId, ratio);
+        var hit = GatewayWorldEntry.EncodeCombatValue((ushort)npc.ObjectId, (uint)applied, 5);
+        foreach (var viewer in viewers)
+        {
+            deliveries.Add(new(viewer, 0, health));
+            deliveries.Add(new(viewer, 0, hit));
+        }
+        if (!npc.Actor.IsAlive) HandleNpcDeath(npc, now, viewers.ToList(), deliveries);
+    }
+}

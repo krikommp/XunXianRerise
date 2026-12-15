@@ -210,7 +210,7 @@ public sealed class LobbyPacketHandler
             session.PendingStartTransactionId = 0;
             if (session.SceneId == 0) session.SceneId = 1;
             if (session.GzsIndex == 0) session.GzsIndex = 1;
-            if (session.AutoId == 0) session.AutoId = session.PeerSlot + 1;
+            if (session.AutoId == 0) session.AutoId = combat?.AllocateActorId() ?? session.PeerSlot + 1;
 
             var blob = LoadOrCreateCharacterBlob(session);
             bool initialized = false;
@@ -301,6 +301,7 @@ public sealed class LobbyPacketHandler
                     {
                         if (!npc.Actor.IsAlive) continue;
                         if (Vec3F.DistanceXZ(session.Position, npc.Position) > sightRadius) continue;
+                        LogEntry(session, $"spawn npc={npc.ObjectId} template={npc.TemplateId} position=({npc.Position.X},{npc.Position.Y},{npc.Position.Z}) nav=0x{npc.NavId:X16}");
                         deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeNpcCreate(
                             (ushort)npc.ObjectId,
                             (ushort)npc.TemplateId,
@@ -345,6 +346,8 @@ public sealed class LobbyPacketHandler
         session.InWorld = false;
         session.Navigation = null;
         session.RageClock = new();
+        session.OnlineCast = null;
+        session.SkillRageStates.Clear();
         session.ActiveStates.Clear();
         deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsEndGameReply(true)));
         return deliveries;

@@ -10,7 +10,8 @@ internal sealed class SceneRules
     public RecoveryRules Recovery => new(Levels, Row);
     public PortalRules Portal => new(Levels, Row);
 
-    public SceneRules(string root) => catalog = ResourceCatalog.Read(root);
+    public SceneRules(string root) : this(ResourceCatalog.Read(root)) { }
+    internal SceneRules(ResourceCatalog catalog) => this.catalog = catalog;
 
     private ILookup<int,ScheduleRow> Table(int id)
     {

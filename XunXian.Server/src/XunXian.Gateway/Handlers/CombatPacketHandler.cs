@@ -11,7 +11,7 @@ using XunXian.Runtime.ControlPlane;
 
 namespace XunXian.Gateway.Handlers;
 
-public sealed class CombatPacketHandler
+public sealed partial class CombatPacketHandler
 {
     public const int MoneyTemplateId = 0xFFFF;
 
@@ -22,7 +22,9 @@ public sealed class CombatPacketHandler
     private readonly Dictionary<(ulong CharacterId, int SkillId), long> cooldownUntilMs = [];
     private readonly List<GatewayNpcEntity> npcs = [];
     private readonly List<ActiveNpcDot> activeDots = [];
-    private int nextNpcAutoId = 10000;
+    private int nextActorAutoId;
+
+    internal int AllocateActorId() => checked((ushort)Interlocked.Increment(ref nextActorAutoId));
     private ulong nextDropItemId = 9000000000UL;
     private int drawSeed = 1;
 
@@ -67,7 +69,7 @@ public sealed class CombatPacketHandler
         int? dropTableId = null,
         double respawnSeconds = 5.0)
     {
-        int objectId = Interlocked.Increment(ref nextNpcAutoId);
+        int objectId = AllocateActorId();
         var actor = new SentryActor(objectId, profile, position);
         var entity = new GatewayNpcEntity(actor, sceneId, name, navId, dropTableId, respawnSeconds);
         npcs.Add(entity);
@@ -85,6 +87,8 @@ public sealed class CombatPacketHandler
     {
         var deliveries = new List<OutboundDelivery>();
         var skillCmd = NativeAppCodecs.DecodeWorldSkillTask(body);
+        if (session.OriginalClient && onlineSkills != null)
+            return BeginOnlineCast(session, skillCmd, allPeers, sightRadius);
         SkillDefinition? skillDef = null;
         skills?.TryGetDefinition(196, skillCmd.SkillId, out skillDef);
 
@@ -498,7 +502,7 @@ public sealed class CombatPacketHandler
             {
                 int oldId = npc.ObjectId;
                 bool sendOldRemove = !npc.CorpseRemoved;
-                int newId = Interlocked.Increment(ref nextNpcAutoId);
+                int newId = AllocateActorId();
                 npc.Actor = new SentryActor(newId, npc.Actor.Profile, npc.Actor.SpawnPosition, npc.Actor.Generation + 1);
                 npc.PendingDrops.Clear();
                 npc.CorpseRemoved = false;
@@ -523,7 +527,10 @@ public sealed class CombatPacketHandler
         }
 
         foreach (var peer in peersInWorld)
+        {
+            AdvanceOnlineSkills(peer, peersInWorld, nowSec, deliveries);
             PollRage(peer, peersInWorld, nowSec, nowMs, deliveries);
+        }
 
         // Out-of-combat HP/MP recovery for OriginalClient peers
         foreach (var peer in peersInWorld)

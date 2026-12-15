@@ -2,6 +2,7 @@ using System.Net;
 using System.Numerics;
 using Server;
 using XunXian.Gameplay.Skills;
+using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Transport;
 
 namespace XunXian.Gateway.Session;
@@ -29,6 +30,8 @@ public sealed class GatewayPeerSession
     internal SceneNavigation? Navigation { get; set; }
     internal byte MoveMethod { get; set; } = 1;
     internal RageClock RageClock { get; set; } = new();
+    internal CombatPacketHandler.OnlineCast? OnlineCast { get; set; }
+    internal Dictionary<ushort, CombatPacketHandler.PeriodicRage> SkillRageStates { get; } = [];
     public int AutoId { get; set; }
     public bool OriginalClient { get; set; }
     public bool InWorld { get; set; }

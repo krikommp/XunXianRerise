@@ -142,7 +142,8 @@ public static class GatewayRunner
                 KnownTableIds.GlobalSetting,
                 KnownTableIds.Drop,
                 GatewayWorldEntry.PlayerAttributeTable,
-                196, 197, 198,
+                33, 82, 88, 204, 205, 209,
+                .. SkillCatalog.GroupTables.SelectMany(group => new[] { group, group + 1, group + 2 }),
             ]);
             dpkSkills = new SkillCatalog(dpkTables);
             trialCombat = new TrialCombatEngine(dpkTables);
@@ -204,6 +205,9 @@ public static class GatewayRunner
                 tableRowLookup: tableRowLookup,
                 fieldEngine: fieldCombat,
                 itemUseRuntime: itemUseRuntime);
+
+            if (dpkCatalog != null && dpkTables != null)
+                server.Handlers.Combat.ConfigureSkills(new OnlineSkillRules(dpkCatalog, dpkTables));
 
             var entryNavigation = opts.SceneNavigationPath != null ? SceneNavigation.Load(opts.SceneNavigationPath) : null;
             if (entryNavigation != null && opts.SceneId is ushort navigationScene)

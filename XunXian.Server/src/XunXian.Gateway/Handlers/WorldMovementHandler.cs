@@ -40,6 +40,7 @@ public sealed class WorldMovementHandler
                 position = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
                 area = placement.NavigationId;
             }
+            if (session.Position != position) session.OnlineCast = null;
             session.Position = position;
             if (area != 0) session.AreaId = area;
             if (activeScene != null && session.SceneMember != null)
