@@ -142,7 +142,7 @@ public static class GatewayRunner
                 KnownTableIds.GlobalSetting,
                 KnownTableIds.Drop,
                 GatewayWorldEntry.PlayerAttributeTable,
-                33, 190, 191, 192, 196, 197, 198, 204, 205,
+                196, 197, 198,
             ]);
             dpkSkills = new SkillCatalog(dpkTables);
             trialCombat = new TrialCombatEngine(dpkTables);
@@ -204,10 +204,6 @@ public static class GatewayRunner
                 tableRowLookup: tableRowLookup,
                 fieldEngine: fieldCombat,
                 itemUseRuntime: itemUseRuntime);
-
-            if (dpkTables != null && tableRowLookup != null)
-                server.Handlers.Combat.ConfigureFury(FurySkill.Load(tableRowLookup),
-                    new FuryEligibility(dpkTables.Table(33).ByKey.Keys.ToHashSet(), tableRowLookup));
 
             var entryNavigation = opts.SceneNavigationPath != null ? SceneNavigation.Load(opts.SceneNavigationPath) : null;
             if (entryNavigation != null && opts.SceneId is ushort navigationScene)

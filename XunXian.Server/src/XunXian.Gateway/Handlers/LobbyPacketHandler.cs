@@ -344,9 +344,7 @@ public sealed class LobbyPacketHandler
         movement.RemoveFromSight(session, allPeers, deliveries);
         session.InWorld = false;
         session.Navigation = null;
-        session.PendingFury = null;
-        session.FurySeal = null;
-        session.FuryClock = new();
+        session.RageClock = new();
         session.ActiveStates.Clear();
         deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsEndGameReply(true)));
         return deliveries;

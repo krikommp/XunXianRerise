@@ -22,7 +22,6 @@ public sealed class CombatPacketHandler
     private readonly Dictionary<(ulong CharacterId, int SkillId), long> cooldownUntilMs = [];
     private readonly List<GatewayNpcEntity> npcs = [];
     private readonly List<ActiveNpcDot> activeDots = [];
-    private (FurySkill Skill, FuryEligibility Eligibility)? fury;
     private int nextNpcAutoId = 10000;
     private ulong nextDropItemId = 9000000000UL;
     private int drawSeed = 1;
@@ -59,8 +58,6 @@ public sealed class CombatPacketHandler
         this.controlPlane = controlPlane;
     }
 
-    public void ConfigureFury(FurySkill skill, FuryEligibility eligibility) => fury = (skill, eligibility);
-
     public GatewayNpcEntity SpawnNpc(
         int sceneId,
         SentryProfile profile,
@@ -88,7 +85,6 @@ public sealed class CombatPacketHandler
     {
         var deliveries = new List<OutboundDelivery>();
         var skillCmd = NativeAppCodecs.DecodeWorldSkillTask(body);
-        bool isFury = session.OriginalClient && skillCmd.SkillId == FurySkill.Id;
         SkillDefinition? skillDef = null;
         skills?.TryGetDefinition(196, skillCmd.SkillId, out skillDef);
 
@@ -99,20 +95,7 @@ public sealed class CombatPacketHandler
         long nowMs = Environment.TickCount64;
         double nowSec = nowMs / 1000.0;
 
-        if (isFury)
-        {
-            if (fury is not { } program || session.PendingFury != null || session.CombatHealth <= 0 ||
-                ReadPlayerSave(session) is not { } save || !program.Eligibility.Allows(save))
-                return [];
-
-            cooldownGroup = checked((ushort)program.Skill.CooldownGroup);
-            var key = (session.CharacterId, cooldownGroup);
-            if (cooldownUntilMs.TryGetValue(key, out long readyAt) && nowMs < readyAt) return [];
-            cooldownSeconds = program.Skill.Cooldown;
-            cooldownUntilMs[key] = nowMs + 1000L * cooldownSeconds;
-            session.PendingFury = new FuryCast(program.Skill, nowSec);
-        }
-        else if (combatEngine != null && combatEngine.Skills.TryGetValue(skillCmd.SkillId, out var trialSkill))
+        if (combatEngine != null && combatEngine.Skills.TryGetValue(skillCmd.SkillId, out var trialSkill))
         {
             var cdKey = (session.CharacterId, skillCmd.SkillId);
             if (cooldownUntilMs.TryGetValue(cdKey, out long readyAt) && nowMs < readyAt)
@@ -454,8 +437,6 @@ public sealed class CombatPacketHandler
             .Where(p => p.InWorld && p.HandshakeState == PeerHandshakeState.Established)
             .ToArray();
         var byAutoId = peersInWorld.ToDictionary(p => p.AutoId);
-        foreach (var peer in peersInWorld)
-            PollFury(peer, peersInWorld, nowSec, deliveries);
 
         foreach (var npc in npcs.ToArray())
         {
@@ -540,6 +521,9 @@ public sealed class CombatPacketHandler
                 }
             }
         }
+
+        foreach (var peer in peersInWorld)
+            PollRage(peer, peersInWorld, nowSec, nowMs, deliveries);
 
         // Out-of-combat HP/MP recovery for OriginalClient peers
         foreach (var peer in peersInWorld)
@@ -700,54 +684,28 @@ public sealed class CombatPacketHandler
         return (int)((uint)(drawSeed >> 16) % (uint)maxExclusive);
     }
 
-    private void PollFury(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers,
-        double now, List<OutboundDelivery> deliveries)
+    private void PollRage(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers,
+        double now, long nowMs, List<OutboundDelivery> deliveries)
     {
-        if (!peer.OriginalClient || fury is not { } program || peer.CombatHealth <= 0 ||
-            (peer.PendingFury == null && peer.FurySeal == null)) return;
+        if (!peer.OriginalClient || peer.CombatHealth <= 0 || peer.Appearance.Career is not (1 or 2)) return;
         ushort actor = (ushort)peer.AutoId;
-        bool Apply(long amount)
+        // Until the gateway shares the full action state, use its recent combat marker and live NPC threat.
+        bool fighting = nowMs - peer.LastCombatMs < 2000 || npcs.Any(npc => npc.SceneId == peer.SceneId &&
+            npc.Actor.IsAlive && npc.Actor.ThreatTargets.ContainsKey(peer.AutoId));
+        peer.RageClock.Poll(now, actor, peer.Appearance.Career, fighting, double.NegativeInfinity, amount =>
         {
-            if (ReadPlayerSave(peer) is not { } save || RageChange.Apply(save, actor, amount, 2) is not { } change)
-                return false;
+            if (ReadPlayerSave(peer) is not { } save) return true;
+            if (RageChange.Apply(save, actor, amount, 2) is not { } change) return false;
             if (change.Attribute != null)
             {
                 WritePlayerSave(peer, change.Save);
                 deliveries.Add(new(peer, 0, change.Attribute));
             }
-            if (change.Broadcast != null) Broadcast(change.Broadcast);
+            if (change.Broadcast is { } ratio)
+                foreach (var viewer in peers.Where(viewer => viewer.SceneId == peer.SceneId))
+                    deliveries.Add(new(viewer, 0, ratio));
             return true;
-        }
-        void Broadcast(byte[] packet)
-        {
-            foreach (var viewer in peers.Where(viewer => viewer.SceneId == peer.SceneId))
-                deliveries.Add(new(viewer, 0, packet));
-        }
-
-        if (peer.PendingFury is { } cast)
-        {
-            var occupied = peer.ActiveStates.Keys.Select(serial => (int)serial).ToHashSet();
-            string status = cast.Advance(now, () => ReadPlayerSave(peer) is { } save && program.Eligibility.Allows(save),
-                amount => Apply(amount), peer.FurySlots, occupied, peer.FuryClock);
-            if (status is "released" or "interrupted") peer.PendingFury = null;
-            if (cast.Seal is { } seal)
-            {
-                ushort serial = (ushort)seal.Serial;
-                ushort group = (ushort)seal.Group;
-                peer.FurySeal = seal;
-                peer.ActiveStates[serial] = (group, seal.Until);
-                Broadcast(GatewayWorldEntry.EncodeSwordState(actor, group, serial, remove: false, duration: program.Skill.Duration));
-            }
-        }
-        if (peer.FurySeal is not { } active) return;
-        if (!peer.ActiveStates.ContainsKey((ushort)active.Serial))
-        {
-            peer.FurySeal = null;
-            peer.FuryClock = new();
-            return;
-        }
-        peer.FuryClock.Poll(now, actor, peer.Appearance.Career, fighting: false, active.Until, Apply);
-        if (now >= active.Until) peer.FurySeal = null;
+        });
     }
 
     private byte[]? ReadPlayerSave(GatewayPeerSession session) =>
