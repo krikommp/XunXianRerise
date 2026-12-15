@@ -20,12 +20,12 @@ public sealed record GatewayOptions(
     ushort? SceneId,
     double SightRadius,
     bool SpawnSentry,
-    bool ShowHelp, int[]? LinePorts = null);
+    bool ShowHelp, int[]? LinePorts = null, string? SceneNavigationPath = null);
 
 public static class GatewayRunner
 {
     public const string Usage =
-        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--sight-radius 60] [--spawn-sentry]";
+        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--scene-navigation <area-dir>] [--sight-radius 60] [--spawn-sentry]";
 
     public static GatewayOptions ParseOptions(string[] args)
     {
@@ -36,6 +36,7 @@ public static class GatewayRunner
         string? worldRoot = null;
         string? dpkPath = null;
         ushort? sceneId = null;
+        string? sceneNavigationPath = null;
         double sightRadius = 60.0;
         bool spawnSentry = false;
         bool showHelp = false;
@@ -72,6 +73,9 @@ public static class GatewayRunner
                         throw new ArgumentException("invalid --scene-id");
                     sceneId = parsedScene;
                     break;
+                case "--scene-navigation" when i + 1 < args.Length:
+                    sceneNavigationPath = args[++i];
+                    break;
                 case "--sight-radius" when i + 1 < args.Length:
                     if (!double.TryParse(args[++i], out sightRadius) || !double.IsFinite(sightRadius) || sightRadius <= 0)
                         throw new ArgumentException("invalid --sight-radius");
@@ -85,7 +89,10 @@ public static class GatewayRunner
         }
         if (lines.Count > 0 && (host != "127.0.0.1" || lines.Contains(port)))
             throw new ArgumentException("line entry requires a separate loopback gateway");
-        return new GatewayOptions(host, port, saveDir, worldRoot, dpkPath, sceneId, sightRadius, spawnSentry, showHelp,lines.ToArray());
+        if (sceneNavigationPath != null && !sceneId.HasValue)
+            throw new ArgumentException("--scene-navigation requires --scene-id");
+        return new GatewayOptions(host, port, saveDir, worldRoot, dpkPath, sceneId, sightRadius, spawnSentry, showHelp,
+            lines.ToArray(), sceneNavigationPath);
     }
 
     public static int Run(string[] args)
@@ -188,6 +195,9 @@ public static class GatewayRunner
                 tableRowLookup: tableRowLookup,
                 fieldEngine: fieldCombat,
                 itemUseRuntime: itemUseRuntime);
+
+            if (opts.SceneNavigationPath != null && opts.SceneId is ushort navigationScene)
+                server.Handlers.Lobby.EntryNavigation = (navigationScene, SceneNavigation.Load(opts.SceneNavigationPath).Resolver);
 
             if (opts.SpawnSentry)
             {

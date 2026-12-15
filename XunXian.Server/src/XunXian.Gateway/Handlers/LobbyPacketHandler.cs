@@ -26,6 +26,8 @@ public sealed class LobbyPacketHandler
     private static readonly bool TraceEntry = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_ENTRY") == "1";
     private int nextTransactionId = 1000;
 
+    public (ushort SceneId, MeshMarkerResolver Resolver)? EntryNavigation { private get; set; }
+
     private static void LogEntry(GatewayPeerSession session, FormattableString detail)
     {
         if (TraceEntry && session.OriginalClient)
@@ -198,7 +200,6 @@ public sealed class LobbyPacketHandler
                 return deliveries;
             }
             session.PendingStartTransactionId = 0;
-            session.InWorld = true;
             if (session.SceneId == 0) session.SceneId = 1;
             if (session.GzsIndex == 0) session.GzsIndex = 1;
             if (session.AutoId == 0) session.AutoId = session.PeerSlot + 1;
@@ -206,6 +207,21 @@ public sealed class LobbyPacketHandler
             var blob = LoadOrCreateCharacterBlob(session);
             HydrateSessionFromSave(session, blob);
             LogEntry(session, $"start scene={session.SceneId} line={session.GzsIndex} position=({session.Position.X},{session.Position.Y},{session.Position.Z})");
+            if (session.OriginalClient && EntryNavigation is { } navigation && navigation.SceneId == session.SceneId)
+            {
+                var position = session.Position;
+                var marker = new RefreshMarker("player entry", position.X, position.Y, position.Z, "0");
+                var placement = navigation.Resolver.Resolve(marker, literal: false);
+                if (placement is not { Failure: null, NavigationId: > 0 })
+                {
+                    LogEntry(session, $"start rejected: unresolved navigation ({placement?.Failure ?? "no area"})");
+                    deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(2, 0)));
+                    return deliveries;
+                }
+                session.AreaId = placement.NavigationId;
+                LogEntry(session, $"start navigation=0x{session.AreaId:X16}");
+            }
+            session.InWorld = true;
             var activeScene = ResolveScene((ushort)session.SceneId, (byte)session.GzsIndex);
             session.ActiveScene = activeScene;
             if (activeScene != null)
