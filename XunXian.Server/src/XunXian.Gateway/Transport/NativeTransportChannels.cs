@@ -15,6 +15,8 @@ public sealed record SafeAck(ushort DecodedNext, ushort ConsumedNext, int[] Runs
     }
 }
 
+public sealed record NoopFrame(int Slot, uint SentAt, uint EchoedAt, byte Stage);
+
 public static class NativeTransportChannels
 {
     public static byte[] EncodeAck5(int peerSlot, IReadOnlyDictionary<int, SafeAck> channels)
@@ -77,21 +79,44 @@ public static class NativeTransportChannels
         return (slot, records);
     }
 
-    public static byte[] EncodeNoop(int peerSlot, ushort counter = 0)
+    public static byte[] EncodeNoop(int peerSlot, uint sentAt, uint echoedAt, byte stage)
     {
-        var body = new byte[5];
+        var body = new byte[12];
         NativeTransport.PackHeader(NativeTransport.FrameNoop, peerSlot, 0).CopyTo(body, 0);
-        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(3, 2), counter);
+        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(3, 4), sentAt);
+        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(7, 4), echoedAt);
+        body[11] = stage;
         return NativeTransport.SealFrame(body);
     }
 
-    public static (int PeerSlot, ushort Counter) DecodeNoop(ReadOnlySpan<byte> raw)
+    public static NoopFrame DecodeNoop(ReadOnlySpan<byte> raw, int? localSlot = null)
     {
-        if (raw.Length != 6) throw new WireException("NOOP must be 6 bytes");
+        if (raw.Length != 13) throw new WireException("NOOP must be exactly 13 bytes");
         var (kind, slot, channel) = NativeTransport.OpenFrame(raw);
         if (kind != NativeTransport.FrameNoop || channel != 0)
-            throw new WireException("unexpected NOOP header");
-        return (slot, BinaryPrimitives.ReadUInt16LittleEndian(raw.Slice(4, 2)));
+            throw new WireException("not a canonical NOOP header");
+        if (localSlot.HasValue && slot != localSlot.Value)
+            throw new WireException("NOOP destination slot mismatch");
+        return new NoopFrame(
+            slot,
+            BinaryPrimitives.ReadUInt32LittleEndian(raw.Slice(4, 4)),
+            BinaryPrimitives.ReadUInt32LittleEndian(raw.Slice(8, 4)),
+            raw[12]);
+    }
+
+    public static byte[]? BuildNoopReply(NoopFrame noop, int peerSlot, uint nowMs)
+    {
+        if (noop.Stage > 1) return null;
+        return EncodeNoop(peerSlot, nowMs, noop.SentAt, (byte)(noop.Stage + 1));
+    }
+
+    public static int UpdateRtt(int previousMs, uint nowMs, NoopFrame noop)
+    {
+        if (noop.Stage == 0) return previousMs;
+        int delta = unchecked((int)(nowMs - noop.EchoedAt));
+        int total = unchecked(delta + 15 * previousMs);
+        int smoothed = total >= 0 ? total / 16 : -((-total) / 16);
+        return Math.Clamp(smoothed, 4, 2000);
     }
 }
 
@@ -150,41 +175,42 @@ public sealed class SafeReceiver
 
         while (pending.Remove(NextSequence, out var item))
         {
-            NextSequence = unchecked((ushort)(NextSequence + 1));
+            if ((item.Flags & ~7) != 0 || (item.Flags & 3) == 3)
+                throw new WireException("unsupported DATA metadata flags");
             var plain = decrypt(item.Payload);
-            bool isFragment = (item.Flags & 0x01) != 0;
-            bool isLast = (item.Flags & 0x02) != 0;
-            bool isPacked = (item.Flags & 0x04) != 0;
+            NextSequence = unchecked((ushort)(NextSequence + 1));
+            int frag = item.Flags & 3;
+            bool packed = (item.Flags & 4) != 0;
 
-            if (!isFragment)
+            if (frag == 1)
             {
-                if (fragment != null) throw new WireException("unterminated fragment before standalone message");
-                if (isPacked) messages.AddRange(NativeTransport.UnpackMessages(plain));
-                else messages.Add(plain);
-                ConsumedSequence = NextSequence;
-            }
-            else
-            {
-                if (fragment == null)
-                {
-                    fragment = new MemoryStream();
-                    fragmentPacked = isPacked;
-                }
-                if (fragment.Length + plain.Length > MaxMessage)
-                    throw new WireException("reassembled message exceeds MaxMessage");
+                if (fragment != null) throw new WireException("nested fragment start");
+                fragment = new MemoryStream();
                 fragment.Write(plain);
-                if (isLast)
-                {
-                    var full = fragment.ToArray();
-                    bool packed = fragmentPacked;
-                    fragment.Dispose();
-                    fragment = null;
-                    fragmentPacked = false;
-                    if (packed) messages.AddRange(NativeTransport.UnpackMessages(full));
-                    else messages.Add(full);
-                    ConsumedSequence = NextSequence;
-                }
+                fragmentPacked = packed;
+                if (fragment.Length > MaxMessage) throw new WireException("assembled message exceeds MaxMessage");
+                continue;
             }
+            if (fragment != null)
+            {
+                if (packed != fragmentPacked) throw new WireException("fragment packed-bit mismatch");
+                fragment.Write(plain);
+                if (fragment.Length > MaxMessage) throw new WireException("assembled message exceeds MaxMessage");
+                if (frag != 2) continue;
+                plain = fragment.ToArray();
+                packed = fragmentPacked;
+                fragment.Dispose();
+                fragment = null;
+                fragmentPacked = false;
+            }
+            else if (frag == 2)
+            {
+                throw new WireException("fragment end without start");
+            }
+            if (plain.Length > MaxMessage) throw new WireException("message exceeds MaxMessage");
+            ConsumedSequence = NextSequence;
+            if (packed) messages.AddRange(NativeTransport.UnpackMessages(plain));
+            else messages.Add(plain);
         }
         return messages;
     }
@@ -192,6 +218,189 @@ public sealed class SafeReceiver
     public SafeAck BuildAck()
     {
         AckNeeded = false;
-        return new SafeAck(NextSequence, ConsumedSequence, []);
+        var runs = new List<int>();
+        if (pending.Count > 0)
+        {
+            int maxDelta = 0;
+            foreach (ushort seq in pending.Keys)
+            {
+                int d = NativeTransport.SeqDistance(seq, NextSequence);
+                if (d > maxDelta) maxDelta = d;
+            }
+            int idx = 0;
+            bool expectMissing = true;
+            while (idx <= maxDelta)
+            {
+                int runLen = 0;
+                while (idx <= maxDelta && pending.ContainsKey(unchecked((ushort)(NextSequence + idx))) != expectMissing)
+                {
+                    runLen++;
+                    idx++;
+                }
+                runs.Add(runLen);
+                expectMissing = !expectMissing;
+            }
+            if (runs.Count % 2 != 0) runs.RemoveAt(runs.Count - 1);
+        }
+        return new SafeAck(NextSequence, ConsumedSequence, runs.ToArray());
+    }
+}
+
+public sealed class SafeSender
+{
+    public int PeerSlot { get; }
+    public int Channel { get; }
+    public int Window { get; }
+    public ushort Base { get; private set; }
+    public ushort NextSequence { get; private set; }
+
+    private readonly Dictionary<ushort, byte[]> pending = [];
+    private readonly HashSet<ushort> acknowledged = [];
+
+    public SafeSender(int peerSlot, int channel = 0, int window = 1024)
+    {
+        if (channel is not (0 or 1) || window is < 1 or >= 32768)
+            throw new WireException("invalid SafeSender channel/window");
+        PeerSlot = peerSlot;
+        Channel = channel;
+        Window = window;
+    }
+
+    public IReadOnlyList<byte[]> Queue(ReadOnlySpan<byte> plaintext, Func<ReadOnlySpan<byte>, byte[]> encrypt, bool packed = false)
+    {
+        if (plaintext.IsEmpty) throw new WireException("empty application payload");
+        int count = (plaintext.Length + NativeTransport.MaxFragmentPayload - 1) / NativeTransport.MaxFragmentPayload;
+        if (count + NativeTransport.SeqDistance(NextSequence, Base) > Window)
+            throw new WireException("send window full");
+
+        var result = new byte[count][];
+        for (int index = 0; index < count; index++)
+        {
+            int start = index * NativeTransport.MaxFragmentPayload;
+            int len = Math.Min(NativeTransport.MaxFragmentPayload, plaintext.Length - start);
+            var chunk = plaintext.Slice(start, len);
+            var ciphertext = encrypt(chunk);
+            if (ciphertext.Length != len) throw new WireException("stream cipher changed payload length");
+
+            int fragment = count == 1 ? 0 : (index == 0 ? 1 : (index == count - 1 ? 2 : 0));
+            byte meta = (byte)(fragment | (packed ? 4 : 0));
+            ushort seq = NextSequence;
+            var hdr = NativeTransport.PackHeader(NativeTransport.FrameData, PeerSlot, Channel);
+            var body = new byte[6 + ciphertext.Length];
+            hdr.CopyTo(body, 0);
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(3, 2), seq);
+            body[5] = meta;
+            ciphertext.CopyTo(body, 6);
+
+            var raw = NativeTransport.SealFrame(body);
+            pending[seq] = raw;
+            NextSequence = unchecked((ushort)(seq + 1));
+            result[index] = raw;
+        }
+        return result;
+    }
+
+    public IReadOnlyList<byte[]> QueueMessages(IReadOnlyList<byte[]> messages, Func<ReadOnlySpan<byte>, byte[]> encrypt)
+    {
+        if (messages.Count == 1) return Queue(messages[0], encrypt, packed: false);
+        return Queue(NativeTransport.PackMessages(messages), encrypt, packed: true);
+    }
+
+    public byte[] RetryBytes(ushort sequence)
+    {
+        if (acknowledged.Contains(sequence) || !pending.TryGetValue(sequence, out var raw))
+            throw new WireException("sequence is not an unacknowledged pending datagram");
+        return raw;
+    }
+
+    public IReadOnlyList<(ushort Sequence, byte[] Datagram)> UnackedDatagrams() =>
+        pending.Keys
+            .Where(s => !acknowledged.Contains(s))
+            .OrderBy(s => NativeTransport.SeqDistance(s, Base))
+            .Select(s => (s, pending[s]))
+            .ToArray();
+
+    public int ApplyAck(SafeAck ack)
+    {
+        ack.Validate();
+        int span = NativeTransport.SeqDistance(NextSequence, Base);
+        int decoded = NativeTransport.SeqDistance(ack.DecodedNext, Base);
+        int consumed = NativeTransport.SeqDistance(ack.ConsumedNext, Base);
+        if (decoded >= 32768 || consumed >= 32768) return 0;
+        if (decoded > span || consumed > decoded || decoded + ack.Runs.Sum() > span)
+            throw new WireException("ACK claims unsent sequence");
+
+        foreach (ushort seq in pending.Keys)
+        {
+            if (NativeTransport.SeqDistance(seq, Base) < decoded) acknowledged.Add(seq);
+        }
+        int offset = decoded;
+        for (int index = 0; index < ack.Runs.Length; index++)
+        {
+            int run = ack.Runs[index];
+            if ((index & 1) != 0)
+            {
+                for (int n = offset; n < offset + run; n++)
+                {
+                    acknowledged.Add(unchecked((ushort)(Base + n)));
+                }
+            }
+            offset += run;
+        }
+
+        int retired = 0;
+        foreach (ushort seq in pending.Keys.ToArray())
+        {
+            if (NativeTransport.SeqDistance(seq, Base) < consumed)
+            {
+                pending.Remove(seq);
+                acknowledged.Remove(seq);
+                retired++;
+            }
+        }
+        Base = ack.ConsumedNext;
+        return retired;
+    }
+}
+
+public sealed class PlainReceiver
+{
+    public int Channel { get; }
+    public int LocalSlot { get; }
+    public int MaxMessage { get; }
+    public ushort NextSequence { get; private set; }
+    public bool AckDue { get; private set; }
+
+    public PlainReceiver(int channel, int localSlot = 0, int maxMessage = NativeTransport.DefaultMaxMessage)
+    {
+        if (channel is not (2 or 3)) throw new WireException("PlainReceiver only supports channels 2 and 3");
+        Channel = channel;
+        LocalSlot = localSlot;
+        MaxMessage = maxMessage;
+    }
+
+    public IReadOnlyList<byte[]> Feed(ReadOnlySpan<byte> raw)
+    {
+        var (kind, slot, channel) = NativeTransport.OpenFrame(raw);
+        if (kind != NativeTransport.FrameData || slot != LocalSlot || channel != Channel || raw.Length <= 7)
+            throw new WireException("invalid plain DATA direction/channel");
+        if (raw[6] != 0 || raw.Length - 7 > MaxMessage)
+            throw new WireException("plain DATA must be unfragmented/unpacked and bounded");
+
+        AckDue = false;
+        if (Channel == 2)
+        {
+            ushort seq = BinaryPrimitives.ReadUInt16LittleEndian(raw.Slice(4, 2));
+            int delta = NativeTransport.SeqDistance(seq, NextSequence);
+            if (delta == 65535)
+            {
+                AckDue = true;
+                return [];
+            }
+            if (delta >= 32768) return [];
+            NextSequence = unchecked((ushort)(seq + 1));
+            AckDue = true;
+        }
+        return [raw[7..].ToArray()];
     }
 }

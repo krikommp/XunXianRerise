@@ -19,7 +19,7 @@ public sealed class NativeGatewayServer
         ControlPlane = controlPlane ?? new OfflineControlPlane();
         LineRouter = new GatewayLineRouter();
         SceneRegistry = new GatewaySceneRegistry();
-        Handlers = new GatewayPacketHandlers(ControlPlane, LineRouter);
+        Handlers = new GatewayPacketHandlers(ControlPlane, LineRouter, SightSync);
     }
 
     public GatewayPeerSession AdmitSession(int peerSlot, int clientId, ulong accountId, ulong characterId, string characterName)

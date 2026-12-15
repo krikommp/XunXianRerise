@@ -10,6 +10,7 @@ static class Program
         CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
         try
         {
+            if (args is ["gateway", ..]) return GatewayRunner.Run(args[1..]);
             if (args is ["scene", ..]) return SceneWorker.Run(args);
             if (args is ["import", var source, var destination])
             {

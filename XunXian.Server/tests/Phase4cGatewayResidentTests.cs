@@ -18,10 +18,11 @@ static class Phase4cGatewayResidentTests
     [Test]
     static void native_transport_channels_ack5_noop_and_safe_receiver()
     {
-        var noop = NativeTransportChannels.EncodeNoop(peerSlot: 5, counter: 17);
-        var (slot, counter) = NativeTransportChannels.DecodeNoop(noop);
-        Check.Equal(5, slot);
-        Check.Equal((ushort)17, counter);
+        var noop = NativeTransportChannels.EncodeNoop(peerSlot: 5, sentAt: 1000, echoedAt: 0, stage: 0);
+        var frame = NativeTransportChannels.DecodeNoop(noop);
+        Check.Equal(5, frame.Slot);
+        Check.Equal(1000u, frame.SentAt);
+        Check.Equal((byte)0, frame.Stage);
 
         var ackFrame = NativeTransportChannels.EncodeAck5(5, new Dictionary<int, SafeAck>
         {

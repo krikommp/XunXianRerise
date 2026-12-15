@@ -265,6 +265,30 @@ public static class NativeTransport
         return info;
     }
 
+    public static byte[] EncodeProofAck(ushort counter, int peerSlot = 0, ReadOnlySpan<byte> nonce = default)
+    {
+        var payload = nonce.IsEmpty ? RandomNumberGenerator.GetBytes(16) : nonce.ToArray();
+        if (payload.Length != 16) throw new WireException("PROOF ACK nonce must be 16 bytes");
+        var body = new byte[22];
+        PackHeader(FrameProof, peerSlot, 0).CopyTo(body, 0);
+        body[3] = 2;
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4, 2), counter);
+        payload.CopyTo(body.AsSpan(6, 16));
+        return SealFrame(body);
+    }
+
+    public static ProofAckFrame DecodeProofAck(ReadOnlySpan<byte> raw)
+    {
+        if (raw.Length != 23) throw new WireException("PROOF ACK must be exactly 23 bytes");
+        var (kind, peerSlot, channel) = OpenFrame(raw);
+        if (kind != FrameProof || channel != 0 || raw[4] != 2)
+            throw new WireException("not a server type-8 PROOF ACK frame");
+        return new ProofAckFrame(
+            peerSlot,
+            BinaryPrimitives.ReadUInt16LittleEndian(raw.Slice(5, 2)),
+            raw.Slice(7, 16).ToArray());
+    }
+
     public static int SeqDistance(int value, int baseSeq) => (value - baseSeq) & 0xffff;
 }
 
