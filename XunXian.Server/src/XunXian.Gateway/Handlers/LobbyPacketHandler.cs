@@ -26,7 +26,7 @@ public sealed class LobbyPacketHandler
     private static readonly bool TraceEntry = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_ENTRY") == "1";
     private int nextTransactionId = 1000;
 
-    public (ushort SceneId, MeshMarkerResolver Resolver)? EntryNavigation { private get; set; }
+    public (ushort SceneId, SceneNavigation Navigation)? EntryNavigation { private get; set; }
 
     private static void LogEntry(GatewayPeerSession session, FormattableString detail)
     {
@@ -211,15 +211,23 @@ public sealed class LobbyPacketHandler
             {
                 var position = session.Position;
                 var marker = new RefreshMarker("player entry", position.X, position.Y, position.Z, "0");
-                var placement = navigation.Resolver.Resolve(marker, literal: false);
-                if (placement is not { Failure: null, NavigationId: > 0 })
+                var placement = navigation.Navigation.ResolveEntry(marker);
+                if (placement == null)
                 {
-                    LogEntry(session, $"start rejected: unresolved navigation ({placement?.Failure ?? "no area"})");
+                    LogEntry(session, $"start rejected: unresolved navigation or ground height");
                     deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(2, 0)));
                     return deliveries;
                 }
                 session.AreaId = placement.NavigationId;
-                LogEntry(session, $"start navigation=0x{session.AreaId:X16}");
+                session.Position = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
+                if (session.Position != position)
+                    blob = SaveDelta.Append(blob, SaveWriter.Scalars(new Dictionary<int, object>
+                    {
+                        [1] = session.Position.X,
+                        [2] = session.Position.Y,
+                        [3] = session.Position.Z,
+                    }));
+                LogEntry(session, $"start navigation=0x{session.AreaId:X16} resolvedPosition=({session.Position.X},{session.Position.Y},{session.Position.Z})");
             }
             session.InWorld = true;
             var activeScene = ResolveScene((ushort)session.SceneId, (byte)session.GzsIndex);

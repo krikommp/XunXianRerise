@@ -198,7 +198,7 @@ public static class GatewayRunner
 
             var entryNavigation = opts.SceneNavigationPath != null ? SceneNavigation.Load(opts.SceneNavigationPath) : null;
             if (entryNavigation != null && opts.SceneId is ushort navigationScene)
-                server.Handlers.Lobby.EntryNavigation = (navigationScene, entryNavigation.Resolver);
+                server.Handlers.Lobby.EntryNavigation = (navigationScene, entryNavigation);
 
             if (opts.SpawnSentry)
             {
@@ -219,9 +219,10 @@ public static class GatewayRunner
                 if (entryNavigation != null)
                 {
                     var marker = new RefreshMarker("sentry", spawnPos.X, spawnPos.Y, spawnPos.Z, "0");
-                    if (entryNavigation.Resolver.Resolve(marker, literal: false) is not { Failure: null, NavigationId: > 0 } placement)
+                    if (entryNavigation.ResolveEntry(marker) is not { } placement)
                         throw new InvalidDataException($"sentry spawn has no navigation area in scene {sentryScene}");
                     navigationId = placement.NavigationId;
+                    spawnPos = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
                 }
                 server.Handlers.Combat.SpawnNpc(sentryScene, profile, spawnPos, "妖魔哨兵", navId: navigationId, dropTableId: null, respawnSeconds: 2.0);
                 Console.WriteLine($"SENTRY READY scene={sentryScene} template={profile.TemplateId} navigation=0x{navigationId:X16}");

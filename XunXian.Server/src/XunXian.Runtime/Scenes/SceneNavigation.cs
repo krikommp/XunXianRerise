@@ -20,6 +20,21 @@ public sealed class SceneNavigation
         doors = meshes.Select(pair=>DnmDoors.Bind(pair.Key,pair.Value,sites)).ToArray();
     }
 
+    public RefreshPlacement? ResolveEntry(RefreshMarker marker)
+    {
+        var resolved = Resolver.Resolve(marker, literal: false);
+        if (resolved is not { Failure: null, NavigationId: > 0 }) return null;
+
+        var point = resolved.Portal;
+        if (!resolved.Mesh && NpcFreePoint.FindRectangle(Navigation.Root, resolved.NavigationId) is not { State: 1 })
+            return null;
+
+        var height = resolved.MeshHeight ?? Navigation.Height(point.X, point.Z);
+        return height is double ground && double.IsFinite(ground)
+            ? new(point, resolved.NavigationId, ground, resolved.Mesh ? "archive_mesh" : "archive_rectangle")
+            : null;
+    }
+
     public static SceneNavigation Load(string areaDirectory)
     {
         string root=Path.GetFullPath(areaDirectory);
