@@ -87,6 +87,22 @@ public static class LineProtocol
         return output;
     }
 
+    public static byte[] ReadLineHello(ReadOnlySpan<byte> raw)
+    {
+        if (raw.Length < 7 + PublicBytes || NativeTransport.OpenFrame(raw).Kind != NativeTransport.FrameHello ||
+            BinaryPrimitives.ReadUInt16LittleEndian(raw[5..]) != PublicBytes)
+            throw new WireException("invalid line HELLO");
+        return raw.Slice(7,PublicBytes).ToArray();
+    }
+
+    public static byte[] ConfirmLineProof(ReadOnlySpan<byte> raw, byte[] key)
+    {
+        if (raw.Length != 23 || NativeTransport.OpenFrame(raw).Kind != NativeTransport.FrameProof || raw[4]!=1 ||
+            !CryptographicOperations.FixedTimeEquals(raw[7..],ProofDigest(key,BinaryPrimitives.ReadUInt16LittleEndian(raw[5..]))))
+            throw new WireException("invalid line proof");
+        return ProofAck(raw[2..4],unchecked((ushort)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),RandomNumberGenerator.GetBytes(16));
+    }
+
     public static byte[] ExchangeReply(ReadOnlySpan<byte> serverPublic)
     {
         if (serverPublic.Length != PublicBytes)

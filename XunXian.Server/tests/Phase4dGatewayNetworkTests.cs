@@ -99,7 +99,36 @@ static class Phase4dGatewayNetworkTests
         RunUdpEndToEndAsync().GetAwaiter().GetResult();
     }
 
-    static async Task RunUdpEndToEndAsync()
+    [Test]
+    static void local_line_routes_to_world() => RunUdpEndToEndAsync(true).GetAwaiter().GetResult();
+
+    static async Task<uint> EnterLine(int worldPort)
+    {
+        using var line = new LocalLineHost(0,worldPort);
+        using var udp = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,0));
+        udp.Connect(System.Net.IPAddress.Loopback,line.Port);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        async Task<byte[]> Receive() => (await udp.ReceiveAsync(timeout.Token)).Buffer;
+        var pair = NativeTransport.GenerateDhKeyPair();
+        var hello = NativeTransport.EncodeHello(pair.Public128,1,0);
+        Array.Resize(ref hello,168);
+        hello[0]=LineProtocol.Checksum(hello.AsSpan(1));
+        udp.Send(hello);
+        var reply = NativeTransport.DecodeChallenge(await Receive());
+        var key = NativeTransport.DeriveSharedKey(pair.PrivateKey,reply.ServerPub128);
+        var proof = LineProtocol.ProofFrame(key,5,[4,0]);
+        udp.Send(proof);
+        Check.Equal(23,(await Receive()).Length);
+        var stream=new NativeQuickCrypt(key);
+        var probe=await Receive();
+        Check.True(stream.Transform(probe.AsSpan(7),true).SequenceEqual(LineProtocol.V30Probe));
+        var ticket=stream.Transform((await Receive()).AsSpan(7),true);
+        uint id=System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(ticket.AsSpan(11));
+        Check.True(ticket.SequenceEqual(LineProtocol.TicketPlain(id,"127.0.0.1",(ushort)worldPort)));
+        return id;
+    }
+
+    static async Task RunUdpEndToEndAsync(bool throughLine=false)
     {
         var saveDir = Directory.CreateTempSubdirectory("xx-phase4d-saves-");
         try
@@ -115,7 +144,8 @@ static class Phase4dGatewayNetworkTests
 
             await using var c1 = new NativeGatewayClient("127.0.0.1", host.BoundPort);
             await using var c2 = new NativeGatewayClient("127.0.0.1", host.BoundPort);
-            await c1.ConnectAsync(clientId: 11);
+            if (throughLine) await c1.ConnectAsync(clientId: await EnterLine(host.BoundPort),routePassword:0);
+            else await c1.ConnectAsync(clientId: 11);
             await c2.ConnectAsync(clientId: 22);
 
             static async Task EnterWorldAsync(NativeGatewayClient client, string account, ulong charId)

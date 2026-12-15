@@ -20,17 +20,18 @@ public sealed record GatewayOptions(
     ushort? SceneId,
     double SightRadius,
     bool SpawnSentry,
-    bool ShowHelp);
+    bool ShowHelp, int[]? LinePorts = null);
 
 public static class GatewayRunner
 {
     public const string Usage =
-        "gateway [--host 127.0.0.1] [--port 7000] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--sight-radius 60] [--spawn-sentry]";
+        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--sight-radius 60] [--spawn-sentry]";
 
     public static GatewayOptions ParseOptions(string[] args)
     {
         string host = "127.0.0.1";
         int port = 7000;
+        var lines = new HashSet<int>();
         string? saveDir = null;
         string? worldRoot = null;
         string? dpkPath = null;
@@ -48,6 +49,10 @@ public static class GatewayRunner
                     break;
                 case "--host" when i + 1 < args.Length:
                     host = args[++i];
+                    break;
+                case "--line-port" when i + 1 < args.Length:
+                    if (!int.TryParse(args[++i],out var line) || line is < 1 or > 65535 || line % 4 != 0 || !lines.Add(line))
+                        throw new ArgumentException("invalid --line-port");
                     break;
                 case "--port" when i + 1 < args.Length:
                     if (!int.TryParse(args[++i], out port) || port is < 0 or > 65535)
@@ -78,7 +83,9 @@ public static class GatewayRunner
                     throw new ArgumentException($"unknown gateway option: {args[i]} | {Usage}");
             }
         }
-        return new GatewayOptions(host, port, saveDir, worldRoot, dpkPath, sceneId, sightRadius, spawnSentry, showHelp);
+        if (lines.Count > 0 && (host != "127.0.0.1" || lines.Contains(port)))
+            throw new ArgumentException("line entry requires a separate loopback gateway");
+        return new GatewayOptions(host, port, saveDir, worldRoot, dpkPath, sceneId, sightRadius, spawnSentry, showHelp,lines.ToArray());
     }
 
     public static int Run(string[] args)
@@ -230,11 +237,19 @@ public static class GatewayRunner
         {
             SightRadius = opts.SightRadius,
         };
-        host.Start();
-        Console.WriteLine($"GATEWAY READY {opts.Host}:{host.BoundPort}");
-        stopSignal.Wait();
-        host.StopAsync().GetAwaiter().GetResult();
-        return new AsyncDisposableAdapter(host);
+        var lines = new List<LocalLineHost>();
+        try
+        {
+            host.Start();
+            foreach (int port in opts.LinePorts ?? []) lines.Add(new LocalLineHost(port,host.BoundPort));
+            foreach (var line in lines) Console.WriteLine($"LINE READY 127.0.0.1:{line.Port}");
+            Console.WriteLine($"GATEWAY READY {opts.Host}:{host.BoundPort}");
+            stopSignal.Wait();
+            host.StopAsync().GetAwaiter().GetResult();
+            return new AsyncDisposableAdapter(host);
+        }
+        catch { host.DisposeAsync().AsTask().GetAwaiter().GetResult(); throw; }
+        finally { foreach (var line in lines) line.Dispose(); }
     }
 
     private sealed class AsyncDisposableAdapter(IAsyncDisposable inner) : IDisposable
