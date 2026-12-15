@@ -181,14 +181,31 @@ public readonly record struct DropTableRow(LoadedTableRow Row)
     {
         var cells = Row.Cells;
         var results = new List<(int, int)>();
-        for (int i = 1; i + 1 < cells.Length; i += 2)
+        for (int i = 1; i < cells.Length; i++)
         {
             if (string.IsNullOrWhiteSpace(cells[i])) continue;
-            int item = TableReader.ParseInt(cells[i]);
-            int chance = TableReader.ParseInt(string.IsNullOrWhiteSpace(cells[i + 1]) ? "0" : cells[i + 1]);
-            if (item > 0 && chance > 0 && draw(10000) < chance)
+            if (cells[i].Contains('*'))
             {
-                results.Add((item, 1));
+                var pairs = TableReader.ParseIntArray(cells[i]);
+                for (int j = 0; j + 1 < pairs.Length; j += 2)
+                {
+                    int chance = pairs[j];
+                    int item = pairs[j + 1];
+                    if (item > 0 && chance > 0 && draw(10000) < chance)
+                    {
+                        results.Add((item, 1));
+                    }
+                }
+            }
+            else if (i + 1 < cells.Length && !cells[i + 1].Contains('*'))
+            {
+                int item = TableReader.ParseInt(cells[i]);
+                int chance = TableReader.ParseInt(string.IsNullOrWhiteSpace(cells[i + 1]) ? "0" : cells[i + 1]);
+                if (item > 0 && chance > 0 && draw(10000) < chance)
+                {
+                    results.Add((item, 1));
+                }
+                i++;
             }
         }
         return results;

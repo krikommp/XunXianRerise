@@ -23,7 +23,7 @@
 | trial_combat.collect、item_use_runtime.GiftInventory | 已验证可独立运行 | 已生成掉落的归属、距离、金钱和物品入包、日志重试。真实地图子进程验证拾取和重启 |
 | field_combat.DropTables | 已接入主业务流程 | 离线 npc-defeat 按模板结算，击杀归属由调用方提供 |
 | combat_series、trial_combat.pay_cost | 部分迁移 | 七组配置读取、2045 扣费与场景时钟推进已验证，实时网关待接入 |
-| trial_combat、field_combat | 部分迁移（M2 技能目录/运行时/状态效果已补全） | 恢复、怒气、技能目录触发链/开关、3D 范围/扇区、状态特质与抗性/驱散已在真实 `server-mb-current.dpk` 上验证（313 passed）；M3 正在补全 `TrialCombat` 与 `FieldCombat` AI 完整循环 |
+| trial_combat、field_combat | 已验证独立运行（M3 完整施法与 AI 主循环） | 施法/扣费/印记/护盾/周期结算与野外 AI（仇恨/嘲讽/拉脱/自疗/阶段切换/首击归属/真实 DPK 表 118 掉落与重生）已补全并验证（316 passed）；待后续接入网关战斗广播 |
 | 任务、职业、副本 | 部分迁移 | 任务状态和进度已有，奖励与副本生命周期仍缺 |
 | 脚本 VM、宠物、坐骑完整流程 | 未迁移 | 仍存在 Python 依赖 |
 | native_gateway_server 完整客户端流程 | 已完成网络层、SavedScene 统一与真实 DPK 施法验证 | UDP 握手（DH/QuickCrypt）、Safe 通道分片/SACK 重传、NOOP、GMS 登录/选角/进图、`SavedScene` 移动/快照存盘、视野进出、私聊、真实 `server-mb-current.dpk` 技能施放广播（`0x4A 0x02` -> `0x71 0x88`）与 `Server gateway` 入口均已通过 `-Full` 回归验证；真实客户端与背包/战斗结算协议待联调 |
