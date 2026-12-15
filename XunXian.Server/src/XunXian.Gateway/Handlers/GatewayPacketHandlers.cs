@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
+using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Sight;
 using XunXian.Gateway.Transport;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Scenes;
 
 namespace XunXian.Gateway.Session
 {
@@ -22,16 +24,19 @@ namespace XunXian.Gateway.Handlers
         private readonly OfflineControlPlane controlPlane;
         private readonly GatewayLineRouter lines;
         private readonly GatewaySightSync sightSync;
+        private readonly SavedScene? scene;
         private int nextTransactionId = 1000;
 
         public GatewayPacketHandlers(
             OfflineControlPlane controlPlane,
             GatewayLineRouter lines,
-            GatewaySightSync? sightSync = null)
+            GatewaySightSync? sightSync = null,
+            SavedScene? scene = null)
         {
             this.controlPlane = controlPlane;
             this.lines = lines;
             this.sightSync = sightSync ?? new GatewaySightSync();
+            this.scene = scene;
             Register(0x70, 0x01, HandleLineListRequest);
             Register(0x70, 0x03, HandleCharacterPreviewRequest);
         }
@@ -149,6 +154,11 @@ namespace XunXian.Gateway.Handlers
                 if (session.AutoId == 0) session.AutoId = session.PeerSlot + 1;
 
                 var blob = LoadOrCreateCharacterBlob(session);
+                if (scene != null)
+                {
+                    try { scene.Import(blob); } catch (IOException) { }
+                    session.SceneMember = scene.Enter(session.CharacterId, session.AccountId);
+                }
                 deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(0, 0)));
                 deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeLoadData(blob, mode: 0, flag: 0, value: 0)));
                 deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeSceneInit(
@@ -183,6 +193,10 @@ namespace XunXian.Gateway.Handlers
                 {
                     session.Position = new Vec3F(task.X, task.Y, task.Z);
                     if (task.AreaId != 0) session.AreaId = task.AreaId;
+                    if (scene != null && session.SceneMember != null)
+                    {
+                        scene.Move(session.SceneMember, scene.Revision(session.SceneMember), session.NextOperationId++, task.X, task.Y, task.Z);
+                    }
                 }
                 SyncSightForMove(session, allPeers, sightRadius, deliveries);
                 return deliveries;
@@ -276,6 +290,14 @@ namespace XunXian.Gateway.Handlers
         public void PersistSessionSave(GatewayPeerSession session)
         {
             if (session.CharacterId == 0) return;
+            if (scene != null && session.SceneMember != null)
+            {
+                var snapshot = scene.Snapshot(session.SceneMember);
+                controlPlane.WriteSave(session.CharacterId.ToString(), snapshot);
+                scene.Leave(session.SceneMember);
+                session.SceneMember = null;
+                return;
+            }
             var blob = GatewayLobby.FixturePlayerData(
                 session.CharacterId,
                 session.AccountId,

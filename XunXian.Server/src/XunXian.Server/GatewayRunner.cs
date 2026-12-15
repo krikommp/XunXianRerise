@@ -78,10 +78,18 @@ public static class GatewayRunner
             gameplay = new GameplayRuntime(sceneService);
         }
 
+        SavedScene? savedScene = null;
         try
         {
             var plane = new OfflineControlPlane(opts.SaveDir);
-            var server = new NativeGatewayServer(plane);
+            if (!string.IsNullOrWhiteSpace(opts.SaveDir))
+            {
+                savedScene = new SavedScene(
+                    Path.Combine(opts.SaveDir, "scene"),
+                    new SceneTemplate(1, 1, (ushort)Math.Clamp(opts.SightRadius, 1, 65535)),
+                    1);
+            }
+            var server = new NativeGatewayServer(plane, savedScene);
             using var stopSignal = new ManualResetEventSlim(false);
             Console.CancelKeyPress += (_, e) =>
             {
@@ -94,6 +102,7 @@ public static class GatewayRunner
         }
         finally
         {
+            savedScene?.Dispose();
             resources?.Dispose();
         }
     }

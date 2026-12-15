@@ -1,5 +1,6 @@
 using System.Net;
 using System.Numerics;
+using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Transport;
 
@@ -47,6 +48,8 @@ public sealed class GatewayPeerSession
     public long LastActivityMs { get; set; }
     public int RttMs { get; set; } = 20;
     public int PendingStartTransactionId { get; set; }
+    public SceneMember? SceneMember { get; set; }
+    public ulong NextOperationId { get; set; } = 1;
 
     public GatewayPeerSession(int peerSlot)
     {

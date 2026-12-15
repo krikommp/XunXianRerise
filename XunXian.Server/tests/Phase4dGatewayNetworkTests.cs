@@ -105,7 +105,8 @@ static class Phase4dGatewayNetworkTests
         try
         {
             var plane = new OfflineControlPlane(saveDir.FullName);
-            var server = new NativeGatewayServer(plane);
+            using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene"), new SceneTemplate(1, 1, 20), 1);
+            var server = new NativeGatewayServer(plane, scene);
             await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0)
             {
                 SightRadius = 20.0,
@@ -181,11 +182,16 @@ static class Phase4dGatewayNetworkTests
             Check.True(c1.LastNoopReply != null);
             Check.Equal((byte)1, c1.LastNoopReply!.Stage);
 
-            // Return to selection -> persists v11 save to disk and returns 0x70 0x06 0x01
+            // Return to selection -> persists v11 save via SavedScene.Snapshot and records world.log
             await c2.SendRoutedAsync(NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldReturnToSelection());
             var (_, endReply) = await c2.ReceiveAppMessageAsync(timeout);
             Check.True(NativeAppCodecs.DecodeGmsEndGameReply(endReply));
-            Check.True(File.Exists(Path.Combine(saveDir.FullName, "101002.v11.bin")));
+            var savePath = Path.Combine(saveDir.FullName, "101002.v11.bin");
+            Check.True(File.Exists(savePath));
+            var savedDoc = SaveDocument.Parse(File.ReadAllBytes(savePath));
+            Check.Equal(200f, (float)savedDoc.Scalar(1)!);
+            Check.Equal(200f, (float)savedDoc.Scalar(3)!);
+            Check.True(File.Exists(Path.Combine(saveDir.FullName, "scene", "1-1-1", "world.log")));
 
             await c1.CloseAsync();
             await c2.CloseAsync();

@@ -1,25 +1,29 @@
+using Server;
 using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Sight;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Scenes;
 
 namespace XunXian.Gateway.Server;
 
 public sealed class NativeGatewayServer
 {
     public OfflineControlPlane ControlPlane { get; }
+    public SavedScene? Scene { get; }
     public GatewayLineRouter LineRouter { get; }
     public GatewaySceneRegistry SceneRegistry { get; }
     public GatewayPacketHandlers Handlers { get; }
     public GatewaySightSync SightSync { get; } = new();
     public Dictionary<int, GatewayPeerSession> Sessions { get; } = [];
 
-    public NativeGatewayServer(OfflineControlPlane? controlPlane = null)
+    public NativeGatewayServer(OfflineControlPlane? controlPlane = null, SavedScene? scene = null)
     {
         ControlPlane = controlPlane ?? new OfflineControlPlane();
+        Scene = scene;
         LineRouter = new GatewayLineRouter();
         SceneRegistry = new GatewaySceneRegistry();
-        Handlers = new GatewayPacketHandlers(ControlPlane, LineRouter, SightSync);
+        Handlers = new GatewayPacketHandlers(ControlPlane, LineRouter, SightSync, Scene);
     }
 
     public GatewayPeerSession AdmitSession(int peerSlot, int clientId, ulong accountId, ulong characterId, string characterName)
