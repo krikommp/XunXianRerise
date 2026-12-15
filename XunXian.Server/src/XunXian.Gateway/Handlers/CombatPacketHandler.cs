@@ -476,6 +476,7 @@ public sealed partial class CombatPacketHandler
             .Where(p => p.InWorld && p.HandshakeState == PeerHandshakeState.Established)
             .ToArray();
         var byAutoId = peersInWorld.ToDictionary(p => p.AutoId);
+        PollNpcProjectiles(nowSec, sightRadius, peersInWorld, deliveries);
 
         foreach (var npc in npcs.ToArray())
         {

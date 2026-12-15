@@ -67,6 +67,8 @@ public sealed class SentryActor
     public int? TauntTargetId { get; set; }
     public double? TauntExpiresAt { get; set; }
     public double? DeadUntil { get; set; }
+    public double BusyUntil { get; set; }
+    public double NextActionAt { get; set; }
     public bool IsAlive => Health > 0 && !DeadUntil.HasValue;
     public Dictionary<int, long> ThreatTargets { get; } = [];
     public Dictionary<int, double> CooldownReadyAt { get; } = [];
@@ -92,6 +94,8 @@ public sealed class SentryActor
         TauntTargetId = null;
         TauntExpiresAt = null;
         DeadUntil = null;
+        BusyUntil = 0;
+        NextActionAt = 0;
         ThreatTargets.Clear();
         CooldownReadyAt.Clear();
         Effects.Clear();
@@ -179,6 +183,7 @@ public sealed class FieldCombatEngine
         Func<int, int> draw)
     {
         if (!sentry.IsAlive) return new SentryAiStepResult("dead");
+        if (now < sentry.BusyUntil || now < sentry.NextActionAt) return new SentryAiStepResult("busy");
 
         if (Vec3F.DistanceXZ(sentry.Position, sentry.SpawnPosition) > sentry.Profile.LeashRangeMetres)
         {
@@ -216,6 +221,7 @@ public sealed class FieldCombatEngine
                 if (hpRatio <= slot.ThresholdRatio && IsReady(sentry, slot.SkillId, now))
                 {
                     sentry.CooldownReadyAt[slot.SkillId] = now + slot.CooldownSeconds;
+                    sentry.BusyUntil = sentry.CooldownReadyAt[slot.SkillId];
                     return new SentryAiStepResult("self_heal", sentry.ObjectId, slot.SkillId, newPhase);
                 }
             }
@@ -235,6 +241,7 @@ public sealed class FieldCombatEngine
         {
             int cd = sentry.Profile.CooldownsSeconds.GetValueOrDefault(chosenSkill.Value, 1);
             sentry.CooldownReadyAt[chosenSkill.Value] = now + cd;
+            sentry.BusyUntil = sentry.CooldownReadyAt[chosenSkill.Value];
             return new SentryAiStepResult("cast", targetId, chosenSkill.Value, newPhase);
         }
 

@@ -104,7 +104,7 @@ public sealed partial class CombatPacketHandler
             program.RequiresTarget ? target : null);
         var packet = GatewayWorldEntry.EncodeSkillStart((ushort)peer.AutoId, request.SkillId,
             program.RequiresTarget ? request.TargetId : (ushort)0, 0, request.ClientTick,
-            program.RequiresTarget ? (ushort)SkillMotionMath.WorldHeading(peer.Position, target!.Position) : peer.Yaw,
+            peer.Yaw,
             peer.Position.X, peer.Position.Z, peer.AreaId);
         var deliveries = Viewers(peer, peers, sight).Select(viewer => new OutboundDelivery(viewer, 0, packet)).ToList();
         if (program.Cooldown > 0)

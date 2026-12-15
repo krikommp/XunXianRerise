@@ -27,7 +27,12 @@ public sealed class WorldMovementHandler
         var deliveries = new List<OutboundDelivery>();
         var task = NativeAppCodecs.DecodeWorldTask(body);
         var activeScene = session.ActiveScene ?? scene;
-        if (task.Task == 0) session.SkillApproach = null;
+        if (task.Task == 4 && session.SkillApproach != null)
+        {
+            // The native client echoes the server-issued approach path as 0x4A/0x04.
+            // Do not interpret those samples as new movement input or cancel the approach cast.
+            return deliveries;
+        }
         if (task.Task == 4)
         {
             session.SkillApproach = null;
@@ -42,10 +47,16 @@ public sealed class WorldMovementHandler
                 position = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
                 area = placement.NavigationId;
             }
-            if (session.Position.X != position.X || session.Position.Z != position.Z)
+            bool movedHorizontally = session.Position.X != position.X || session.Position.Z != position.Z;
+            if (movedHorizontally)
             {
+                session.SkillApproach = null;
                 session.OnlineCast = null;
+                session.SkillProjectiles.Clear();
                 session.Yaw = (ushort)SkillMotionMath.WorldHeading(session.Position, position);
+                var stop = GatewayWorldEntry.EncodeSkillStop((ushort)session.AutoId, session.Yaw);
+                foreach (var viewer in allPeers.Where(viewer => viewer.InWorld && viewer.SceneId == session.SceneId))
+                    deliveries.Add(new(viewer, 0, stop));
             }
             session.Position = position;
             if (area != 0) session.AreaId = area;
