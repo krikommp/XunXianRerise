@@ -234,7 +234,7 @@ public static class GatewayRunner
                 var profile = new SentryProfile(
                     TemplateId: 25124,
                     Level: opts.SentryLevel,
-                    MaxHealth: 40,
+                    MaxHealth: opts.SentryLevel == 3 ? 40 : 40 * opts.SentryLevel / 3,
                     BaseAttack: 15,
                     AggroRangeMetres: 20f,
                     Bands: [new AttackBand(0f, 30f, [6010, 6011])],
@@ -249,7 +249,8 @@ public static class GatewayRunner
                     navigationId = placement.NavigationId;
                     spawnPos = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
                 }
-                server.Handlers.Combat.SpawnNpc(sentryScene, profile, spawnPos, "妖魔哨兵", navId: navigationId, dropTableId: null, respawnSeconds: 2.0);
+                string sentryName = opts.SentryLevel == 3 ? "妖魔哨兵" : $"{opts.SentryLevel}级妖魔哨兵";
+                server.Handlers.Combat.SpawnNpc(sentryScene, profile, spawnPos, sentryName, navId: navigationId, dropTableId: null, respawnSeconds: 2.0);
                 Console.WriteLine($"SENTRY READY scene={sentryScene} template={profile.TemplateId} level={profile.Level} navigation=0x{navigationId:X16}");
             }
             using var stopSignal = new ManualResetEventSlim(false);

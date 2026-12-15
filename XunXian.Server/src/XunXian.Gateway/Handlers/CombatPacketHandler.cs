@@ -90,10 +90,11 @@ public sealed partial class CombatPacketHandler
             deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCharacterOutOfSight((ushort)removed)));
         foreach (var npc in visible.Where(npc => !peer.VisibleNpcs.Contains(npc.ObjectId)))
         {
-            TraceNpcCreate(peer, npc);
-            deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeNpcCreate((ushort)npc.ObjectId,
+            var packet = GatewayWorldEntry.EncodeNpcCreate((ushort)npc.ObjectId,
                 (ushort)npc.TemplateId, (byte)npc.Level, (npc.Position.X, npc.Position.Y, npc.Position.Z), npc.NavId, npc.Name,
-                healthRatio: (int)Math.Ceiling(npc.Actor.Health * 100.0 / Math.Max(1, npc.Actor.MaxHealth)))));
+                healthRatio: (int)Math.Ceiling(npc.Actor.Health * 100.0 / Math.Max(1, npc.Actor.MaxHealth)));
+            TraceNpcCreate(peer, npc, packet);
+            deliveries.Add(new(peer, 0, packet));
             deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)npc.ObjectId)));
         }
         peer.VisibleNpcs.Clear();

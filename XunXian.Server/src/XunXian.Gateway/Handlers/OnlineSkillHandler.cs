@@ -28,10 +28,10 @@ public sealed partial class CombatPacketHandler
 
     public void ConfigureSkills(OnlineSkillRules rules) => onlineSkills = rules;
 
-    private static void TraceNpcCreate(GatewayPeerSession peer, GatewayNpcEntity npc)
+    private static void TraceNpcCreate(GatewayPeerSession peer, GatewayNpcEntity npc, byte[] packet)
     {
         if (TraceSkills)
-            Console.WriteLine($"{DateTimeOffset.Now:O} NPC visible peer={peer.PeerSlot} actor={npc.ObjectId} template={npc.TemplateId} nav=0x{npc.NavId:X16}");
+            Console.WriteLine($"{DateTimeOffset.Now:O} NPC visible peer={peer.PeerSlot} actor={npc.ObjectId} template={npc.TemplateId} level={npc.Level} wireLevel={packet[9]} nav=0x{npc.NavId:X16}");
     }
 
     public IReadOnlyList<OutboundDelivery> HandleTargetSelection(GatewayPeerSession peer, ReadOnlySpan<byte> body,
@@ -261,7 +261,8 @@ public sealed partial class CombatPacketHandler
 
     private int DamageFor(GatewayPeerSession peer, Target target, CastContact hit, byte[] save) =>
         onlineSkills!.PhysicalDamage(save, hit, target.Npc?.TemplateId,
-            target.Player is { } player ? ReadPlayerSave(player) : null);
+            target.Player is { } player ? ReadPlayerSave(player) : null,
+            peer.ActiveStates.Values.Where(state => state.ExpiresAt > Environment.TickCount64 / 1000d).Select(state => state.Group));
 
     private void ApplyOnlineHit(GatewayPeerSession peer, Target target, int damage, IReadOnlyList<GatewayPeerSession> viewers,
         double now, List<OutboundDelivery> deliveries)

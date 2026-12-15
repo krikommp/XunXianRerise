@@ -81,12 +81,13 @@ public sealed class OnlineSkillRules(ResourceCatalog catalog, TableManager table
                         effects.Add(new CastRage(at, Number(trigger, 5)));
                         break;
                     case 10001 when mode == 3 && Number(method.Row, 20) == 100:
-                        effects.Add(State(at, Number(method.Row, 19)));
+                        effects.Add(State(at, RankValue(id, rank, Number(method.Row, 19), 15)));
                         break;
                     case 10001 when mode == 0 && Number(trigger, 6) == 0 && (npc || Number(trigger, 7) == 180) &&
                         Number(method.Row, 33) == 0 && Number(method.Row, 34) == 0 && Number(method.Row, 19) == 0:
                         effects.Add(new CastContact(at, Number(trigger, 5) * metres,
-                            checked((uint)RankValue(id, rank, Number(method.Row, 31), 7)), checked((ushort)Number(method.Row, 32)), Arc: Number(trigger, 7)));
+                            checked((uint)RankValue(id, rank, Number(method.Row, 31), 7)),
+                            checked((ushort)TalentValue(Number(method.Row, 32), 15)), Arc: Number(trigger, 7)));
                         break;
                     case 20018 when Number(method.Row, 33) == 0 && Number(method.Row, 34) == 0:
                         var unit = MethodUnitRow.Resolve(tables, mode);
@@ -161,9 +162,11 @@ public sealed class OnlineSkillRules(ResourceCatalog catalog, TableManager table
             new AttackStats(checked((ushort)level), checked((uint)power), 0, factor.Physical, factor.Spell), PlayerDefense(target));
     }
 
-    public int PhysicalDamage(byte[] source, CastContact hit, int? template, byte[]? target)
+    public int PhysicalDamage(byte[] source, CastContact hit, int? template, byte[]? target, IEnumerable<ushort> activeGroups)
     {
         var defense = template is int npc ? npcs.Defenses(npc) : PlayerDefense(target);
+        int penetration = activeGroups.Distinct().Sum(group => FlatStateModifier(group, 45));
+        defense.Item1 = (uint)Math.Clamp((long)defense.Item1 - penetration, 0, uint.MaxValue);
         // The first contact implementation uses the ordinary, noncritical calculation.
         return SkillDamage.Calculate(new Strike(false, hit.Flat, hit.Percent, 100), AttackStats.Read(source, stats), defense);
     }
@@ -177,10 +180,26 @@ public sealed class OnlineSkillRules(ResourceCatalog catalog, TableManager table
         return ((uint)Math.Max(0, checked(2 * toughness + equipment[15])), (uint)Math.Max(0, checked(4 * toughness)));
     }
 
-    private CastState State(double at, int group)
+    private int FlatStateModifier(ushort group, int attribute)
+    {
+        var cells = StateData(group);
+        var values = TableReader.ParseIntArray(cells[8]);
+        int modifier = 0;
+        for (int i = 0; i + 2 < values.Length; i += 3)
+            if (values[i] == 0 && values[i + 1] == attribute) modifier += values[i + 2];
+        return modifier;
+    }
+
+    private string[] StateData(int group)
     {
         var state = tables.Table(205).Row(group).Cells;
-        var data = tables.Table(204).Row(Number(state, 3)).Cells;
+        int effectId = TableReader.ParseInt(state[3].Split('*')[0]);
+        return tables.Table(204).Row(effectId).Cells;
+    }
+
+    private CastState State(double at, int group)
+    {
+        var data = StateData(group);
         int duration = Number(data, 2), interval = Number(data, 10), rage = Number(data, 15);
         if (duration <= 0 || (rage != 0 && interval <= 0)) throw new InvalidDataException("unsupported state duration");
         return new(at, checked((ushort)group), duration, interval, rage);
