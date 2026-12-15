@@ -19,6 +19,22 @@ public sealed partial class SkillCatalog
 
     public SkillDefinition this[int table, int skill] => GetDefinition(table, skill);
 
+    public bool TryGetDefinition(int table, int skill, out SkillDefinition? definition)
+    {
+        if (definitions.TryGetValue((table, skill), out definition))
+            return true;
+        try
+        {
+            definition = GetDefinition(table, skill);
+            return true;
+        }
+        catch (KeyNotFoundException)
+        {
+            definition = null;
+            return false;
+        }
+    }
+
     public SkillDefinition GetDefinition(int table, int skill)
     {
         if (definitions.TryGetValue((table, skill), out var cached))

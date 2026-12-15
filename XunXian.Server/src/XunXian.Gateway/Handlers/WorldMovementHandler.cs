@@ -1,0 +1,109 @@
+using Server;
+using XunXian.Gameplay.Skills;
+using XunXian.Gateway.Session;
+using XunXian.Gateway.Sight;
+using XunXian.Gateway.Transport;
+using XunXian.Runtime.Scenes;
+
+namespace XunXian.Gateway.Handlers;
+
+public sealed class WorldMovementHandler
+{
+    private readonly GatewaySightSync sightSync;
+    private readonly SavedScene? scene;
+
+    public WorldMovementHandler(GatewaySightSync sightSync, SavedScene? scene)
+    {
+        this.sightSync = sightSync;
+        this.scene = scene;
+    }
+
+    public IReadOnlyList<OutboundDelivery> HandleMove(
+        GatewayPeerSession session,
+        ReadOnlySpan<byte> body,
+        IReadOnlyCollection<GatewayPeerSession> allPeers,
+        double sightRadius)
+    {
+        var deliveries = new List<OutboundDelivery>();
+        var task = NativeAppCodecs.DecodeWorldTask(body);
+        if (task.Task == 4)
+        {
+            session.Position = new Vec3F(task.X, task.Y, task.Z);
+            if (task.AreaId != 0) session.AreaId = task.AreaId;
+            if (scene != null && session.SceneMember != null)
+            {
+                scene.Move(session.SceneMember, scene.Revision(session.SceneMember), session.NextOperationId++, task.X, task.Y, task.Z);
+            }
+        }
+        SyncSightForMove(session, allPeers, sightRadius, deliveries);
+        return deliveries;
+    }
+
+    public void SyncSightForMove(
+        GatewayPeerSession observer,
+        IReadOnlyCollection<GatewayPeerSession> allPeers,
+        double sightRadius,
+        List<OutboundDelivery> deliveries)
+    {
+        var onlineInScene = allPeers
+            .Where(p => p.InWorld && p.SceneId == observer.SceneId && p.HandshakeState == PeerHandshakeState.Established)
+            .ToArray();
+        var snapshots = onlineInScene
+            .Select(p => new SightSnapshotPeer(p.CharacterId, p.AutoId, p.Position))
+            .ToArray();
+        var byAutoId = onlineInScene.ToDictionary(p => p.AutoId);
+
+        foreach (var query in GatewaySight.Nearby(snapshots, [], sightRadius))
+        {
+            if (!byAutoId.TryGetValue(query.Observer.AutoId, out var peer)) continue;
+            var diff = sightSync.UpdateObserver(query);
+            foreach (int enteredAutoId in diff.EnteredPlayers)
+            {
+                if (byAutoId.TryGetValue(enteredAutoId, out var enteredPeer))
+                {
+                    deliveries.Add(new OutboundDelivery(peer, 0, BuildPlayerCreatePacket(enteredPeer)));
+                }
+            }
+            foreach (int leftAutoId in diff.LeftPlayers)
+            {
+                deliveries.Add(new OutboundDelivery(peer, 0, GatewayWorldEntry.EncodeCharacterOutOfSight((ushort)leftAutoId)));
+            }
+        }
+    }
+
+    public void RemoveFromSight(
+        GatewayPeerSession leaving,
+        IReadOnlyCollection<GatewayPeerSession> allPeers,
+        List<OutboundDelivery> deliveries)
+    {
+        sightSync.RemoveObserver(leaving.CharacterId);
+        var remaining = allPeers
+            .Where(p => p.InWorld && p.SceneId == leaving.SceneId && p.CharacterId != leaving.CharacterId && p.HandshakeState == PeerHandshakeState.Established)
+            .ToArray();
+        var snapshots = remaining
+            .Select(p => new SightSnapshotPeer(p.CharacterId, p.AutoId, p.Position))
+            .ToArray();
+        var byAutoId = remaining.ToDictionary(p => p.AutoId);
+
+        foreach (var query in GatewaySight.Nearby(snapshots, [], 1_000_000.0))
+        {
+            if (!byAutoId.TryGetValue(query.Observer.AutoId, out var peer)) continue;
+            var diff = sightSync.UpdateObserver(query);
+            foreach (int leftAutoId in diff.LeftPlayers)
+            {
+                deliveries.Add(new OutboundDelivery(peer, 0, GatewayWorldEntry.EncodeCharacterOutOfSight((ushort)leftAutoId)));
+            }
+        }
+    }
+
+    public static byte[] BuildPlayerCreatePacket(GatewayPeerSession peer) =>
+        GatewayWorldEntry.EncodePlayerCreate(
+            (ushort)peer.AutoId,
+            (ushort)peer.Appearance.Model,
+            (byte)peer.Appearance.Level,
+            (byte)peer.Appearance.Career,
+            (peer.Position.X, peer.Position.Y, peer.Position.Z),
+            peer.AreaId == 0 ? 1UL : peer.AreaId,
+            peer.CharacterId,
+            string.IsNullOrEmpty(peer.CharacterName) ? $"p{peer.CharacterId}" : peer.CharacterName);
+}

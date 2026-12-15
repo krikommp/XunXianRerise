@@ -174,3 +174,9 @@
 实际网络发送、活动计时器和脚本回调仍待验证。P1–P10 其余流程和 P11 完整替换仍未验收。
 
 M5 常驻多场景、脚本调度与控制面路由：已补实 `ResidentSceneService` 多场景实例化与 `TransferPlayer` 跨场景迁移（复用 `SaveWriter.Scalars` + `SaveDelta.Append` 更新场景/线/坐标），`GameplayRuntime` 接入 `PixelScriptVm` / `WorldScriptHost` 脚本注册与公告队列（`QueueNotice` / `DrainNotices`），`ControlPlaneProtocol` 补齐 `RegisterLineRoute` / `ResolveGzsForScene`，`GatewayRunner` 接入 `ResidentSceneService.GetOrCreateSavedScene`。`.\tools\build.ps1` 编译 0 警告 0 错误，`.\tools\test.ps1 -Full -NoBuild` 全量通过（319 passed, 0 failed, 0 skipped，含 `M5ResidentServiceTests`）。
+
+M6 原生网关分域拆分、业务接线与全量验收：
+- 网关处理器按业务域拆分为 `LobbyPacketHandler`、`WorldMovementHandler`、`CombatPacketHandler`（接入 `SkillCatalog.TryGetDefinition` 与 `TrialCombatEngine` 冷却/耗蓝/伤害扣血与视野广播）、`InventoryQuestHandler`（接入 `SavedScene.MoveItem` / `SetQuestStatus`）、`SocialPacketHandler` 与 `GatewayPacketHandlers` 统一路由；`StarterInventory` 表号/列号收拢至 `TypedTables`（`BoxTableRow`、`ModelTableRow`、`ItemTableRow`、`CareerTableRow`）。
+- 仓库内全量回归 `.\tools\build.ps1`（0 警告 0 错误）与 `.\tools\test.ps1 -Full -NoBuild` 通过（320 passed, 0 failed, 0 skipped，含 `M6EndToEndGatewayTests` 经 `NativeGatewayClient` 走通 UDP 握手/登录/选角/进图/移动视野/技能扣蓝扣血与冷却拦截/任务更新/退场落盘/重连读档恢复完整闭环，并加载真实 DPK 技能表）。
+- 仓库外独立构建测试：将 `XunXian.Server/`、`tools/`、`global.json` 复制到临时目录（不含 `reference/python/` 且清空 `XX_*` 外部资源环境变量），`dotnet build XunXian.Server/XunXian.Server.slnx -c Release` 0 警告 0 错误，`Tests.dll` 离线全量通过（309 passed, 0 failed, 11 skipped，仅依赖外部 DPK/归档的 11 项按环境变量门控跳过）。
+- 仍超出本地验证边界的外部项：真实专有游戏客户端二进制联机互通、生产数据库及外部账号认证服务未在本地实测（以上链路均已通过 `NativeGatewayClient` 与 `OfflineControlPlane` 本地闭环验证）。

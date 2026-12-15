@@ -4,6 +4,7 @@ public static class KnownTableIds
 {
     public const int Level = 32;
     public const int GlobalSetting = 23;
+    public const int Box = 39;
     public const int Item = 41;
     public const int ItemUse = 43;
     public const int Animation = 63;
@@ -12,6 +13,7 @@ public static class KnownTableIds
     public const int Ride = 85;
     public const int NpcFight = 88;
     public const int Drop = 118;
+    public const int Model = 141;
     public const int ScriptRegistry = 149;
     public const int Career = 153;
     public const int StateTrait = 203;
@@ -25,8 +27,14 @@ public static class KnownTableIds
 
 public readonly record struct ItemTableRow(LoadedTableRow Row)
 {
+    public string Name => Row.Cells[1];
+    public int Category => TableReader.ParseInt(Row.Cells[2]);
+    public int MaxStack => TableReader.ParseInt(Row.Cells[7]);
     public int MinLevel => TableReader.ParseInt(OrZero(Row.Cells[11]));
+    public int Durability => TableReader.ParseInt(OrZero(Row.Cells[18]));
     public int UseId => TableReader.ParseInt(OrZero(Row.Cells[30]));
+    public bool HasExpiry => !string.IsNullOrWhiteSpace(Row.Cells[39]) || !string.IsNullOrWhiteSpace(Row.Cells[40]);
+    public string Timer => Row.Cells[40].Trim();
     public int BindingKind => TableReader.ParseInt(OrZero(Row.Cells[42]));
 
     public static ItemTableRow Read(TableManager manager, int templateId) =>
@@ -284,7 +292,25 @@ public readonly record struct RideTableRow(LoadedTableRow Row)
 public readonly record struct CareerTableRow(LoadedTableRow Row)
 {
     public int[] InitialSkills => TableReader.ParseIntArray(Row.Cells.Length > 2 ? Row.Cells[2] : "");
+    public string StarterSpellsRaw => Row.Cells.Length > 14 ? Row.Cells[14].Trim() : "";
+    public int CellInt(int column) => TableReader.ParseInt(column < Row.Cells.Length && !string.IsNullOrWhiteSpace(Row.Cells[column]) ? Row.Cells[column] : "0");
 
     public static CareerTableRow Read(TableManager manager, int careerId) =>
         new(manager.Table(KnownTableIds.Career).Row(careerId));
+}
+
+public readonly record struct BoxTableRow(LoadedTableRow Row)
+{
+    public int Capacity => TableReader.ParseInt(Row.Cells[3]);
+
+    public static BoxTableRow Read(TableManager manager, int boxId) =>
+        new(manager.Table(KnownTableIds.Box).Row(boxId));
+}
+
+public readonly record struct ModelTableRow(LoadedTableRow Row)
+{
+    public int CellInt(int column) => TableReader.ParseInt(column < Row.Cells.Length && !string.IsNullOrWhiteSpace(Row.Cells[column]) ? Row.Cells[column] : "0");
+
+    public static ModelTableRow Read(TableManager manager, int modelId) =>
+        new(manager.Table(KnownTableIds.Model).Row(modelId));
 }

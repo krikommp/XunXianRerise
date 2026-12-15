@@ -50,6 +50,8 @@ public sealed class GatewayPeerSession
     public int PendingStartTransactionId { get; set; }
     public SceneMember? SceneMember { get; set; }
     public ulong NextOperationId { get; set; } = 1;
+    public int CombatHealth { get; set; } = 1000;
+    public int CombatMana { get; set; } = 500;
 
     public GatewayPeerSession(int peerSlot)
     {

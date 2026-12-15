@@ -161,17 +161,15 @@ public static class StarterInventory
     {
         ArgumentNullException.ThrowIfNull(tables);
         var config = tables.Manager;
-        var models = config.Table(ModelTable);
-        var careers = config.Table(CareerTable);
-        var boxes = config.Table(BoxTable);
-        var itemTemplates = config.Table(ItemTable);
+        var models = config.Table(KnownTableIds.Model);
+        var careers = config.Table(KnownTableIds.Career);
 
         var model = models.Row(modelId);
         var career = careers.Row(careerId);
         var limits = new Dictionary<int, int>(10);
         for (int box = 1; box <= 10; box++)
         {
-            limits[box] = TableReader.ParseInt(boxes.Row(box).Cells[3]);
+            limits[box] = BoxTableRow.Read(config, box).Capacity;
         }
         var initialLimits = new Dictionary<int, int>(limits);
         if (limits[1] < 0 || limits[1] > Server.InventoryRuntime.PositionStride)
@@ -192,21 +190,21 @@ public static class StarterInventory
             foreach (int rawTemplateId in itemIds)
             {
                 int templateId = rawTemplateId;
-                var template = itemTemplates.Row(templateId);
-                int category = TableReader.ParseInt(template.Cells[2]);
+                var template = ItemTableRow.Read(config, templateId);
+                int category = template.Category;
                 if (category == 100 && weapon.HasValue)
                 {
                     templateId = weapon.Value;
-                    template = itemTemplates.Row(templateId);
-                    if (TableReader.ParseInt(template.Cells[2]) != category)
+                    template = ItemTableRow.Read(config, templateId);
+                    if (template.Category != category)
                     {
                         throw new InvalidDataException("expected a weapon for the practice loadout");
                     }
                 }
 
-                int durability = OptInt(template.Cells[18]);
-                int binding = OptInt(template.Cells[42]);
-                string timer = template.Cells[40].Trim();
+                int durability = template.Durability;
+                int binding = template.BindingKind;
+                string timer = template.Timer;
                 if (timer.Length > 0 && TableReader.ParseInt(timer) < 0)
                 {
                     throw new InvalidDataException($"fixed calendar item expiry is unsupported for starter item {templateId}");
@@ -231,7 +229,7 @@ public static class StarterInventory
                 int? expandedBox = null;
                 if (category == BagEquipmentCategory)
                 {
-                    int capacity = 6 * TableReader.ParseInt(template.Cells[7]);
+                    int capacity = 6 * template.MaxStack;
                     if (capacity <= 0 || capacity > Server.InventoryRuntime.PositionStride)
                     {
                         throw new InvalidDataException($"unsupported bag capacity for item {templateId}");
@@ -267,14 +265,14 @@ public static class StarterInventory
 
                 grants.Add(new StarterGrant(
                     templateId,
-                    template.Cells[1],
+                    template.Name,
                     1,
                     bagPosition.Value,
                     position,
                     durability,
                     durability,
                     binding == 2,
-                    !string.IsNullOrWhiteSpace(template.Cells[39]) || timer.Length > 0,
+                    template.HasExpiry,
                     expandedBox));
             }
         }
