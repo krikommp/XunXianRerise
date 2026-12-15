@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\XunXian.Core\XunXian.Core.csproj" />
+    <ProjectReference Include="..\XunXian.Resources\XunXian.Resources.csproj" />
+    <ProjectReference Include="..\XunXian.Persistence\XunXian.Persistence.csproj" />
+    <ProjectReference Include="..\XunXian.Events\XunXian.Events.csproj" />
+    <ProjectReference Include="..\XunXian.Scripting\XunXian.Scripting.csproj" />
+    <ProjectReference Include="..\XunXian.Gameplay\XunXian.Gameplay.csproj" />
+    <InternalsVisibleTo Include="XunXian.Gateway" />
+    <InternalsVisibleTo Include="Server" />
+    <InternalsVisibleTo Include="Tests" />
+  </ItemGroup>
+</Project>

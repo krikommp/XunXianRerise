@@ -1,13 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <LangVersion>14.0</LangVersion>
-    <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../src/Usings.cs" />
-    <ProjectReference Include="../src/Server.csproj" />
+    <ProjectReference Include="../src/XunXian.Core/XunXian.Core.csproj" />
+    <ProjectReference Include="../src/XunXian.Persistence/XunXian.Persistence.csproj" />
+    <ProjectReference Include="../src/XunXian.Resources/XunXian.Resources.csproj" />
+    <ProjectReference Include="../src/XunXian.Events/XunXian.Events.csproj" />
+    <ProjectReference Include="../src/XunXian.Scripting/XunXian.Scripting.csproj" />
+    <ProjectReference Include="../src/XunXian.Gameplay/XunXian.Gameplay.csproj" />
+    <ProjectReference Include="../src/XunXian.Runtime/XunXian.Runtime.csproj" />
+    <ProjectReference Include="../src/XunXian.Gateway/XunXian.Gateway.csproj" />
+    <ProjectReference Include="../src/XunXian.Server/XunXian.Server.csproj" />
     <None Update="fixtures/*.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

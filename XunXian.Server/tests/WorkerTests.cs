@@ -31,7 +31,7 @@ public static class WorkerTests
             RedirectStandardError = !realtime,
             StandardInputEncoding = new UTF8Encoding(false),
             StandardOutputEncoding = new UTF8Encoding(false, true),
-            ArgumentList = { typeof(World).Assembly.Location, "worker", path, "8" }
+            ArgumentList = { typeof(Program).Assembly.Location, "worker", path, "8" }
         };
         if (realtime) start.ArgumentList.Add("--realtime");
         return Process.Start(start) ?? throw new InvalidOperationException("Could not start worker");

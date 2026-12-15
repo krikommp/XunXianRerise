@@ -113,7 +113,7 @@ public static class SceneTests
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
-                ArgumentList = { typeof(World).Assembly.Location, "replay", phase, scratch.Journal }
+                ArgumentList = { typeof(Program).Assembly.Location, "replay", phase, scratch.Journal }
             };
             using var child = Process.Start(start) ?? throw new InvalidOperationException("Could not start replay");
             var stderr = child.StandardError.ReadToEndAsync();

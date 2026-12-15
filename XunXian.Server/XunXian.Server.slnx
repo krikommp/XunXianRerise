@@ -1,4 +1,12 @@
 <Solution>
-  <Project Path="src/Server.csproj" />
+  <Project Path="src/XunXian.Core/XunXian.Core.csproj" />
+  <Project Path="src/XunXian.Persistence/XunXian.Persistence.csproj" />
+  <Project Path="src/XunXian.Resources/XunXian.Resources.csproj" />
+  <Project Path="src/XunXian.Events/XunXian.Events.csproj" />
+  <Project Path="src/XunXian.Scripting/XunXian.Scripting.csproj" />
+  <Project Path="src/XunXian.Gameplay/XunXian.Gameplay.csproj" />
+  <Project Path="src/XunXian.Runtime/XunXian.Runtime.csproj" />
+  <Project Path="src/XunXian.Gateway/XunXian.Gateway.csproj" />
+  <Project Path="src/XunXian.Server/XunXian.Server.csproj" />
   <Project Path="tests/Tests.csproj" />
 </Solution>

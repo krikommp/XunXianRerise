@@ -11,7 +11,7 @@ static class RealtimeEventTests
         {
             UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
             RedirectStandardError = true, StandardInputEncoding = new System.Text.UTF8Encoding(false),
-            ArgumentList = { typeof(World).Assembly.Location, "worker", journal, "8", "--realtime" }
+            ArgumentList = { typeof(Program).Assembly.Location, "worker", journal, "8", "--realtime" }
         };
         foreach (var key in new[]{"XX_EVENT_ROOT","XX_SCENE_ID","XX_RESOURCE_ROOT","XX_ENTRY_TABLE"}) start.Environment.Remove(key);
         if (root != null) start.Environment["XX_EVENT_ROOT"] = root;

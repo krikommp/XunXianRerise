@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="XunXian.Persistence" />
+    <InternalsVisibleTo Include="XunXian.Resources" />
+    <InternalsVisibleTo Include="XunXian.Events" />
+    <InternalsVisibleTo Include="XunXian.Scripting" />
+    <InternalsVisibleTo Include="XunXian.Gameplay" />
+    <InternalsVisibleTo Include="XunXian.Runtime" />
+    <InternalsVisibleTo Include="XunXian.Gateway" />
+    <InternalsVisibleTo Include="Server" />
+    <InternalsVisibleTo Include="Tests" />
+  </ItemGroup>
+</Project>

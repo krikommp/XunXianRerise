@@ -12,7 +12,7 @@ static class SceneWorkerTests
         {
             UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
             RedirectStandardError = true, StandardInputEncoding = new System.Text.UTF8Encoding(false),
-            ArgumentList = { typeof(World).Assembly.Location, "scene", directory, scene.ToString(), host.ToString(), "1", "4", root }
+            ArgumentList = { typeof(Program).Assembly.Location, "scene", directory, scene.ToString(), host.ToString(), "1", "4", root }
         };
         foreach (var key in new[]{"XX_EVENT_ROOT","XX_SCENE_ID","XX_RESOURCE_ROOT","XX_ENTRY_TABLE"}) start.Environment.Remove(key);
         if (map!=null) start.ArgumentList.Add(map);
@@ -51,7 +51,7 @@ static class SceneWorkerTests
             var start=new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
             {
                 UseShellExecute=false,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
-                ArgumentList={typeof(World).Assembly.Location,"scene",store,"300","1","1","4",dir.FullName,dir.CreateSubdirectory("fb_bangpai01").FullName}
+                ArgumentList={typeof(Program).Assembly.Location,"scene",store,"300","1","1","4",dir.FullName,dir.CreateSubdirectory("fb_bangpai01").FullName}
             };
             using var process=Process.Start(start)!;
             process.StandardInput.Close();

@@ -28,7 +28,7 @@ public static class EntryTests
                 RedirectStandardError = true,
                 StandardInputEncoding = new UTF8Encoding(false),
                 StandardOutputEncoding = new UTF8Encoding(false, true),
-                ArgumentList = { typeof(Realtime).Assembly.Location, realtime ? "realtime" : "worker", scratch.FilePath("live.bin"), "8" }
+                ArgumentList = { typeof(Program).Assembly.Location, realtime ? "realtime" : "worker", scratch.FilePath("live.bin"), "8" }
             };
             foreach (string name in new[] { "XX_ENTRY_TABLE", "XX_RESOURCE_ROOT", "XX_SCENE_ID" })
                 start.Environment.Remove(name);
