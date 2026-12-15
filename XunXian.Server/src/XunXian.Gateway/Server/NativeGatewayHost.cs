@@ -76,6 +76,11 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             {
                 break;
             }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"{DateTimeOffset.Now:O} GATEWAY receive loop failed: {error}");
+                throw;
+            }
         }
     }
 

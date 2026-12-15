@@ -23,7 +23,14 @@ public sealed class LobbyPacketHandler
     private readonly Func<int, int, IReadOnlyList<string>?>? tableRowLookup;
     private readonly WorldMovementHandler movement;
     private readonly CombatPacketHandler? combat;
+    private static readonly bool TraceEntry = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_ENTRY") == "1";
     private int nextTransactionId = 1000;
+
+    private static void LogEntry(GatewayPeerSession session, FormattableString detail)
+    {
+        if (TraceEntry && session.OriginalClient)
+            Console.WriteLine($"{DateTimeOffset.Now:O} ENTRY peer={session.PeerSlot} {detail.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+    }
 
     public LobbyPacketHandler(
         OfflineControlPlane controlPlane,
@@ -53,6 +60,8 @@ public sealed class LobbyPacketHandler
     {
         if (body.IsEmpty) return [];
         byte op = body[0];
+        if (op is 0x03 or 0x04 or 0x05 or 0x07 or 0x08 or 0x18)
+            LogEntry(session, $"request op=0x{op:X2} sub={(op == 0x04 && body.Length >= 2 ? body[1] : 0):X2}");
         var deliveries = new List<OutboundDelivery>();
 
         if (op == 0x03)
@@ -103,6 +112,7 @@ public sealed class LobbyPacketHandler
                     if (existing != null)
                     {
                         HydrateSessionFromSave(session, existing);
+                        LogEntry(session, $"preview scene={session.SceneId} line={session.GzsIndex} position=({session.Position.X},{session.Position.Y},{session.Position.Z})");
                         deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, existing, originalClient: true)));
                         deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, session.CharacterId)));
                     }
@@ -183,6 +193,7 @@ public sealed class LobbyPacketHandler
             if (tid != session.PendingStartTransactionId ||
                 (session.OriginalClient && (!session.SelectedCharacterId.HasValue || session.SelectedLineIndex != (byte)(session.GzsIndex == 0 ? 1 : session.GzsIndex))))
             {
+                LogEntry(session, $"start rejected ticketMatches={tid == session.PendingStartTransactionId} characterSelected={session.SelectedCharacterId.HasValue} line={session.SelectedLineIndex}/{session.GzsIndex}");
                 deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(session.OriginalClient ? (byte)2 : (byte)1, session.OriginalClient ? (ushort)0 : null)));
                 return deliveries;
             }
@@ -194,6 +205,7 @@ public sealed class LobbyPacketHandler
 
             var blob = LoadOrCreateCharacterBlob(session);
             HydrateSessionFromSave(session, blob);
+            LogEntry(session, $"start scene={session.SceneId} line={session.GzsIndex} position=({session.Position.X},{session.Position.Y},{session.Position.Z})");
             var activeScene = ResolveScene((ushort)session.SceneId, (byte)session.GzsIndex);
             session.ActiveScene = activeScene;
             if (activeScene != null)
@@ -242,6 +254,7 @@ public sealed class LobbyPacketHandler
                         deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)npc.ObjectId)));
                     }
                 }
+                LogEntry(session, $"prepared world entry scene={session.SceneId} messages={deliveries.Count}");
                 return deliveries;
             }
 
