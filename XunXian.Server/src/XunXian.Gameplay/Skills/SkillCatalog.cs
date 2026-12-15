@@ -24,14 +24,14 @@ public sealed partial class SkillCatalog
         if (definitions.TryGetValue((table, skill), out var cached))
             return cached;
 
-        var group = manager.Table(table).Row(skill).Cells;
-        var methodIds = ParseIntArray(group[2]);
+        var groupRow = SkillGroupRow.Read(manager, table, skill);
+        var methodIds = groupRow.MethodIds;
         var methods = new SkillMethod[methodIds.Length];
         for (int i = 0; i < methodIds.Length; i++)
         {
             int mid = methodIds[i];
             var mRow = manager.Table(table + 1).Row(mid).Cells;
-            var eventIds = string.IsNullOrWhiteSpace(mRow[2]) ? [] : ParseIntArray(mRow[2]);
+            var eventIds = TableReader.ParseIntArray(mRow[2]);
             var events = new string[eventIds.Length][];
             for (int j = 0; j < eventIds.Length; j++)
             {
@@ -41,7 +41,7 @@ public sealed partial class SkillCatalog
             methods[i] = method;
         }
 
-        var def = new SkillDefinition(table, skill, group, methods);
+        var def = new SkillDefinition(table, skill, groupRow.Row.Cells, methods);
         definitions[(table, skill)] = def;
         return def;
     }
@@ -120,15 +120,6 @@ public sealed partial class SkillCatalog
                 npcControl && ev[4] == "1" && ev.Length > 11 && ev[11] == "1");
         }
         return new AreaAction(skill, resolved, method, new SkillTiming(method.Frames, releaseFrames), areaEvents);
-    }
-
-    private static int[] ParseIntArray(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return [];
-        var val = TableReader.TypedValue(raw, 4);
-        if (val is int[] ints) return ints;
-        if (val is object?[] objs) return objs.Select(o => Convert.ToInt32(o)).ToArray();
-        return [];
     }
 
     [GeneratedRegex(@"^\s*([+-]?[0-9]+)")]

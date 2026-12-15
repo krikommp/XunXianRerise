@@ -126,6 +126,15 @@ public static partial class TableReader
         };
     }
 
+    public static int[] ParseIntArray(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return [];
+        var val = TypedValue(raw, 4);
+        if (val is int[] ints) return ints;
+        if (val is object?[] objs) return objs.Select(o => Convert.ToInt32(o)).ToArray();
+        return [];
+    }
+
     public static string DecodeTableText(byte[] data, string defaultEncoding = "gb18030")
     {
         if (data.Length >= 2 && data[0] == 0xff && data[1] == 0xfe)

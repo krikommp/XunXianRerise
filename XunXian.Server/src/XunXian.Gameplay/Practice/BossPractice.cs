@@ -1,4 +1,5 @@
 using Server;
+using XunXian.Persistence;
 
 namespace XunXian.Gameplay.Practice;
 
@@ -50,17 +51,18 @@ public static class BossPractice
 
         int health = HealthAt(tier, stage);
         int power = PowerAt(tier, stage);
-        var attrs = SaveDocument.Parse(blob).Cells(10);
+        var attrs = PlayerAttributes.Read(blob);
         var updates = new Dictionary<int, int>
         {
-            [3] = attrs.GetValueOrDefault(3) + power,
-            [4] = attrs.GetValueOrDefault(4) + health / 10,
-            [5] = attrs.GetValueOrDefault(5) + power,
-            [7] = attrs.GetValueOrDefault(7) + health,
+            [PlayerAttributeIds.Strength] = attrs.GetValueOrDefault(PlayerAttributeIds.Strength) + power,
+            [PlayerAttributeIds.Constitution] = attrs.GetValueOrDefault(PlayerAttributeIds.Constitution) + health / 10,
+            [PlayerAttributeIds.Spirit] = attrs.GetValueOrDefault(PlayerAttributeIds.Spirit) + power,
+            [PlayerAttributeIds.Health] = attrs.GetValueOrDefault(PlayerAttributeIds.Health) + health,
         };
-        if (attrs.GetValueOrDefault(33) != 2 && attrs.GetValueOrDefault(42) != 10)
+        if (attrs.GetValueOrDefault(PlayerAttributeIds.ResourceKind) != 2
+            && attrs.GetValueOrDefault(PlayerAttributeIds.Career) != 10)
         {
-            updates[8] = attrs.GetValueOrDefault(8) + power * 10;
+            updates[PlayerAttributeIds.Mana] = attrs.GetValueOrDefault(PlayerAttributeIds.Mana) + power * 10;
         }
         return SavedPlayerState.UpdateAttributes(blob, updates);
     }

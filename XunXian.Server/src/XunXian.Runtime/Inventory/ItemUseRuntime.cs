@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using Server;
 using XunXian.Gameplay.Inventory;
+using XunXian.Persistence;
 using XunXian.Resources.Tables;
 using XunXian.Resources.World;
 using XunXian.Scripting.Compiler;
@@ -41,7 +42,7 @@ public sealed class ItemUseRuntime
         manager = world.Main.Manager;
         this.instance = instance;
 
-        var registry = manager.Table(149);
+        var registry = manager.Table(KnownTableIds.ScriptRegistry);
         scriptKey = registry.Row(GiftScriptId).Cells[2];
         var reg = new ScriptRegistration(registry, world.Scripts);
         var binding = reg.QueryBinding(scriptKey, 13);
@@ -71,30 +72,24 @@ public sealed class ItemUseRuntime
         if (unit == null || unit.Quantity == 0 || (unit.Flags & 0xF0) != 0)
             return null;
 
-        var cells = manager.Table(StarterInventory.ItemTable).Row(unit.Template).Cells;
-        int useId = TableReader.ParseInt(string.IsNullOrWhiteSpace(cells[30]) ? "0" : cells[30]);
+        var item = ItemTableRow.Read(manager, unit.Template);
+        int useId = item.UseId;
         if (useId == 0)
             return null;
 
-        var use = manager.Table(43).Row(useId).Cells;
-        for (int i = 3; i < 10; i++)
-        {
-            if (!string.IsNullOrWhiteSpace(use[i])) return null;
-        }
-        for (int i = 13; i < 16; i++)
-        {
-            if (!string.IsNullOrWhiteSpace(use[i])) return null;
-        }
+        var use = ItemUseTableRow.Read(manager, useId);
+        if (use.HasUnsupportedExtraColumns())
+            return null;
 
-        int useType = TableReader.ParseInt(use[1]);
-        int parameter = TableReader.ParseInt(use[2]);
+        int useType = use.UseType;
+        int parameter = use.Parameter;
         int experienceGrant = 0;
         if (useType == 3 && parameter == GiftScriptId)
         {
-            manager.Table(966).Row(unit.Template);
+            manager.Table(KnownTableIds.GiftPackage).Row(unit.Template);
         }
         else if (useType == 27 && parameter > 0 && PrepareExperienceItem != null
-                 && TableReader.ParseInt(string.IsNullOrWhiteSpace(cells[42]) ? "0" : cells[42]) is 0 or 2)
+                 && item.BindingKind is 0 or 2)
         {
             experienceGrant = parameter;
         }
@@ -103,31 +98,31 @@ public sealed class ItemUseRuntime
             return null;
         }
 
-        var atbs = SaveDocument.Parse(save).Cells(10);
-        int level = atbs.GetValueOrDefault(1, 0);
-        int minimum = TableReader.ParseInt(string.IsNullOrWhiteSpace(cells[11]) ? "0" : cells[11]);
-        int maximum = TableReader.ParseInt(string.IsNullOrWhiteSpace(use[17]) ? "0" : use[17]);
-        int requiredCamp = TableReader.ParseInt(string.IsNullOrWhiteSpace(use[16]) ? "0" : use[16]);
-        var excluded = string.IsNullOrWhiteSpace(use[18]) ? [] : (int[])TableReader.TypedValue(use[18], 4)!;
-        var included = string.IsNullOrWhiteSpace(use[19]) ? [] : (int[])TableReader.TypedValue(use[19], 4)!;
+        var atbs = PlayerAttributes.Read(save);
+        int level = atbs.GetValueOrDefault(PlayerAttributeIds.Level, 0);
+        int minimum = item.MinLevel;
+        int maximum = use.MaxLevel;
+        int requiredCamp = use.RequiredCamp;
+        var excluded = use.ExcludedScenes;
+        var included = use.IncludedScenes;
 
         if (level < minimum || (maximum != 0 && level > maximum) || requiredCamp != 0
-            || atbs.GetValueOrDefault(7, 1) <= 0 || excluded.Contains(sceneId)
+            || atbs.GetValueOrDefault(PlayerAttributeIds.Health, 1) <= 0 || excluded.Contains(sceneId)
             || (included.Length > 0 && !included.Contains(sceneId)))
         {
             return null;
         }
 
-        int animation = TableReader.ParseInt(string.IsNullOrWhiteSpace(use[12]) ? "33" : use[12]);
-        var animationCells = manager.Table(63).Row(animation).Cells;
+        int animation = use.Animation;
+        var animationCells = manager.Table(KnownTableIds.Animation).Row(animation).Cells;
         int actingSkill = animationCells.Length > 6 && !string.IsNullOrWhiteSpace(animationCells[6])
             ? TableReader.ParseInt(animationCells[6])
             : 0;
-        int steps = Math.Max(3, TableReader.ParseInt(string.IsNullOrWhiteSpace(use[11]) ? "0" : use[11]) * (1000 / LogicStepMs));
+        int steps = Math.Max(3, use.CastSeconds * (1000 / LogicStepMs));
         if (steps > 65535)
             return null;
 
-        bool keepItem = TableReader.ParseInt(string.IsNullOrWhiteSpace(use[10]) ? "0" : use[10]) == 1;
+        bool keepItem = use.KeepItem;
         return new PendingItemUse(unit.Id, unit.Template, animation, steps, keepItem, experienceGrant, actingSkill);
     }
 
@@ -147,8 +142,8 @@ public sealed class ItemUseRuntime
         if (pending.ExperienceGrant > 0)
         {
             if (PrepareExperienceItem == null) return null;
-            var atbs = SaveDocument.Parse(save).Cells(10);
-            var levelRow = manager.Table(LevelTable).Row(atbs[1]).Cells;
+            var atbs = PlayerAttributes.Read(save);
+            var levelRow = manager.Table(KnownTableIds.Level).Row(atbs[PlayerAttributeIds.Level]).Cells;
             var result = PrepareExperienceItem(
                 atbs.GetValueOrDefault(ExperienceAttribute, 0),
                 pending.ExperienceGrant,

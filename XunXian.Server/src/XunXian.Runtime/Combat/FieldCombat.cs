@@ -83,20 +83,6 @@ public static class FieldCombatMath
     public static IReadOnlyList<(int TemplateId, int Quantity)> RollDropTable(
         TableManager manager,
         int dropTableId,
-        Func<int, int> draw)
-    {
-        var row = manager.Table(118).Row(dropTableId).Cells;
-        var results = new List<(int, int)>();
-        for (int i = 1; i + 1 < row.Length; i += 2)
-        {
-            if (string.IsNullOrWhiteSpace(row[i])) continue;
-            int item = TableReader.ParseInt(row[i]);
-            int chance = TableReader.ParseInt(string.IsNullOrWhiteSpace(row[i + 1]) ? "0" : row[i + 1]);
-            if (item > 0 && chance > 0 && draw(10000) < chance)
-            {
-                results.Add((item, 1));
-            }
-        }
-        return results;
-    }
+        Func<int, int> draw) =>
+        DropTableRow.Read(manager, dropTableId).Roll(draw);
 }

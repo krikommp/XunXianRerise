@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using Server;
+using XunXian.Persistence;
 
 namespace XunXian.Gateway.Session;
 
@@ -30,11 +31,11 @@ public static class GatewayLobby
             positionXyz: new[] { positionXyz.X, positionXyz.Y, positionXyz.Z });
         return SavedPlayerState.UpdateAttributes(blob, new Dictionary<int, int>
         {
-            [0] = appearance.Model,
-            [1] = appearance.Level,
-            [42] = appearance.Career,
-            [58] = 1,
-            [59] = gzsIndex,
+            [PlayerAttributeIds.Model] = appearance.Model,
+            [PlayerAttributeIds.Level] = appearance.Level,
+            [PlayerAttributeIds.Career] = appearance.Career,
+            [PlayerAttributeIds.LineFlag] = 1,
+            [PlayerAttributeIds.GzsIndex] = gzsIndex,
         });
     }
 

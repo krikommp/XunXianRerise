@@ -7,11 +7,11 @@ public sealed record StateCounter(int Initial, IReadOnlyList<(int Before, int Af
 {
     public static StateCounter Read(TableManager manager, int group)
     {
-        var root = manager.Table(205).Row(group).Cells;
-        int family = TableReader.ParseInt(root[6]);
-        var before = (int[])TableReader.TypedValue(root[14], 4)!;
-        var after = (int[])TableReader.TypedValue(root[15], 4)!;
-        if (family <= 0 || root[13] != "1" || before.Length == 0 || before.Length != after.Length
+        var root = StateGroupRow.Read(manager, group);
+        int family = root.Family;
+        var before = root.BeforeTransitions;
+        var after = root.AfterTransitions;
+        if (family <= 0 || !root.IsStackableFlag || before.Length == 0 || before.Length != after.Length
             || before.Distinct().Count() != before.Length || before.Min() <= 0 || after.Min() <= 0)
         {
             throw new InvalidOperationException($"invalid state transitions {group}");
@@ -24,13 +24,13 @@ public sealed record StateCounter(int Initial, IReadOnlyList<(int Before, int Af
         int initial = group;
         foreach (int key in members)
         {
-            var state = manager.Table(205).Row(key).Cells;
-            var children = (int[])TableReader.TypedValue(state[3], 4)!;
+            var state = StateGroupRow.Read(manager, key);
+            var children = state.ChildIds;
             if (children.Length != 1) throw new InvalidOperationException($"unsupported counter member {key}");
             int child = children[0];
-            var row = manager.Table(204).Row(child).Cells;
+            var row = StateDataRow.Read(manager, child).Row.Cells;
             bool isInit = row[2] == "-2" && key == group && !before.Contains(key) && !after.Contains(key);
-            if (child <= 0 || state[6] != root[6] || (row[2] != "-1" && !isInit))
+            if (child <= 0 || state.Family != root.Family || (row[2] != "-1" && !isInit))
             {
                 throw new InvalidOperationException($"unsupported counter member {key}");
             }
@@ -44,20 +44,20 @@ public sealed record TimedShield(int Capacity, int Marker, int Delay, int HealPe
 {
     public static (int Duration, TimedShield Shield) Read(TableManager manager, int group)
     {
-        (IReadOnlyList<string> Row, int Marker) ReadStage(int key, bool active)
+        (string[] Row, int Marker) ReadStage(int key, bool active)
         {
-            var family = manager.Table(205).Row(key).Cells;
-            var children = (int[])TableReader.TypedValue(family[3], 4)!;
-            if (children.Length != 1 || children[0] <= 0 || family[13] != "1")
+            var family = StateGroupRow.Read(manager, key);
+            var children = family.ChildIds;
+            if (children.Length != 1 || children[0] <= 0 || !family.IsStackableFlag)
                 throw new InvalidOperationException($"unsupported shield stage: {key}");
-            var row = manager.Table(204).Row(children[0]).Cells;
-            return (row, TableReader.ParseInt(string.IsNullOrWhiteSpace(family[16]) ? "0" : family[16]));
+            var row = StateDataRow.Read(manager, children[0]).Row.Cells;
+            return (row, family.Marker);
         }
 
         var (root, marker) = ReadStage(group, active: true);
         var (wait, heal) = ReadStage(marker, active: false);
         var (pulse, _) = ReadStage(heal, active: false);
-        var trait = manager.Table(203).Row(TableReader.ParseInt(root[3])).Cells;
+        var trait = manager.Table(KnownTableIds.StateTrait).Row(TableReader.ParseInt(root[3])).Cells;
         int duration = TableReader.ParseInt(root[2]);
         int amount = TableReader.ParseInt(root[4]);
         int delay = TableReader.ParseInt(wait[2]);
@@ -240,16 +240,16 @@ public static class CombatEffectMath
     {
         var result = new HashSet<int>();
         if (string.IsNullOrWhiteSpace(references)) return result;
-        foreach (int r in (int[])TableReader.TypedValue(references, 4)!)
+        foreach (int r in TableReader.ParseIntArray(references))
         {
             if (r > 100000)
             {
                 try
                 {
-                    var binding = manager.Table(208).Row(r - 100000).Cells[2];
+                    var binding = manager.Table(KnownTableIds.StateBinding).Row(r - 100000).Cells[2];
                     if (!string.IsNullOrWhiteSpace(binding))
                     {
-                        result.UnionWith((int[])TableReader.TypedValue(binding, 4)!);
+                        result.UnionWith(TableReader.ParseIntArray(binding));
                     }
                 }
                 catch (KeyNotFoundException)
