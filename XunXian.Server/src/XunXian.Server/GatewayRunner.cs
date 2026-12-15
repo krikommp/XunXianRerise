@@ -21,12 +21,12 @@ public sealed record GatewayOptions(
     ushort? SceneId,
     double SightRadius,
     bool SpawnSentry,
-    bool ShowHelp, int[]? LinePorts = null, string? SceneNavigationPath = null, int ServerType = 0);
+    bool ShowHelp, int[]? LinePorts = null, string? SceneNavigationPath = null, int ServerType = 0, int SentryLevel = 3);
 
 public static class GatewayRunner
 {
     public const string Usage =
-        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--scene-navigation <area-dir>] [--server-type <type>] [--sight-radius 60] [--spawn-sentry]";
+        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--scene-navigation <area-dir>] [--server-type <type>] [--sight-radius 60] [--spawn-sentry] [--sentry-level <1..100>]";
 
     public static GatewayOptions ParseOptions(string[] args)
     {
@@ -39,6 +39,7 @@ public static class GatewayRunner
         ushort? sceneId = null;
         string? sceneNavigationPath = null;
         int serverType = 0;
+        int sentryLevel = 3;
         double sightRadius = 60.0;
         bool spawnSentry = false;
         bool showHelp = false;
@@ -82,6 +83,10 @@ public static class GatewayRunner
                     if (!int.TryParse(args[++i], out serverType) || serverType < 0)
                         throw new ArgumentException("invalid --server-type");
                     break;
+                case "--sentry-level" when i + 1 < args.Length:
+                    if (!int.TryParse(args[++i], out sentryLevel) || sentryLevel is < 1 or > 100)
+                        throw new ArgumentException("invalid --sentry-level");
+                    break;
                 case "--sight-radius" when i + 1 < args.Length:
                     if (!double.TryParse(args[++i], out sightRadius) || !double.IsFinite(sightRadius) || sightRadius <= 0)
                         throw new ArgumentException("invalid --sight-radius");
@@ -98,7 +103,7 @@ public static class GatewayRunner
         if (sceneNavigationPath != null && !sceneId.HasValue)
             throw new ArgumentException("--scene-navigation requires --scene-id");
         return new GatewayOptions(host, port, saveDir, worldRoot, dpkPath, sceneId, sightRadius, spawnSentry, showHelp,
-            lines.ToArray(), sceneNavigationPath, serverType);
+            lines.ToArray(), sceneNavigationPath, serverType, sentryLevel);
     }
 
     public static int Run(string[] args)
@@ -228,7 +233,7 @@ public static class GatewayRunner
                     : new Vec3F(2458f, 14f, 1341f);
                 var profile = new SentryProfile(
                     TemplateId: 25124,
-                    Level: 3,
+                    Level: opts.SentryLevel,
                     MaxHealth: 40,
                     BaseAttack: 15,
                     AggroRangeMetres: 20f,
@@ -245,7 +250,7 @@ public static class GatewayRunner
                     spawnPos = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
                 }
                 server.Handlers.Combat.SpawnNpc(sentryScene, profile, spawnPos, "妖魔哨兵", navId: navigationId, dropTableId: null, respawnSeconds: 2.0);
-                Console.WriteLine($"SENTRY READY scene={sentryScene} template={profile.TemplateId} navigation=0x{navigationId:X16}");
+                Console.WriteLine($"SENTRY READY scene={sentryScene} template={profile.TemplateId} level={profile.Level} navigation=0x{navigationId:X16}");
             }
             using var stopSignal = new ManualResetEventSlim(false);
             Console.CancelKeyPress += (_, e) =>
