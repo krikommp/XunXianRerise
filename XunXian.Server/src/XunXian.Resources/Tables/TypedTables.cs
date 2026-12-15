@@ -133,3 +133,32 @@ public readonly record struct DropTableRow(LoadedTableRow Row)
     public static DropTableRow Read(TableManager manager, int dropTableId) =>
         new(manager.Table(KnownTableIds.Drop).Row(dropTableId));
 }
+
+public readonly record struct AnimationTableRow(LoadedTableRow Row)
+{
+    public int ActingSkill => Row.Cells.Length > 6 && !string.IsNullOrWhiteSpace(Row.Cells[6])
+        ? TableReader.ParseInt(Row.Cells[6])
+        : 0;
+
+    public static AnimationTableRow Read(TableManager manager, int animationId) =>
+        new(manager.Table(KnownTableIds.Animation).Row(animationId));
+}
+
+public readonly record struct LevelTableRow(LoadedTableRow Row)
+{
+    public int LevelCap => TableReader.ParseInt(Row.Cells[1]);
+    public int ExperienceCap => TableReader.ParseInt(Row.Cells[3]);
+    public int BaseHealth => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[7]) ? "100" : Row.Cells[7]);
+    public int BaseMana => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[8]) ? "100" : Row.Cells[8]);
+
+    public static LevelTableRow Read(TableManager manager, int level) =>
+        new(manager.Table(KnownTableIds.Level).Row(level));
+}
+
+public readonly record struct ScriptRegistryRow(LoadedTableRow Row)
+{
+    public string ScriptKey => Row.Cells[2];
+
+    public static ScriptRegistryRow Read(TableManager manager, int scriptId) =>
+        new(manager.Table(KnownTableIds.ScriptRegistry).Row(scriptId));
+}

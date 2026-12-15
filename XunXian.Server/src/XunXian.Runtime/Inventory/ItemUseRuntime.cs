@@ -23,8 +23,6 @@ public sealed record ItemUseFinishResult(byte[] SaveBlob, IReadOnlyList<byte[]> 
 
 public sealed class ItemUseRuntime
 {
-    public const int LevelTable = 32;
-    public const int ExperienceAttribute = 41;
     public const int GiftScriptId = 1311;
     public const int SuccessTemp = 48;
     public const int MainBag = 1;
@@ -43,7 +41,7 @@ public sealed class ItemUseRuntime
         this.instance = instance;
 
         var registry = manager.Table(KnownTableIds.ScriptRegistry);
-        scriptKey = registry.Row(GiftScriptId).Cells[2];
+        scriptKey = ScriptRegistryRow.Read(manager, GiftScriptId).ScriptKey;
         var reg = new ScriptRegistration(registry, world.Scripts);
         var binding = reg.QueryBinding(scriptKey, 13);
         if (binding == null || binding.SourcePaths.Length == 0)
@@ -114,10 +112,7 @@ public sealed class ItemUseRuntime
         }
 
         int animation = use.Animation;
-        var animationCells = manager.Table(KnownTableIds.Animation).Row(animation).Cells;
-        int actingSkill = animationCells.Length > 6 && !string.IsNullOrWhiteSpace(animationCells[6])
-            ? TableReader.ParseInt(animationCells[6])
-            : 0;
+        int actingSkill = AnimationTableRow.Read(manager, animation).ActingSkill;
         int steps = Math.Max(3, use.CastSeconds * (1000 / LogicStepMs));
         if (steps > 65535)
             return null;
@@ -143,20 +138,20 @@ public sealed class ItemUseRuntime
         {
             if (PrepareExperienceItem == null) return null;
             var atbs = PlayerAttributes.Read(save);
-            var levelRow = manager.Table(KnownTableIds.Level).Row(atbs[PlayerAttributeIds.Level]).Cells;
+            var levelRow = LevelTableRow.Read(manager, atbs[PlayerAttributeIds.Level]);
             var result = PrepareExperienceItem(
-                atbs.GetValueOrDefault(ExperienceAttribute, 0),
+                atbs.GetValueOrDefault(PlayerAttributeIds.Experience, 0),
                 pending.ExperienceGrant,
-                TableReader.ParseInt(levelRow[3]),
-                TableReader.ParseInt(levelRow[1]),
+                levelRow.ExperienceCap,
+                levelRow.LevelCap,
                 count,
                 pending.KeepItem);
             if (!result.HasValue)
                 return null;
 
             (int experience, remaining) = result.Value;
-            save = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [ExperienceAttribute] = experience });
-            packets.Add(EncodePlayerAttribute(ExperienceAttribute, experience));
+            save = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [PlayerAttributeIds.Experience] = experience });
+            packets.Add(EncodePlayerAttribute(PlayerAttributeIds.Experience, experience));
         }
         else
         {

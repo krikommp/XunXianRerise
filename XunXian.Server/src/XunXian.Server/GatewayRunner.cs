@@ -89,7 +89,7 @@ public static class GatewayRunner
                     new SceneTemplate(1, 1, (ushort)Math.Clamp(opts.SightRadius, 1, 65535)),
                     1);
             }
-            var server = new NativeGatewayServer(plane, savedScene);
+            var server = new NativeGatewayServer(plane, savedScene, gameplay?.Skills);
             using var stopSignal = new ManualResetEventSlim(false);
             Console.CancelKeyPress += (_, e) =>
             {

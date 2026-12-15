@@ -34,6 +34,8 @@ public sealed partial class SavedScene : IDisposable
 
     private string Seed(ulong id) => Path.Combine(directory, id.ToString(CultureInfo.InvariantCulture) + ".v11");
 
+    public bool HasSeed(ulong id) => File.Exists(Seed(id));
+
     // Publish the immutable seed first. A crash before create-positioned can be retried on Enter.
     public void Import(byte[] blob)
     {

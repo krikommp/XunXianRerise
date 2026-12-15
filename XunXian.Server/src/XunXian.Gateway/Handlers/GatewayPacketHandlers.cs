@@ -159,7 +159,7 @@ namespace XunXian.Gateway.Handlers
                 var blob = LoadOrCreateCharacterBlob(session);
                 if (scene != null)
                 {
-                    try { scene.Import(blob); } catch (IOException) { }
+                    if (!scene.HasSeed(session.CharacterId)) scene.Import(blob);
                     session.SceneMember = scene.Enter(session.CharacterId, session.AccountId);
                 }
                 deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(0, 0)));
