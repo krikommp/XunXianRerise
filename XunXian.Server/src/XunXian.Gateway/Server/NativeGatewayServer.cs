@@ -1,4 +1,5 @@
 using Server;
+using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Sight;
@@ -11,19 +12,21 @@ public sealed class NativeGatewayServer
 {
     public OfflineControlPlane ControlPlane { get; }
     public SavedScene? Scene { get; }
+    public SkillCatalog? Skills { get; }
     public GatewayLineRouter LineRouter { get; }
     public GatewaySceneRegistry SceneRegistry { get; }
     public GatewayPacketHandlers Handlers { get; }
     public GatewaySightSync SightSync { get; } = new();
     public Dictionary<int, GatewayPeerSession> Sessions { get; } = [];
 
-    public NativeGatewayServer(OfflineControlPlane? controlPlane = null, SavedScene? scene = null)
+    public NativeGatewayServer(OfflineControlPlane? controlPlane = null, SavedScene? scene = null, SkillCatalog? skills = null)
     {
         ControlPlane = controlPlane ?? new OfflineControlPlane();
         Scene = scene;
+        Skills = skills;
         LineRouter = new GatewayLineRouter();
         SceneRegistry = new GatewaySceneRegistry();
-        Handlers = new GatewayPacketHandlers(ControlPlane, LineRouter, SightSync, Scene);
+        Handlers = new GatewayPacketHandlers(ControlPlane, LineRouter, SightSync, Scene, Skills);
     }
 
     public GatewayPeerSession AdmitSession(int peerSlot, int clientId, ulong accountId, ulong characterId, string characterName)

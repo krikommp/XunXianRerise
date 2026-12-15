@@ -26,7 +26,7 @@
 | trial_combat、field_combat | 部分迁移 | 恢复、怒气、部分技能。直接伤害已接入首击归属。完整伤害公式、仇恨修正和 AI 仍缺 |
 | 任务、职业、副本 | 部分迁移 | 任务状态和进度已有，奖励与副本生命周期仍缺 |
 | 脚本 VM、宠物、坐骑完整流程 | 未迁移 | 仍存在 Python 依赖 |
-| native_gateway_server 完整客户端流程 | 已完成网络层与进程接线 | UDP 握手（DH/QuickCrypt）、Safe 通道分片/SACK 重传、NOOP、GMS 登录/选角/进图、视野进出、私聊、退图存盘与 `Server gateway` 入口已在纯源码回环 UDP 端到端测试中验证；真实客户端与全量战斗协议待联调 |
+| native_gateway_server 完整客户端流程 | 已完成网络层、SavedScene 统一与真实 DPK 施法验证 | UDP 握手（DH/QuickCrypt）、Safe 通道分片/SACK 重传、NOOP、GMS 登录/选角/进图、`SavedScene` 移动/快照存盘、视野进出、私聊、真实 `server-mb-current.dpk` 技能施放广播（`0x4A 0x02` -> `0x71 0x88`）与 `Server gateway` 入口均已通过 `-Full` 回归验证；真实客户端与背包/战斗结算协议待联调 |
 
 已完成代码迁移但尚未接入的功能单列为“已完成代码迁移”。汇报变更的业务范围、独立运行证据、缺失模块、Python 依赖和下一完整模块。
 

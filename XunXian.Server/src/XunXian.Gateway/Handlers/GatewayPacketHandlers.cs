@@ -25,18 +25,21 @@ namespace XunXian.Gateway.Handlers
         private readonly GatewayLineRouter lines;
         private readonly GatewaySightSync sightSync;
         private readonly SavedScene? scene;
+        private readonly SkillCatalog? skills;
         private int nextTransactionId = 1000;
 
         public GatewayPacketHandlers(
             OfflineControlPlane controlPlane,
             GatewayLineRouter lines,
             GatewaySightSync? sightSync = null,
-            SavedScene? scene = null)
+            SavedScene? scene = null,
+            SkillCatalog? skills = null)
         {
             this.controlPlane = controlPlane;
             this.lines = lines;
             this.sightSync = sightSync ?? new GatewaySightSync();
             this.scene = scene;
+            this.skills = skills;
             Register(0x70, 0x01, HandleLineListRequest);
             Register(0x70, 0x03, HandleCharacterPreviewRequest);
         }
@@ -185,6 +188,41 @@ namespace XunXian.Gateway.Handlers
         {
             if (body.IsEmpty) return [];
             var deliveries = new List<OutboundDelivery>();
+
+            if (body[0] == 0x4A && body.Length == 52 && body[1] == 0x02)
+            {
+                var skillCmd = NativeAppCodecs.DecodeWorldSkillTask(body);
+                if (skills != null)
+                {
+                    _ = skills[196, skillCmd.SkillId];
+                }
+                var castPacket = GatewayWorldEntry.EncodeSkillStart(
+                    (ushort)session.AutoId,
+                    skillCmd.SkillId,
+                    skillCmd.TargetId,
+                    0,
+                    skillCmd.ClientTick,
+                    0,
+                    skillCmd.AimXyz.X,
+                    skillCmd.AimXyz.Z,
+                    skillCmd.AimNavigation);
+                deliveries.Add(new OutboundDelivery(session, 0, castPacket));
+                var peersInScene = allPeers
+                    .Where(p => p.InWorld && p.SceneId == session.SceneId && p.HandshakeState == PeerHandshakeState.Established)
+                    .ToArray();
+                var snapshots = peersInScene.Select(p => new SightSnapshotPeer(p.CharacterId, p.AutoId, p.Position)).ToArray();
+                var observer = new SightSnapshotPeer(session.CharacterId, session.AutoId, session.Position);
+                var query = GatewaySight.Nearby(snapshots, [], sightRadius, observer).First();
+                var byAutoId = peersInScene.ToDictionary(p => p.AutoId);
+                foreach (int nearbyAutoId in query.NearbyPlayers.Keys)
+                {
+                    if (byAutoId.TryGetValue(nearbyAutoId, out var nearbyPeer))
+                    {
+                        deliveries.Add(new OutboundDelivery(nearbyPeer, 0, castPacket));
+                    }
+                }
+                return deliveries;
+            }
 
             if (body[0] == 0x4A && body.Length == 28)
             {

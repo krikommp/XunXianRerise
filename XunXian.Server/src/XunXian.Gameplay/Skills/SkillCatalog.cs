@@ -5,7 +5,7 @@ namespace XunXian.Gameplay.Skills;
 
 public sealed partial class SkillCatalog
 {
-    public static readonly IReadOnlyList<int> GroupTables = [195, 196, 197, 200, 201, 202];
+    public static readonly IReadOnlyList<int> GroupTables = [181, 184, 187, 190, 193, 196, 214, 217, 220, 1362, 1365];
 
     private readonly TableManager manager;
     private readonly bool shadow;
