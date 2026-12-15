@@ -1,0 +1,14 @@
+/resources/
+*.zip
+*.dpk
+*.tar.gz
+*.log
+*.v11
+.env*
+*.pem
+*.key
+**/bin/
+**/obj/
+__pycache__/
+*.pyc
+.vs/

@@ -1,0 +1,4 @@
+*.ps1 text eol=crlf
+*.sha256 text eol=lf
+reference/python/** -text
+XunXian.Server/tests/fixtures/** -text
