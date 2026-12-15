@@ -20,6 +20,12 @@ public sealed class ThunderSeed
     }
 
     public bool IsExpired(double now) => now >= ExpiresAt;
+
+    public int? TryDetonate(Vec3F targetPos, float radiusMetres, double now)
+    {
+        if (IsExpired(now)) return null;
+        return Vec3F.DistanceXZ(Position, targetPos) <= radiusMetres ? Damage : null;
+    }
 }
 
 public static class MirrorSkills

@@ -33,9 +33,20 @@ public sealed class Banner
         ExpiresAt = expiresAt;
         NextPulseAt = nextPulseAt;
     }
+
+    public bool TryPulse(double now, Vec3F targetPos)
+    {
+        if (now >= ExpiresAt || now < NextPulseAt) return false;
+        NextPulseAt += Spec.IntervalSeconds;
+        return Vec3F.DistanceXZ(Position, targetPos) <= Spec.RadiusMetres;
+    }
 }
 
-public sealed record GroundPulse(int SkillId, Vec3F Position, float RadiusMetres, double DueAt);
+public sealed record GroundPulse(int SkillId, Vec3F Position, float RadiusMetres, double DueAt)
+{
+    public bool IsDue(double now, Vec3F targetPos) =>
+        now >= DueAt && Vec3F.DistanceXZ(Position, targetPos) <= RadiusMetres;
+}
 
 public static class TianjunSkills
 {

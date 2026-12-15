@@ -25,4 +25,15 @@ public static class WarriorSkills
     public const int CareerId1 = 1;
     public const int CareerId2 = 2;
     public static readonly IReadOnlyList<int> CoreSkills = [2003, 2004, 2015, 2023, 2025, 2032, 2038];
+
+    public static IReadOnlyList<int> SelectThunderChain(
+        ThunderSpec spec,
+        Vec3F origin,
+        IEnumerable<(int TargetId, Vec3F Position)> candidates) =>
+        candidates
+            .Where(c => Vec3F.DistanceXZ(origin, c.Position) <= spec.RadiusMetres)
+            .OrderBy(c => Vec3F.DistanceXZ(origin, c.Position))
+            .Take(spec.ChainCount)
+            .Select(c => c.TargetId)
+            .ToArray();
 }

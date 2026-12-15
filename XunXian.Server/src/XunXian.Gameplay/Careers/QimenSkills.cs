@@ -18,6 +18,13 @@ public sealed class WaterOrb
         ExpiresAt = expiresAt;
         NextTickAt = nextTickAt;
     }
+
+    public bool TryPulse(double now)
+    {
+        if (now >= ExpiresAt || now < NextTickAt) return false;
+        NextTickAt += Spec.IntervalSeconds;
+        return true;
+    }
 }
 
 public sealed record SoldierOrder(int SkillId, int TargetId, int Generation, double IssuedAt);
@@ -34,4 +41,17 @@ public static class QimenSkills
 
     public static bool CanOrder(bool hasSoldier, int skillId, IReadOnlyDictionary<int, double> cooldowns, double now) =>
         hasSoldier && (!cooldowns.TryGetValue(skillId, out double readyAt) || now >= readyAt);
+
+    public static SoldierOrder? TryIssueOrder(
+        bool hasSoldier,
+        SoldierSkill skill,
+        int targetId,
+        int generation,
+        IDictionary<int, double> cooldowns,
+        double now)
+    {
+        if (!hasSoldier || (cooldowns.TryGetValue(skill.SkillId, out double readyAt) && now < readyAt)) return null;
+        cooldowns[skill.SkillId] = now + skill.CooldownSeconds;
+        return new SoldierOrder(skill.SkillId, targetId, generation, now);
+    }
 }

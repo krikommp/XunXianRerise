@@ -18,4 +18,13 @@ public static class RangedSkills
         targetEffects[effectGroup] = (serial, now + durationSeconds);
         return true;
     }
+
+    public static bool InRangeAndApplyBolt(
+        RangedBoltSpec spec,
+        float distanceMetres,
+        IDictionary<int, (int Serial, double Deadline)> targetEffects,
+        int serial,
+        double now) =>
+        distanceMetres <= spec.RangeMetres
+        && TryApplyBoltEffect(targetEffects, spec.EffectGroup, serial, now, spec.DurationSeconds);
 }

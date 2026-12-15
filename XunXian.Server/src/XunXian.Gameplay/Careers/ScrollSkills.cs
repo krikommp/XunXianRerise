@@ -18,6 +18,13 @@ public sealed class GhostField
         ExpiresAt = expiresAt;
         NextTickAt = nextTickAt;
     }
+
+    public bool TryPulse(double now, Vec3F targetPos, float intervalSeconds)
+    {
+        if (now >= ExpiresAt || now < NextTickAt) return false;
+        NextTickAt += intervalSeconds;
+        return Vec3F.DistanceXZ(Position, targetPos) <= RadiusMetres;
+    }
 }
 
 public static class ScrollSkills

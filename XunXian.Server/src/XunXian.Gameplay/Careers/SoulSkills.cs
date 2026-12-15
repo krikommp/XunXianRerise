@@ -16,4 +16,7 @@ public static class SoulSkills
         }
         return 0;
     }
+
+    public static int ComputeHealAmount(SoulHealing healing, bool stanceActive) =>
+        stanceActive ? healing.BaseAmount * 120 / 100 : healing.BaseAmount;
 }

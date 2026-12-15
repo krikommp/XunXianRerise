@@ -67,3 +67,33 @@ public static class BossPractice
         return SavedPlayerState.UpdateAttributes(blob, updates);
     }
 }
+
+public sealed class BossRunState
+{
+    public int Stage { get; private set; }
+    public int BoostTier { get; }
+    public bool Cleared { get; private set; }
+
+    public BossRunState(int startStage, int boostTier)
+    {
+        if (startStage < 1 || startStage > BossPractice.Bosses.Count)
+            throw new ArgumentOutOfRangeException(nameof(startStage), "未知的挑战关卡");
+        if (boostTier < 0 || boostTier >= BossPractice.Boosts.Count)
+            throw new ArgumentOutOfRangeException(nameof(boostTier), "未知的挑战属性档位");
+        Stage = startStage;
+        BoostTier = boostTier;
+    }
+
+    public BossEntry CurrentBoss => BossPractice.Bosses[Stage - 1];
+
+    public bool AdvanceOnDefeat()
+    {
+        if (Stage >= BossPractice.Bosses.Count)
+        {
+            Cleared = true;
+            return false;
+        }
+        Stage++;
+        return true;
+    }
+}

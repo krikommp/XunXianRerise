@@ -13,6 +13,7 @@ public static class KnownTableIds
     public const int NpcFight = 88;
     public const int Drop = 118;
     public const int ScriptRegistry = 149;
+    public const int Career = 153;
     public const int StateTrait = 203;
     public const int StateData = 204;
     public const int StateGroup = 205;
@@ -242,4 +243,48 @@ public readonly record struct ScriptRegistryRow(LoadedTableRow Row)
 
     public static ScriptRegistryRow Read(TableManager manager, int scriptId) =>
         new(manager.Table(KnownTableIds.ScriptRegistry).Row(scriptId));
+}
+
+public readonly record struct RideLinkRow(LoadedTableRow Row)
+{
+    public int[] AllowedRoles => TableReader.ParseIntArray(Row.Cells[18]);
+
+    public static RideLinkRow Read(TableManager manager, int connectionId) =>
+        new(manager.Table(KnownTableIds.RideLink).Row(connectionId));
+}
+
+public readonly record struct RideTableRow(LoadedTableRow Row)
+{
+    public int ConnectionId => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[4]) ? "0" : Row.Cells[4]);
+    public int[] PassengerLinks => TableReader.ParseIntArray(Row.Cells[5]);
+    public int MaxSeats => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[6]) ? "0" : Row.Cells[6]);
+    public bool DismountOnHit => Row.Cells[8] == "1";
+    public bool HasStudiedFlag => Row.Cells.Length > 36 && TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[36]) ? "0" : Row.Cells[36]) != 0;
+
+    public int[] FixedSkills
+    {
+        get
+        {
+            var list = new List<int>();
+            for (int i = 0; i < 10 && 16 + i < Row.Cells.Length; i++)
+            {
+                string val = Row.Cells[16 + i];
+                if (string.IsNullOrWhiteSpace(val) && i > 0) break;
+                int id = TableReader.ParseInt(string.IsNullOrWhiteSpace(val) ? "0" : val);
+                if (id != 0) list.Add(id);
+            }
+            return list.ToArray();
+        }
+    }
+
+    public static RideTableRow Read(TableManager manager, int rideId) =>
+        new(manager.Table(KnownTableIds.Ride).Row(rideId));
+}
+
+public readonly record struct CareerTableRow(LoadedTableRow Row)
+{
+    public int[] InitialSkills => TableReader.ParseIntArray(Row.Cells.Length > 2 ? Row.Cells[2] : "");
+
+    public static CareerTableRow Read(TableManager manager, int careerId) =>
+        new(manager.Table(KnownTableIds.Career).Row(careerId));
 }

@@ -17,6 +17,14 @@ public sealed class WindTrap
         RadiusMetres = radiusMetres;
         ExpiresAt = expiresAt;
     }
+
+    public bool TryTrigger(Vec3F targetPos, double now)
+    {
+        if (Triggered || now >= ExpiresAt) return false;
+        if (Vec3F.DistanceXZ(Position, targetPos) > RadiusMetres) return false;
+        Triggered = true;
+        return true;
+    }
 }
 
 public static class WindSkills

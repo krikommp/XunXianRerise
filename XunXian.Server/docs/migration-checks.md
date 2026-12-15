@@ -24,7 +24,7 @@
 | field_combat.DropTables | 已接入主业务流程 | 离线 npc-defeat 按模板结算，击杀归属由调用方提供 |
 | combat_series、trial_combat.pay_cost | 部分迁移 | 七组配置读取、2045 扣费与场景时钟推进已验证，实时网关待接入 |
 | trial_combat、field_combat | 已验证独立运行（M3 完整施法与 AI 主循环） | 施法/扣费/印记/护盾/周期结算与野外 AI（仇恨/嘲讽/拉脱/自疗/阶段切换/首击归属/真实 DPK 表 118 掉落与重生）已补全并验证（316 passed）；待后续接入网关战斗广播 |
-| 任务、职业、副本 | 部分迁移 | 任务状态和进度已有，奖励与副本生命周期仍缺 |
+| 任务、职业、副本 | 部分迁移（M4 14 职业/骑乘/演武机制已补全） | 任务状态/进度、14 职业/骑乘/演武运行时机制及真实 DPK 表 84/85/153 校验已通过（318 passed）；副本全生命周期与奖励待接入 |
 | 脚本 VM、宠物、坐骑完整流程 | 未迁移 | 仍存在 Python 依赖 |
 | native_gateway_server 完整客户端流程 | 已完成网络层、SavedScene 统一与真实 DPK 施法验证 | UDP 握手（DH/QuickCrypt）、Safe 通道分片/SACK 重传、NOOP、GMS 登录/选角/进图、`SavedScene` 移动/快照存盘、视野进出、私聊、真实 `server-mb-current.dpk` 技能施放广播（`0x4A 0x02` -> `0x71 0x88`）与 `Server gateway` 入口均已通过 `-Full` 回归验证；真实客户端与背包/战斗结算协议待联调 |
 

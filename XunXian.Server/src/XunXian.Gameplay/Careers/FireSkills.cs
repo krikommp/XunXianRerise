@@ -14,4 +14,7 @@ public static class FireSkills
         new(4034, 4014, CareerId, 0, PeriodicBurn: true),
         new(4035, 4014, CareerId, 1),
     ];
+
+    public static int ComputeBurnDamage(int baseDamage, int stacks, int amplifyPerStackPercent = 15) =>
+        baseDamage * (100 + Math.Max(0, stacks) * amplifyPerStackPercent) / 100;
 }

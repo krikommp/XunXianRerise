@@ -17,6 +17,14 @@ public sealed class RingFlight
     }
 
     public bool CanBounce => BounceCount < MaxBounces;
+
+    public bool TryBounce(Vec3F nextTarget)
+    {
+        if (!CanBounce) return false;
+        BounceCount++;
+        Flight.Aim(nextTarget);
+        return true;
+    }
 }
 
 public static class RingSkills
