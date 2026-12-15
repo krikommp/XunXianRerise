@@ -428,6 +428,9 @@ public sealed class TableManager
         Tables = tables;
     }
 
+    internal static TableManager FromTables(ResourceProvenance index, Dictionary<int, LoadedTable> tables) =>
+        new(index, tables);
+
     public static TableManager Load(Func<string, ResourceBlob> read, IEnumerable<int> tableIds)
     {
         ArgumentNullException.ThrowIfNull(read);
