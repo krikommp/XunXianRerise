@@ -26,13 +26,14 @@ public sealed class WorldMovementHandler
     {
         var deliveries = new List<OutboundDelivery>();
         var task = NativeAppCodecs.DecodeWorldTask(body);
+        var activeScene = session.ActiveScene ?? scene;
         if (task.Task == 4)
         {
             session.Position = new Vec3F(task.X, task.Y, task.Z);
             if (task.AreaId != 0) session.AreaId = task.AreaId;
-            if (scene != null && session.SceneMember != null)
+            if (activeScene != null && session.SceneMember != null)
             {
-                scene.Move(session.SceneMember, scene.Revision(session.SceneMember), session.NextOperationId++, task.X, task.Y, task.Z);
+                activeScene.Move(session.SceneMember, activeScene.Revision(session.SceneMember), session.NextOperationId++, task.X, task.Y, task.Z);
             }
         }
         SyncSightForMove(session, allPeers, sightRadius, deliveries);
@@ -62,6 +63,10 @@ public sealed class WorldMovementHandler
                 if (byAutoId.TryGetValue(enteredAutoId, out var enteredPeer))
                 {
                     deliveries.Add(new OutboundDelivery(peer, 0, BuildPlayerCreatePacket(enteredPeer)));
+                    if (peer.OriginalClient)
+                    {
+                        deliveries.Add(new OutboundDelivery(peer, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)enteredPeer.AutoId)));
+                    }
                 }
             }
             foreach (int leftAutoId in diff.LeftPlayers)
@@ -105,5 +110,6 @@ public sealed class WorldMovementHandler
             (peer.Position.X, peer.Position.Y, peer.Position.Z),
             peer.AreaId == 0 ? 1UL : peer.AreaId,
             peer.CharacterId,
-            string.IsNullOrEmpty(peer.CharacterName) ? $"p{peer.CharacterId}" : peer.CharacterName);
+            string.IsNullOrEmpty(peer.CharacterName) ? $"p{peer.CharacterId}" : peer.CharacterName,
+            peer.VisibleEquipment);
 }

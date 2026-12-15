@@ -1,7 +1,12 @@
+using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Server;
+using XunXian.Gateway.Session;
 using XunXian.Resources.Mount;
+using XunXian.Resources.Tables;
 using XunXian.Resources.World;
+using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Inventory;
 using XunXian.Runtime.Scenes;
 
 namespace Server;
@@ -11,13 +16,16 @@ public sealed record GatewayOptions(
     int Port,
     string? SaveDir,
     string? WorldRoot,
+    string? DpkPath,
+    ushort? SceneId,
     double SightRadius,
+    bool SpawnSentry,
     bool ShowHelp);
 
 public static class GatewayRunner
 {
     public const string Usage =
-        "gateway [--host 127.0.0.1] [--port 7000] [--saves <dir>] [--world <dir>] [--sight-radius 60]";
+        "gateway [--host 127.0.0.1] [--port 7000] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--sight-radius 60] [--spawn-sentry]";
 
     public static GatewayOptions ParseOptions(string[] args)
     {
@@ -25,7 +33,10 @@ public static class GatewayRunner
         int port = 7000;
         string? saveDir = null;
         string? worldRoot = null;
+        string? dpkPath = null;
+        ushort? sceneId = null;
         double sightRadius = 60.0;
+        bool spawnSentry = false;
         bool showHelp = false;
 
         for (int i = 0; i < args.Length; i++)
@@ -48,15 +59,26 @@ public static class GatewayRunner
                 case "--world" when i + 1 < args.Length:
                     worldRoot = args[++i];
                     break;
+                case "--dpk" when i + 1 < args.Length:
+                    dpkPath = args[++i];
+                    break;
+                case "--scene-id" when i + 1 < args.Length:
+                    if (!ushort.TryParse(args[++i], out ushort parsedScene) || parsedScene == 0)
+                        throw new ArgumentException("invalid --scene-id");
+                    sceneId = parsedScene;
+                    break;
                 case "--sight-radius" when i + 1 < args.Length:
                     if (!double.TryParse(args[++i], out sightRadius) || !double.IsFinite(sightRadius) || sightRadius <= 0)
                         throw new ArgumentException("invalid --sight-radius");
+                    break;
+                case "--spawn-sentry":
+                    spawnSentry = true;
                     break;
                 default:
                     throw new ArgumentException($"unknown gateway option: {args[i]} | {Usage}");
             }
         }
-        return new GatewayOptions(host, port, saveDir, worldRoot, sightRadius, showHelp);
+        return new GatewayOptions(host, port, saveDir, worldRoot, dpkPath, sceneId, sightRadius, spawnSentry, showHelp);
     }
 
     public static int Run(string[] args)
@@ -71,26 +93,112 @@ public static class GatewayRunner
         WorldResources? resources = null;
         ResidentSceneService? sceneService = null;
         GameplayRuntime? gameplay = null;
+        ItemUseRuntime? itemUseRuntime = null;
+        TableManager? dpkTables = null;
+        SkillCatalog? dpkSkills = null;
+        TrialCombatEngine? trialCombat = null;
+        FieldCombatEngine? fieldCombat = null;
+        HashSet<int>? syncAttributeIds = null;
+        Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null;
+
         if (!string.IsNullOrWhiteSpace(opts.WorldRoot))
         {
             resources = new WorldResources(opts.WorldRoot, ["mb", "dynamicmb", "script"]);
             var snapshot = WorldResourceSnapshot.Load(resources);
             sceneService = new ResidentSceneService(snapshot);
             gameplay = new GameplayRuntime(sceneService);
+            try { itemUseRuntime = new ItemUseRuntime(snapshot, 1); } catch { }
         }
 
-        SavedScene? savedScene = null;
+        if (!string.IsNullOrWhiteSpace(opts.DpkPath))
+        {
+            dpkTables = ResourceCatalog.Read(opts.DpkPath).OpenTableManager([
+                KnownTableIds.Item,
+                KnownTableIds.Model,
+                KnownTableIds.Career,
+                KnownTableIds.GlobalSetting,
+                KnownTableIds.Drop,
+                GatewayWorldEntry.PlayerAttributeTable,
+                196, 197, 198,
+            ]);
+            dpkSkills = new SkillCatalog(dpkTables);
+            trialCombat = new TrialCombatEngine(dpkTables);
+            trialCombat.Skills[4001] = new TrialSkill(4001, CooldownSeconds: 1, RangeMetres: 20f, BaseAmount: 22, ResourceCost: 13, DamageKind: 1, 0, 0, 0, 0);
+            trialCombat.Skills[3001] = new TrialSkill(3001, CooldownSeconds: 1, RangeMetres: 20f, BaseAmount: 100, ResourceCost: 0, DamageKind: 0, 0, 0, 0, 0);
+            trialCombat.Skills[4028] = new TrialSkill(4028, CooldownSeconds: 1, RangeMetres: 0f, BaseAmount: 0, ResourceCost: 10, DamageKind: 1, 0, 0, 0, 0);
+            trialCombat.Skills[2025] = new TrialSkill(2025, CooldownSeconds: 1, RangeMetres: 0f, BaseAmount: 0, ResourceCost: 10, DamageKind: 1, 0, 0, 0, 0);
+            trialCombat.Skills[5009] = new TrialSkill(5009, CooldownSeconds: 1, RangeMetres: 20f, BaseAmount: 15, ResourceCost: 10, DamageKind: 1, 0, 0, 0, 0);
+            trialCombat.Skills[4012] = new TrialSkill(4012, CooldownSeconds: 1, RangeMetres: 20f, BaseAmount: 15, ResourceCost: 10, DamageKind: 1, 0, 0, 0, 0);
+            fieldCombat = new FieldCombatEngine(dpkTables);
+
+            var syncTable = dpkTables.Table(GatewayWorldEntry.PlayerAttributeTable);
+            syncAttributeIds = [];
+            foreach (var (key, row) in syncTable.ByKey)
+            {
+                if (row.Cells.Length > 2 && int.TryParse(row.Cells[2], out int syncFlag) && syncFlag != 0)
+                {
+                    syncAttributeIds.Add(key);
+                }
+            }
+            tableRowLookup = (tableId, rowKey) =>
+                dpkTables.Table(tableId).ByKey.TryGetValue(rowKey, out var r) ? r.Cells : null;
+        }
+
+        var dynamicScenes = new Dictionary<(ushort SceneId, byte Host), SavedScene>();
+        SavedScene? initialScene = null;
         try
         {
             var plane = new OfflineControlPlane(opts.SaveDir);
-            if (!string.IsNullOrWhiteSpace(opts.SaveDir))
+            ushort radius = (ushort)Math.Clamp(opts.SightRadius, 1, 65535);
+            SavedScene? ResolveScene(ushort sceneId, byte gzsIndex)
             {
-                var template = new SceneTemplate(1, 1, (ushort)Math.Clamp(opts.SightRadius, 1, 65535));
-                savedScene = sceneService != null
-                    ? sceneService.GetOrCreateSavedScene(Path.Combine(opts.SaveDir, "scene"), template, 1)
-                    : new SavedScene(Path.Combine(opts.SaveDir, "scene"), template, 1);
+                if (string.IsNullOrWhiteSpace(opts.SaveDir)) return null;
+                var key = (sceneId, gzsIndex);
+                if (!dynamicScenes.TryGetValue(key, out var found))
+                {
+                    var template = new SceneTemplate(sceneId, gzsIndex, radius);
+                    string sceneDir = Path.Combine(opts.SaveDir, $"scene-{sceneId}-{gzsIndex}");
+                    found = sceneService != null
+                        ? sceneService.GetOrCreateSavedScene(sceneDir, template, 1)
+                        : new SavedScene(sceneDir, template, 1);
+                    dynamicScenes[key] = found;
+                }
+                return found;
             }
-            var server = new NativeGatewayServer(plane, savedScene, gameplay?.Skills);
+
+            if (!string.IsNullOrWhiteSpace(opts.SaveDir) && opts.SceneId.HasValue)
+            {
+                initialScene = ResolveScene(opts.SceneId.Value, 1);
+            }
+
+            var server = new NativeGatewayServer(
+                plane,
+                initialScene,
+                dpkSkills ?? gameplay?.Skills,
+                combatEngine: trialCombat,
+                sceneResolver: ResolveScene,
+                clientSyncAttributeIds: syncAttributeIds,
+                tableRowLookup: tableRowLookup,
+                fieldEngine: fieldCombat,
+                itemUseRuntime: itemUseRuntime);
+
+            if (opts.SpawnSentry)
+            {
+                int sentryScene = opts.SceneId ?? 80;
+                var spawnPos = sentryScene == 133
+                    ? new Vec3F(662f, 348.6f, 472f)
+                    : new Vec3F(2458f, 14f, 1341f);
+                var profile = new SentryProfile(
+                    TemplateId: 25124,
+                    Level: 3,
+                    MaxHealth: 40,
+                    BaseAttack: 15,
+                    AggroRangeMetres: 20f,
+                    Bands: [new AttackBand(0f, 30f, [6010, 6011])],
+                    Rules: [],
+                    CooldownsSeconds: new Dictionary<int, int> { [6010] = 1, [6011] = 1 });
+                server.Handlers.Combat.SpawnNpc(sentryScene, profile, spawnPos, "妖魔哨兵", navId: 1, dropTableId: null, respawnSeconds: 2.0);
+            }
             using var stopSignal = new ManualResetEventSlim(false);
             Console.CancelKeyPress += (_, e) =>
             {
@@ -104,7 +212,10 @@ public static class GatewayRunner
         finally
         {
             if (sceneService != null) sceneService.Dispose();
-            else savedScene?.Dispose();
+            else
+            {
+                foreach (var s in dynamicScenes.Values) s.Dispose();
+            }
             resources?.Dispose();
         }
     }

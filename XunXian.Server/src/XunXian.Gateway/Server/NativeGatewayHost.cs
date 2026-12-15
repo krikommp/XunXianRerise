@@ -91,7 +91,31 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 long nowMs = Environment.TickCount64;
                 lock (gate)
                 {
-                    Gameplay?.Tick(nowMs / 1000.0);
+                    if (Gameplay != null)
+                    {
+                        Gameplay.Tick(nowMs / 1000.0);
+                        var notices = Gameplay.DrainNotices();
+                        if (notices.Count > 0)
+                        {
+                            var noticeDeliveries = new List<OutboundDelivery>();
+                            foreach (var notice in notices)
+                            {
+                                var pkt = GatewayWorldEntry.EncodeSceneText(notice.EventId);
+                                foreach (var peer in Server.Sessions.Values)
+                                {
+                                    if (peer.InWorld && peer.HandshakeState == PeerHandshakeState.Established)
+                                    {
+                                        noticeDeliveries.Add(new OutboundDelivery(peer, 0, pkt));
+                                    }
+                                }
+                            }
+                            EnqueueDeliveries(noticeDeliveries, toSend);
+                        }
+                    }
+                    var combatDeliveries = Server.Handlers.Combat.TickWorldCombat(
+                        Server.Sessions.Values.ToArray(),
+                        nowMs / 1000.0);
+                    EnqueueDeliveries(combatDeliveries, toSend);
                     foreach (var kv in sessionsByEndpoint.ToArray())
                     {
                         var session = kv.Value;
@@ -123,6 +147,10 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             {
                 break;
             }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"MAINTENANCE LOOP ERROR: {ex}");
+            }
         }
     }
 
@@ -151,6 +179,11 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                     HandshakeState = PeerHandshakeState.AwaitProof,
                     ServerDhPrivate = sPriv,
                     SharedKey = shared,
+                    OriginalClient = raw[1] == 0x81,
+                    RecvCrypt0 = new NativeQuickCrypt(shared),
+                    RecvCrypt1 = new NativeQuickCrypt(shared),
+                    SendCrypt0 = new NativeQuickCrypt(shared),
+                    SendCrypt1 = new NativeQuickCrypt(shared),
                     LastActivityMs = nowMs,
                 };
                 sessionsByEndpoint[remote] = session;
@@ -175,11 +208,55 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             {
                 if (peer.SharedKey == null) return outbound;
                 var proof = NativeTransport.VerifyProof(raw, peer.SharedKey);
-                var key = SHA256.HashData(peer.SharedKey);
-                peer.RecvCrypt = new NativeQuickCrypt(key);
-                peer.SendCrypt = new NativeQuickCrypt(key);
+                peer.RecvCrypt0 ??= new NativeQuickCrypt(peer.SharedKey);
+                peer.RecvCrypt1 ??= new NativeQuickCrypt(peer.SharedKey);
+                peer.SendCrypt0 ??= new NativeQuickCrypt(peer.SharedKey);
+                peer.SendCrypt1 ??= new NativeQuickCrypt(peer.SharedKey);
                 peer.HandshakeState = PeerHandshakeState.Established;
-                outbound.Add((remote, NativeTransport.EncodeProofAck(proof.Counter, peer.PeerSlot)));
+                outbound.Add((remote, NativeTransport.EncodeProofAck(proof.Counter, 0)));
+                return outbound;
+            }
+
+            if (peer.HandshakeState == PeerHandshakeState.AwaitProof &&
+                peer.OriginalClient &&
+                kind == NativeTransport.FrameData &&
+                channel == 0)
+            {
+                var firstMessages = peer.Channel0.Feed(raw, s => peer.RecvCrypt0!.Transform(s, decrypt: true));
+                if (firstMessages.Count == 0)
+                {
+                    return outbound;
+                }
+
+                try
+                {
+                    var (_, routeIdx, body) = NativeAppCodecs.UnwrapClientRoute(firstMessages[0]);
+                    if (routeIdx != NativeAppCodecs.RouteGms || body.Length == 0 || body[0] != 0x03)
+                    {
+                        outbound.Add((remote, NativeTransport.EncodeClose(0, 2)));
+                        DisconnectPeerLocked(remote, peer, outbound);
+                        return outbound;
+                    }
+                }
+                catch (WireException)
+                {
+                    outbound.Add((remote, NativeTransport.EncodeClose(0, 2)));
+                    DisconnectPeerLocked(remote, peer, outbound);
+                    return outbound;
+                }
+
+                peer.HandshakeState = PeerHandshakeState.Established;
+                outbound.Add((remote, NativeTransportChannels.EncodeAck5(0, new Dictionary<int, SafeAck>
+                {
+                    [0] = peer.Channel0.BuildAck()
+                })));
+
+                var peersSnapshot = Server.Sessions.Values.ToArray();
+                foreach (var msg in firstMessages)
+                {
+                    var deliveries = Server.Handlers.DispatchChannel(peer, 0, msg, peersSnapshot, SightRadius);
+                    EnqueueDeliveries(deliveries, outbound);
+                }
                 return outbound;
             }
 
@@ -216,8 +293,8 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             {
                 IReadOnlyList<byte[]> messages = channel switch
                 {
-                    0 => peer.Channel0.Feed(raw, s => peer.RecvCrypt!.Transform(s, decrypt: true)),
-                    1 => peer.Channel1.Feed(raw, s => peer.RecvCrypt!.Transform(s, decrypt: true)),
+                    0 => peer.Channel0.Feed(raw, s => peer.RecvCrypt0!.Transform(s, decrypt: true)),
+                    1 => peer.Channel1.Feed(raw, s => peer.RecvCrypt1!.Transform(s, decrypt: true)),
                     2 => peer.Channel2.Feed(raw),
                     3 => peer.Channel3.Feed(raw),
                     _ => []
@@ -228,7 +305,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 if (peer.Channel1.AckNeeded) ackChannels[1] = peer.Channel1.BuildAck();
                 if (ackChannels.Count > 0)
                 {
-                    outbound.Add((remote, NativeTransportChannels.EncodeAck5(peer.PeerSlot, ackChannels)));
+                    outbound.Add((remote, NativeTransportChannels.EncodeAck5(0, ackChannels)));
                 }
 
                 var allPeers = Server.Sessions.Values.ToArray();
@@ -246,9 +323,18 @@ public sealed class NativeGatewayHost : IAsyncDisposable
     {
         foreach (var d in deliveries)
         {
-            if (d.Target.RemoteEndPoint == null || d.Target.SendCrypt == null) continue;
+            var crypt = d.Channel == 1 ? d.Target.SendCrypt1 : d.Target.SendCrypt0;
+            if (d.Target.RemoteEndPoint == null || crypt == null) continue;
+            var payload = d.Payload;
+            if (d.Target.OriginalClient && d.Channel == 0 && payload.Length >= 2 && payload[0] == 0x71)
+            {
+                var rewritten = new byte[payload.Length];
+                payload.CopyTo(rewritten, 0);
+                rewritten[0] = 0x70;
+                payload = rewritten;
+            }
             var sender = d.Channel == 1 ? d.Target.SendChannel1 : d.Target.SendChannel0;
-            var datagrams = sender.Queue(d.Payload, s => d.Target.SendCrypt.Transform(s, decrypt: false));
+            var datagrams = sender.Queue(payload, s => crypt.Transform(s, decrypt: false));
             foreach (var dg in datagrams)
             {
                 outbound.Add((d.Target.RemoteEndPoint, dg));

@@ -194,6 +194,7 @@ public sealed class OfflineControlPlane
     private readonly Dictionary<int, int> sceneToGzs = [];
     private uint nextCorrId = 100;
 
+    public string? SaveDir => saveDir;
     public IReadOnlyDictionary<int, ClsRouteEntry> ClsRoutes => clsRoutes;
     public IReadOnlyDictionary<int, GmsSession> GmsSessions => gmsSessions;
 

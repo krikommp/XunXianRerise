@@ -3,6 +3,7 @@ using System.Text;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Transport;
+using XunXian.Persistence;
 using XunXian.Resources.Mount;
 using XunXian.Resources.Tables;
 using XunXian.Resources.World;
@@ -152,16 +153,19 @@ static class M6EndToEndGatewayTests
             Check.Equal((byte)0x85, cdRejectPkt[1]);
             Check.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(cdRejectPkt.AsSpan(5, 2)));
 
-            // Quest update over UDP (0x4A 0x11): quest 501 -> status 2
-            var questBody = new byte[10];
-            questBody[0] = 0x4A;
-            questBody[1] = 0x11;
-            BinaryPrimitives.WriteInt32LittleEndian(questBody.AsSpan(2, 4), 501);
-            BinaryPrimitives.WriteInt32LittleEndian(questBody.AsSpan(6, 4), 2);
+            // Native Quest accept over UDP (0x29 0x02): quest 501 -> status 2
+            var questBody = new byte[9];
+            questBody[0] = 0x29;
+            questBody[1] = 0x02;
+            BinaryPrimitives.WriteUInt16LittleEndian(questBody.AsSpan(2, 2), 501);
             await c1.SendRoutedAsync(NativeAppCodecs.RouteCurrentGzs, questBody);
-            var (_, questAck) = await c1.ReceiveAppMessageAsync(timeout);
-            Check.Equal((byte)0xB6, questAck[1]);
-            Check.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(questAck.AsSpan(4, 4)));
+            var (_, questAdded) = await c1.ReceiveAppMessageAsync(timeout);
+            var (_, questStatus) = await c1.ReceiveAppMessageAsync(timeout);
+            Check.Equal((byte)0xCB, questAdded[1]);
+            Check.Equal((byte)0x07, questAdded[2]);
+            Check.Equal((byte)0xB7, questStatus[1]);
+            Check.Equal((byte)0x04, questStatus[2]);
+            Check.Equal((byte)2, questStatus[5]);
 
             // Return to selection -> persists save
             await c1.SendRoutedAsync(NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldReturnToSelection());
@@ -186,6 +190,312 @@ static class M6EndToEndGatewayTests
             await c1.CloseAsync();
             await c2.CloseAsync();
             await c1Re.CloseAsync();
+        }
+        finally
+        {
+            saveDir.Delete(recursive: true);
+        }
+    }
+
+    [Test]
+    static void original_client_0x81_handshake_and_world_load_projection()
+    {
+        RunOriginalClientTestAsync().GetAwaiter().GetResult();
+    }
+
+    static async Task RunOriginalClientTestAsync()
+    {
+        var saveDir = Directory.CreateTempSubdirectory("xx-m6-orig-");
+        try
+        {
+            var plane = new OfflineControlPlane(saveDir.FullName);
+            using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene-80-1"), new SceneTemplate(80, 1, 60), 1);
+            var saveBlob = SaveWriter.EncodePlayerSave(
+                onlyId: 90011,
+                accountId: 7011,
+                characterName: "原版测试",
+                sceneId: 80,
+                gzsIndex: 1,
+                positionXyz: [100f, 10f, 200f],
+                safeAtbs: new Dictionary<int, int>
+                {
+                    [PlayerAttributeIds.Model] = 4,
+                    [PlayerAttributeIds.Level] = 10,
+                    [PlayerAttributeIds.Career] = 3,
+                    [PlayerAttributeIds.LineFlag] = 1,
+                    [PlayerAttributeIds.GzsIndex] = 1,
+                });
+            plane.WriteSave("90011", saveBlob);
+
+            var server = new NativeGatewayServer(plane, scene);
+            await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0);
+            host.Start();
+
+            using var udp = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+            var serverEp = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, host.BoundPort);
+            var (priv, pub) = NativeTransport.GenerateDhKeyPair();
+            var hello = NativeTransport.EncodeHello(pub, 90011, 0x1234);
+            var body = new byte[hello.Length - 1];
+            hello.AsSpan(1).CopyTo(body);
+            body[0] = 0x81;
+            var hello81 = NativeTransport.SealFrame(body);
+            await udp.SendAsync(hello81, serverEp);
+
+            var challengeRes = await udp.ReceiveAsync();
+            var challenge = NativeTransport.DecodeChallenge(challengeRes.Buffer);
+            var sharedKey = NativeTransport.DeriveSharedKey(priv, challenge.ServerPub128);
+            var txCrypt = new NativeQuickCrypt(sharedKey);
+            var rxCrypt = new NativeQuickCrypt(sharedKey);
+            var sender = new SafeSender(challenge.ServerSlot, 0);
+            var receiver = new SafeReceiver(0, 0);
+
+            async Task SendGmsAsync(byte[] gmsBody)
+            {
+                var routed = NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, gmsBody);
+                foreach (var dg in sender.Queue(routed, s => txCrypt.Transform(s, decrypt: false)))
+                {
+                    await udp.SendAsync(dg, serverEp);
+                }
+            }
+
+            async Task<List<byte[]>> ReceiveAsync(int count)
+            {
+                var msgs = new List<byte[]>();
+                var deadline = DateTime.UtcNow.AddSeconds(3);
+                while (msgs.Count < count)
+                {
+                    var remaining = deadline - DateTime.UtcNow;
+                    Check.True(remaining > TimeSpan.Zero);
+                    var pkt = await udp.ReceiveAsync().WaitAsync(remaining);
+                    var (kind, _, _) = NativeTransport.OpenFrame(pkt.Buffer);
+                    if (kind == NativeTransport.FrameAck5)
+                    {
+                        var (_, acks) = NativeTransportChannels.DecodeAck5(pkt.Buffer);
+                        if (acks.TryGetValue(0, out var a0)) sender.ApplyAck(a0);
+                    }
+                    else if (kind == NativeTransport.FrameData)
+                    {
+                        var decoded = receiver.Feed(pkt.Buffer, s => rxCrypt.Transform(s, decrypt: true));
+                        var ack = NativeTransportChannels.EncodeAck5(challenge.ServerSlot, new Dictionary<int, SafeAck> { [0] = receiver.BuildAck() });
+                        await udp.SendAsync(ack, serverEp);
+                        msgs.AddRange(decoded);
+                    }
+                }
+                return msgs;
+            }
+
+            await SendGmsAsync(NativeAppCodecs.EncodeGmsLoginReq("orig1", "pw"));
+            var loginReplies = await ReceiveAsync(1);
+            Check.Equal((byte)1, NativeAppCodecs.DecodeGmsLoginReply(loginReplies[0]).ResultCode);
+
+            await SendGmsAsync(NativeAppCodecs.EncodeGmsCharInfoReq());
+            var charReplies = await ReceiveAsync(2);
+            Check.Equal((byte)0x70, charReplies[0][0]);
+            Check.Equal((byte)0x04, charReplies[0][1]);
+            Check.Equal((byte)0x00, charReplies[0][2]);
+            Check.Equal(90011UL, NativeAppCodecs.DecodeGmsCharInfoReply(charReplies[1]).CharacterId!.Value);
+
+            await SendGmsAsync([0x18]);
+            var tid = NativeAppCodecs.DecodeGmsStartVerify((await ReceiveAsync(1))[0]);
+            await SendGmsAsync(NativeAppCodecs.EncodeGmsSelectCharReq(90011));
+            _ = await ReceiveAsync(1);
+            await SendGmsAsync([0x08, 0x01]);
+            var lineReply = (await ReceiveAsync(1))[0];
+            Check.True(lineReply.AsSpan().SequenceEqual(new byte[] { 0x70, 0x08, 0x01 }));
+
+            await SendGmsAsync(NativeAppCodecs.EncodeGmsConfirmStartReq(tid));
+            var worldMsgs = new List<byte[]>();
+            while (worldMsgs.Count == 0 || worldMsgs[^1][1] != 0x05)
+            {
+                worldMsgs.AddRange(await ReceiveAsync(1));
+            }
+            Check.Equal((byte)0x70, worldMsgs[0][0]);
+            Check.Equal((byte)0xC9, worldMsgs[0][1]);
+            Check.Equal((byte)0x01, worldMsgs[0][3]); // mode 1
+            Check.Equal((byte)0xCA, worldMsgs[^4][1]);
+            Check.Equal((ushort)80, BinaryPrimitives.ReadUInt16LittleEndian(worldMsgs[^4].AsSpan(3, 2)));
+            Check.Equal((byte)0xB4, worldMsgs[^3][1]);
+            Check.Equal((byte)0x85, worldMsgs[^2][1]);
+            Check.Equal((byte)0x22, worldMsgs[^2][4]);
+            Check.True(NativeAppCodecs.DecodeGmsStartResult(worldMsgs[^1]).ResultCode == 1);
+        }
+        finally
+        {
+            saveDir.Delete(recursive: true);
+        }
+    }
+
+    [Test]
+    static void field_combat_npc_kill_ai_counterattack_loot_and_revival()
+    {
+        RunFieldCombatTestAsync().GetAwaiter().GetResult();
+    }
+
+    static async Task RunFieldCombatTestAsync()
+    {
+        var saveDir = Directory.CreateTempSubdirectory("xx-m6-field-");
+        try
+        {
+            var mbDir = Directory.CreateDirectory(Path.Combine(saveDir.FullName, "mb"));
+            File.WriteAllBytes(Path.Combine(mbDir.FullName, "index_list.txt"), Gb18030.GetBytes("h\n"));
+            using var res = new WorldResources(saveDir.FullName, ["mb"]);
+            var tableSet = TableSet.Load(res, "mb");
+
+            var combatEngine = new TrialCombatEngine(tableSet.Manager);
+            combatEngine.Skills[4001] = new TrialSkill(4001, CooldownSeconds: 0, RangeMetres: 20f, BaseAmount: 25, ResourceCost: 13, DamageKind: 1, 0, 0, 0, 0);
+            var fieldEngine = new XunXian.Runtime.Combat.FieldCombatEngine(tableSet.Manager);
+
+            var plane = new OfflineControlPlane(saveDir.FullName);
+            using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene-1-1"), new SceneTemplate(1, 1, 60), 1);
+            var server = new NativeGatewayServer(plane, scene, combatEngine: combatEngine, fieldEngine: fieldEngine);
+            var npc = server.Handlers.Combat.SpawnNpc(
+                1,
+                new XunXian.Runtime.Combat.SentryProfile(25124, 3, 25, 15, 20f, [new XunXian.Runtime.Combat.AttackBand(0f, 30f, [6010])], [], new Dictionary<int, int>()),
+                new XunXian.Gameplay.Skills.Vec3F(2458f, 14f, 1341f),
+                "测试哨兵");
+
+            await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0);
+            host.Start();
+
+            await using var client = new NativeGatewayClient("127.0.0.1", host.BoundPort);
+            await client.ConnectAsync(clientId: 201);
+            await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsLoginReq("field1", "pw"));
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3)); // login
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3)); // lines
+            await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsCharInfoReq());
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3)); // charinfo
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3)); // preview
+            await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsSelectCharReq(101001));
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3));
+            await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsStartGameReq());
+            int tid = NativeAppCodecs.DecodeGmsStartVerify((await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3))).Payload);
+            await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsConfirmStartReq(tid));
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3)); // start
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3)); // load
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3)); // scene
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3)); // self create
+
+            var session = server.Sessions.Values.Single();
+            Check.Equal(1, session.SceneId);
+
+            var cast = new byte[52];
+            cast[0] = 0x4A; cast[1] = 0x02;
+            BinaryPrimitives.WriteUInt16LittleEndian(cast.AsSpan(2, 2), 4001);
+            BinaryPrimitives.WriteUInt16LittleEndian(cast.AsSpan(4, 2), (ushort)npc.ObjectId);
+            await client.SendRoutedAsync(NativeAppCodecs.RouteCurrentGzs, cast);
+
+            bool sawDeath = false;
+            bool sawDrop = false;
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < deadline && (!sawDeath || !sawDrop))
+            {
+                var (_, pkt) = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(2));
+                if (pkt.Length == 5 && pkt[1] == 0x80 && pkt[4] == 1) sawDeath = true;
+                if (pkt.Length == 10 && pkt[1] == 0x8D) sawDrop = true;
+            }
+            Check.True(sawDeath && sawDrop);
+            Check.True(!npc.Actor.IsAlive);
+        }
+        finally
+        {
+            saveDir.Delete(recursive: true);
+        }
+    }
+
+    [Test]
+    static void stage4_career_buff_cancel_dot_scene_transfer_and_event_notice()
+    {
+        RunStage4TestAsync().GetAwaiter().GetResult();
+    }
+
+    static async Task RunStage4TestAsync()
+    {
+        var saveDir = Directory.CreateTempSubdirectory("xx-m6-stage4-");
+        try
+        {
+            var mbDir = Directory.CreateDirectory(Path.Combine(saveDir.FullName, "mb"));
+            File.WriteAllBytes(Path.Combine(mbDir.FullName, "index_list.txt"), Gb18030.GetBytes("h\n"));
+            var dynDir = Directory.CreateDirectory(Path.Combine(saveDir.FullName, "dynamicmb"));
+            File.WriteAllBytes(Path.Combine(dynDir.FullName, "index_list.txt"), Gb18030.GetBytes("h\n"));
+            Directory.CreateDirectory(Path.Combine(saveDir.FullName, "script"));
+
+            using var res = new WorldResources(saveDir.FullName, ["mb", "dynamicmb", "script"]);
+            var snapshot = WorldResourceSnapshot.Load(res);
+            using var sceneService = new XunXian.Runtime.Scenes.ResidentSceneService(snapshot);
+            var gameplay = new XunXian.Runtime.Scenes.GameplayRuntime(sceneService);
+
+            var scenes = new Dictionary<(ushort, byte), SavedScene>();
+            SavedScene Resolve(ushort sid, byte gzs)
+            {
+                if (!scenes.TryGetValue((sid, gzs), out var s))
+                {
+                    s = sceneService.GetOrCreateSavedScene(Path.Combine(saveDir.FullName, $"scene-{sid}-{gzs}"), new SceneTemplate(sid, gzs, 60), 1);
+                    scenes[(sid, gzs)] = s;
+                }
+                return s;
+            }
+
+            var combatEngine = new TrialCombatEngine(snapshot.Main.Manager);
+            combatEngine.Skills[4028] = new TrialSkill(4028, 0, 0f, 0, 10, 1, 0, 0, 0, 0);
+            var plane = new OfflineControlPlane(saveDir.FullName);
+            var server = new NativeGatewayServer(plane, Resolve(1, 1), gameplay.Skills, combatEngine, sceneResolver: Resolve);
+
+            await using var host = new NativeGatewayHost(server, gameplay, "127.0.0.1", 0);
+            host.Start();
+
+            await using var client = new NativeGatewayClient("127.0.0.1", host.BoundPort);
+            await client.ConnectAsync(clientId: 401);
+            await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsLoginReq("stage4u", "pw"));
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3));
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3));
+            await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsCharInfoReq());
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3));
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3));
+            await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsSelectCharReq(101001));
+            _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3));
+            await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsStartGameReq());
+            int tid = NativeAppCodecs.DecodeGmsStartVerify((await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3))).Payload);
+            await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsConfirmStartReq(tid));
+            for (int i = 0; i < 4; i++) _ = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(3));
+
+            // 1. Cast buff 4028 -> 0x71 0x8F add group 6002, then cancel 0x29 0x23 -> 0x71 0x8F remove
+            var castBuff = new byte[52];
+            castBuff[0] = 0x4A; castBuff[1] = 0x02;
+            BinaryPrimitives.WriteUInt16LittleEndian(castBuff.AsSpan(2, 2), 4028);
+            await client.SendRoutedAsync(NativeAppCodecs.RouteCurrentGzs, castBuff);
+            byte[]? buffAdd = null;
+            for (int i = 0; i < 5; i++)
+            {
+                var (_, pkt) = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(2));
+                if (pkt[1] == 0x8F && pkt[4] == 0) { buffAdd = pkt; break; }
+            }
+            Check.True(buffAdd != null);
+            Check.Equal((ushort)6002, BinaryPrimitives.ReadUInt16LittleEndian(buffAdd!.AsSpan(5, 2)));
+            ushort slot = BinaryPrimitives.ReadUInt16LittleEndian(buffAdd.AsSpan(7, 2));
+
+            var cancel = new byte[9];
+            cancel[0] = 0x29; cancel[1] = 0x23;
+            BinaryPrimitives.WriteUInt16LittleEndian(cancel.AsSpan(2, 2), slot);
+            await client.SendRoutedAsync(NativeAppCodecs.RouteCurrentGzs, cancel);
+            var (_, buffRem) = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(2));
+            Check.Equal((byte)0x8F, buffRem[1]);
+            Check.Equal((byte)1, buffRem[4]);
+            Check.Equal(slot, BinaryPrimitives.ReadUInt16LittleEndian(buffRem.AsSpan(7, 2)));
+
+            // 2. Event notice via GameplayRuntime.QueueNotice -> 0x71 0xFF
+            gameplay.QueueNotice(5100, "test", 0.0);
+            var (_, noticePkt) = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(2));
+            Check.Equal((byte)0xFF, noticePkt[1]);
+            Check.Equal(5100, BinaryPrimitives.ReadInt32LittleEndian(noticePkt.AsSpan(5, 4)));
+
+            // 3. Multi-scene transfer 1 -> 133
+            var session = server.Sessions.Values.Single();
+            var transferDeliveries = server.Handlers.Lobby.TransferPlayerToScene(
+                session, 133, new XunXian.Gameplay.Skills.Vec3F(660f, 348f, 463f), [session], 60.0);
+            Check.Equal(133, session.SceneId);
+            Check.True(transferDeliveries.Any(d => d.Payload[1] == 0xCA && BinaryPrimitives.ReadUInt16LittleEndian(d.Payload.AsSpan(3, 2)) == 133));
+            var saved = plane.ReadSave(session.CharacterId.ToString())!;
+            Check.Equal((ushort)133, (ushort)SaveDocument.Parse(saved).Scalar(28)!);
         }
         finally
         {

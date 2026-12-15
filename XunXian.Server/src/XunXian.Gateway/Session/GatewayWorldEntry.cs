@@ -7,6 +7,7 @@ public static class GatewayWorldEntry
 {
     private static readonly Encoding GbkEncoding = CodePagesEncodingProvider.Instance.GetEncoding(936)
         ?? CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
+    private static readonly Encoding Gb18030Encoding = CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
 
     public const int PlayerAttributeTable = 22;
 
@@ -166,12 +167,222 @@ public static class GatewayWorldEntry
         return buf;
     }
 
+    public static byte[] EncodeCharacterCreateFollowup(ushort objectAutoId)
+    {
+        var buf = new byte[19];
+        buf[0] = 0x71; buf[1] = 0x85;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), objectAutoId);
+        buf[4] = 0x22;
+        return buf;
+    }
+
     public static byte[] EncodeStillOutOfSight(ushort objectAutoId)
     {
         var buf = new byte[6];
         buf[0] = 0x71; buf[1] = 0xD0; buf[2] = 0;
         BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), objectAutoId);
         buf[5] = 2;
+        return buf;
+    }
+
+    public static byte[] EncodeNpcCreate(
+        ushort objectAutoId,
+        ushort templateId,
+        byte level,
+        (float X, float Y, float Z) xyz,
+        ulong navId,
+        string name,
+        int healthRatio = 100,
+        int manaRatio = 100,
+        ushort yaw = 0)
+    {
+        var rawName = Gb18030Encoding.GetBytes(name.Split('\0')[0]);
+        if (rawName.Length > 31) rawName = rawName[..31];
+
+        var frame = new byte[112];
+        frame[0] = 0x71;
+        frame[1] = 0xB4;
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(2, 2), objectAutoId);
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(4, 2), templateId);
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(6, 2), (ushort)(yaw << 1));
+        frame[8] = 0;
+        frame[9] = level;
+        int ratios = (Math.Clamp(healthRatio, 0, 100) & 0x7f) | ((Math.Clamp(manaRatio, 0, 100) & 0x7f) << 7);
+        frame[10] = (byte)(ratios & 0xff);
+        frame[11] = (byte)((ratios >> 8) & 0xff);
+        frame[12] = (byte)((ratios >> 16) & 0xff);
+        BinaryPrimitives.WriteSingleLittleEndian(frame.AsSpan(13, 4), xyz.X);
+        BinaryPrimitives.WriteSingleLittleEndian(frame.AsSpan(17, 4), xyz.Y);
+        BinaryPrimitives.WriteSingleLittleEndian(frame.AsSpan(21, 4), xyz.Z);
+        BinaryPrimitives.WriteUInt64LittleEndian(frame.AsSpan(25, 8), navId);
+        rawName.CopyTo(frame.AsSpan(45));
+        frame[111] = 0;
+        return frame;
+    }
+
+    public static byte[] EncodeCooldown(bool active, ushort group, uint duration = 1, uint remaining = 1)
+    {
+        var buf = new byte[13];
+        buf[0] = 0x71; buf[1] = 0xBF;
+        buf[2] = active ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), group);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(5, 4), active ? duration : 0u);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(9, 4), active ? remaining : 0u);
+        return buf;
+    }
+
+    public static byte[] EncodeCombatValue(ushort targetAutoId, uint amount, byte kind)
+    {
+        var buf = new byte[9];
+        buf[0] = 0x71; buf[1] = 0x91;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), targetAutoId);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4, 4), amount);
+        buf[8] = kind;
+        return buf;
+    }
+
+    public static byte[] EncodeHealthRatio(ushort targetAutoId, ushort ratio)
+    {
+        var buf = new byte[19];
+        buf[0] = 0x71; buf[1] = 0x85;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), targetAutoId);
+        buf[4] = 8;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), ratio);
+        return buf;
+    }
+
+    public static byte[] EncodeCharacterDeath(ushort targetAutoId)
+    {
+        var buf = new byte[5];
+        buf[0] = 0x71; buf[1] = 0x80;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), targetAutoId);
+        buf[4] = 1;
+        return buf;
+    }
+
+    public static byte[] EncodeUntarget(ushort actorAutoId, ushort targetAutoId = 0)
+    {
+        var buf = new byte[6];
+        buf[0] = 0x71; buf[1] = 0x86;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), actorAutoId);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(4, 2), targetAutoId);
+        return buf;
+    }
+
+    public static byte[] EncodeDropSlot(ushort corpseAutoId, byte slot, uint quantity, ushort templateId)
+    {
+        var buf = new byte[10];
+        buf[0] = 0x71; buf[1] = 0x8D;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), corpseAutoId);
+        buf[4] = slot;
+        buf[5] = (byte)(quantity & 0xff);
+        buf[6] = (byte)((quantity >> 8) & 0xff);
+        buf[7] = (byte)((quantity >> 16) & 0xff);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(8, 2), templateId);
+        return buf;
+    }
+
+    public static byte[] EncodeLootDialog(ushort corpseAutoId)
+    {
+        var buf = new byte[61];
+        buf[0] = 0x71; buf[1] = 0xBA; buf[2] = 7;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), corpseAutoId);
+        return buf;
+    }
+
+    public static byte[] EncodeRevivalMove(ushort actorAutoId, float x, float y, float z, ulong navId)
+    {
+        var buf = new byte[25];
+        buf[0] = 0x71; buf[1] = 0x81;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), actorAutoId);
+        buf[4] = 6;
+        BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(5, 4), x);
+        BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(9, 4), y);
+        BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(13, 4), z);
+        BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(17, 8), navId);
+        return buf;
+    }
+
+    public static byte[] EncodeRevivalClear(ushort actorAutoId)
+    {
+        var buf = new byte[19];
+        buf[0] = 0x71; buf[1] = 0x85;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), actorAutoId);
+        buf[4] = 13;
+        return buf;
+    }
+
+    public static byte[] EncodeItemMove(ushort source, ushort destination)
+    {
+        var buf = new byte[7];
+        buf[0] = 0x71; buf[1] = 0xCC; buf[2] = 3;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), source);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), destination);
+        return buf;
+    }
+
+    public static byte[] EncodeItemUnlock(ushort position, byte code = 0xFF)
+    {
+        var buf = new byte[6];
+        buf[0] = 0x71; buf[1] = 0xCC; buf[2] = 11;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), position);
+        buf[5] = code;
+        return buf;
+    }
+
+    public static byte[] EncodeItemRemove(ushort position)
+    {
+        var buf = new byte[5];
+        buf[0] = 0x71; buf[1] = 0xCC; buf[2] = 1;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), position);
+        return buf;
+    }
+
+    public static byte[] EncodeItemNotice(ushort templateId, ushort count, byte reason = 1)
+    {
+        var buf = new byte[8];
+        buf[0] = 0x71; buf[1] = 0xCC; buf[2] = 4;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), templateId);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), count);
+        buf[7] = reason;
+        return buf;
+    }
+
+    public static byte[] EncodeItemConsumeNotice(ushort templateId, ushort count, byte reason = 7)
+    {
+        var buf = new byte[8];
+        buf[0] = 0x71; buf[1] = 0xCC; buf[2] = 5;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), templateId);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), count);
+        buf[7] = reason;
+        return buf;
+    }
+
+    public static byte[] EncodeQuestStatus(ushort questId, byte status)
+    {
+        var buf = new byte[6];
+        buf[0] = 0x71; buf[1] = 0xB7; buf[2] = 4;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), questId);
+        buf[5] = status;
+        return buf;
+    }
+
+    public static byte[] EncodeQuestAdded(ushort questId, byte timeout = 0)
+    {
+        var buf = new byte[6];
+        buf[0] = 0x71; buf[1] = 0xCB; buf[2] = 7;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), questId);
+        buf[5] = timeout;
+        return buf;
+    }
+
+    public static byte[] EncodeSceneText(int talkId, int value = 0, byte messageType = 9)
+    {
+        var buf = new byte[14];
+        buf[0] = 0x71; buf[1] = 0xFF; buf[2] = messageType; buf[3] = 2; buf[4] = 1;
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(5, 4), talkId);
+        buf[9] = 1;
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(10, 4), value);
         return buf;
     }
 }

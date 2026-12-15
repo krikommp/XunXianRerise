@@ -5,6 +5,7 @@ using XunXian.Gateway.Sight;
 using XunXian.Gateway.Transport;
 using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Inventory;
 using XunXian.Runtime.Scenes;
 
 namespace XunXian.Gateway.Handlers;
@@ -19,6 +20,7 @@ public sealed class GatewayPacketHandlers
     private readonly LobbyPacketHandler lobby;
     private readonly WorldMovementHandler movement;
 
+    public LobbyPacketHandler Lobby => lobby;
     public CombatPacketHandler Combat { get; }
     public InventoryQuestHandler InventoryQuest { get; }
     public SocialPacketHandler Social { get; }
@@ -29,12 +31,17 @@ public sealed class GatewayPacketHandlers
         GatewaySightSync? sightSync = null,
         SavedScene? scene = null,
         SkillCatalog? skills = null,
-        TrialCombatEngine? combatEngine = null)
+        TrialCombatEngine? combatEngine = null,
+        Func<ushort, byte, SavedScene?>? sceneResolver = null,
+        IReadOnlySet<int>? clientSyncAttributeIds = null,
+        Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null,
+        FieldCombatEngine? fieldEngine = null,
+        ItemUseRuntime? itemUseRuntime = null)
     {
         movement = new WorldMovementHandler(sightSync ?? new GatewaySightSync(), scene);
-        lobby = new LobbyPacketHandler(controlPlane, lines, scene, movement);
-        Combat = new CombatPacketHandler(skills, combatEngine);
-        InventoryQuest = new InventoryQuestHandler(scene);
+        Combat = new CombatPacketHandler(skills, combatEngine, fieldEngine, controlPlane);
+        lobby = new LobbyPacketHandler(controlPlane, lines, scene, movement, sceneResolver, clientSyncAttributeIds, tableRowLookup, Combat);
+        InventoryQuest = new InventoryQuestHandler(scene, controlPlane, tableRowLookup, itemUseRuntime);
         Social = new SocialPacketHandler();
 
         Register(0x70, 0x01, lobby.HandleLineListRequest);
@@ -91,14 +98,34 @@ public sealed class GatewayPacketHandlers
             return Combat.HandleSkillCast(session, body, allPeers, sightRadius);
         }
 
+        if (body[0] == 0x4A && body.Length == 28 && body[1] == 0x07)
+        {
+            return Combat.HandleLootInteract(session, body);
+        }
+
         if (body[0] == 0x4A && body.Length == 28)
         {
             return movement.HandleMove(session, body, allPeers, sightRadius);
         }
 
-        if (body[0] == 0x4A && body.Length is 10 or 12 && body[1] is 0x10 or 0x11)
+        if (body[0] == 0x29 && body.Length == 9 && body[1] == 0x0E)
         {
-            return InventoryQuest.HandleWorldInventoryOrQuest(session, body);
+            return Combat.HandleLootTakeAll(session, allPeers);
+        }
+
+        if (body[0] == 0x29 && body.Length == 9 && body[1] == 0x1B)
+        {
+            return Combat.HandleReviveAtPortal(session);
+        }
+
+        if (body[0] == 0x29 && body.Length == 9 && body[1] == 0x23)
+        {
+            return Combat.HandleCancelState(session, body);
+        }
+
+        if (body[0] == 0x29 && body.Length == 9 && body[1] is 0x0A or 0x0B or 0x2C or 0x02 or 0x06)
+        {
+            return InventoryQuest.HandleNativeCommand(session, body, allPeers, sightRadius);
         }
 
         if (body.Length == 6 && body[0] == 0x2C && body[1] == 0x01)

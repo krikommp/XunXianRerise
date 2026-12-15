@@ -38,7 +38,7 @@ public sealed record FightRule(int RuleId, IReadOnlyList<RuleOption> Options, At
 
 public sealed record FriendlyStateHit(int TargetAutoId, int StateGroup, double ExpiresAt);
 
-public sealed record FightTransition(int ActionId, float DurationSeconds, int TargetPhase, bool Interruptible = false);
+public sealed record FightTransition(int ActionId, float DurationSeconds, int TargetPhase, bool Interruptible = false, float HealthThresholdRatio = 0.5f);
 
 public sealed record SentryProfile(
     int TemplateId,
@@ -198,7 +198,7 @@ public sealed class FieldCombatEngine
         {
             foreach (var tr in sentry.Profile.Transitions)
             {
-                if (tr.TargetPhase > sentry.Phase && sentry.Health * 2 <= sentry.MaxHealth)
+                if (tr.TargetPhase > sentry.Phase && sentry.Health <= (int)(sentry.MaxHealth * tr.HealthThresholdRatio))
                 {
                     sentry.Phase = tr.TargetPhase;
                     newPhase = tr.TargetPhase;

@@ -16,8 +16,10 @@ public sealed class NativeGatewayClient : IAsyncDisposable
     private readonly object sendGate = new();
     private Task? receiveTask;
 
-    private NativeQuickCrypt? sendCrypt;
-    private NativeQuickCrypt? recvCrypt;
+    private NativeQuickCrypt? sendCrypt0;
+    private NativeQuickCrypt? sendCrypt1;
+    private NativeQuickCrypt? recvCrypt0;
+    private NativeQuickCrypt? recvCrypt1;
     private SafeSender? sendCh0;
     private SafeSender? sendCh1;
     private SafeReceiver? recvCh0;
@@ -48,13 +50,14 @@ public sealed class NativeGatewayClient : IAsyncDisposable
         ServerSlot = challenge.ServerSlot;
         SharedKey = NativeTransport.DeriveSharedKey(priv, challenge.ServerPub128);
 
-        var key = SHA256.HashData(SharedKey);
-        sendCrypt = new NativeQuickCrypt(key);
-        recvCrypt = new NativeQuickCrypt(key);
+        sendCrypt0 = new NativeQuickCrypt(SharedKey);
+        sendCrypt1 = new NativeQuickCrypt(SharedKey);
+        recvCrypt0 = new NativeQuickCrypt(SharedKey);
+        recvCrypt1 = new NativeQuickCrypt(SharedKey);
         sendCh0 = new SafeSender(ServerSlot, 0);
         sendCh1 = new SafeSender(ServerSlot, 1);
-        recvCh0 = new SafeReceiver(0, ServerSlot);
-        recvCh1 = new SafeReceiver(1, ServerSlot);
+        recvCh0 = new SafeReceiver(0, 0);
+        recvCh1 = new SafeReceiver(1, 0);
 
         handshakeTcs = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         var proof = NativeTransport.EncodeProof(SharedKey, counter: 1, peerSlot: ServerSlot);
@@ -71,7 +74,7 @@ public sealed class NativeGatewayClient : IAsyncDisposable
         byte[][] datagrams;
         lock (sendGate)
         {
-            datagrams = sendCh0!.Queue(wrapped, s => sendCrypt!.Transform(s, decrypt: false)).ToArray();
+            datagrams = sendCh0!.Queue(wrapped, s => sendCrypt0!.Transform(s, decrypt: false)).ToArray();
         }
         foreach (var dg in datagrams)
         {
@@ -84,7 +87,7 @@ public sealed class NativeGatewayClient : IAsyncDisposable
         byte[][] datagrams;
         lock (sendGate)
         {
-            datagrams = sendCh1!.Queue(body, s => sendCrypt!.Transform(s, decrypt: false)).ToArray();
+            datagrams = sendCh1!.Queue(body, s => sendCrypt1!.Transform(s, decrypt: false)).ToArray();
         }
         foreach (var dg in datagrams)
         {
@@ -150,8 +153,9 @@ public sealed class NativeGatewayClient : IAsyncDisposable
                 if (kind == NativeTransport.FrameData && (channel == 0 || channel == 1))
                 {
                     var receiver = channel == 1 ? recvCh1 : recvCh0;
-                    if (receiver == null || recvCrypt == null) continue;
-                    var msgs = receiver.Feed(raw, s => recvCrypt.Transform(s, decrypt: true));
+                    var decryptor = channel == 1 ? recvCrypt1 : recvCrypt0;
+                    if (receiver == null || decryptor == null) continue;
+                    var msgs = receiver.Feed(raw, s => decryptor.Transform(s, decrypt: true));
                     if (receiver.AckNeeded)
                     {
                         var ack = NativeTransportChannels.EncodeAck5(ServerSlot, new Dictionary<int, SafeAck>

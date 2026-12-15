@@ -39,15 +39,16 @@ public static class GatewayLobby
         });
     }
 
-    public static byte[] CharacterPreview(ulong characterId, byte[] playerBlob)
+    public static byte[] CharacterPreview(ulong characterId, byte[] playerBlob, bool originalClient = false)
     {
-        var frame = new byte[12 + playerBlob.Length];
+        var payload = originalClient ? global::Server.CharacterPreview.Encode(playerBlob) : playerBlob;
+        var frame = new byte[12 + payload.Length];
         frame[0] = 0x70;
         frame[1] = 0x04;
         frame[2] = 0x00;
         frame[3] = 0x00;
         BinaryPrimitives.WriteUInt64LittleEndian(frame.AsSpan(4, 8), characterId);
-        playerBlob.CopyTo(frame, 12);
+        payload.CopyTo(frame, 12);
         return frame;
     }
 }

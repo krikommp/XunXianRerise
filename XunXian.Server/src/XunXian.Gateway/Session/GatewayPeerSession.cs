@@ -30,13 +30,31 @@ public sealed class GatewayPeerSession
     public bool OriginalClient { get; set; }
     public bool InWorld { get; set; }
     public (int Model, int Level, int Career) Appearance { get; set; } = (GatewayLobby.FixtureModel, GatewayLobby.FixtureLevel, GatewayLobby.FixtureCareer);
+    public ushort[] VisibleEquipment { get; set; } = new ushort[8];
 
     public IPEndPoint? RemoteEndPoint { get; set; }
     public PeerHandshakeState HandshakeState { get; set; } = PeerHandshakeState.AwaitHello;
     public BigInteger ServerDhPrivate { get; set; }
     public byte[]? SharedKey { get; set; }
-    public NativeQuickCrypt? RecvCrypt { get; set; }
-    public NativeQuickCrypt? SendCrypt { get; set; }
+    public NativeQuickCrypt? RecvCrypt0 { get; set; }
+    public NativeQuickCrypt? RecvCrypt1 { get; set; }
+    public NativeQuickCrypt? SendCrypt0 { get; set; }
+    public NativeQuickCrypt? SendCrypt1 { get; set; }
+    public NativeQuickCrypt? RecvCrypt
+    {
+        get => RecvCrypt0;
+        set => RecvCrypt0 = value;
+    }
+    public NativeQuickCrypt? SendCrypt
+    {
+        get => SendCrypt0;
+        set => SendCrypt0 = value;
+    }
+
+    public bool LoggedIn { get; set; }
+    public ulong? SelectedCharacterId { get; set; }
+    public byte? SelectedLineIndex { get; set; }
+    public SavedScene? ActiveScene { get; set; }
 
     public SafeReceiver Channel0 { get; }
     public SafeReceiver Channel1 { get; }
@@ -51,7 +69,18 @@ public sealed class GatewayPeerSession
     public SceneMember? SceneMember { get; set; }
     public ulong NextOperationId { get; set; } = 1;
     public int CombatHealth { get; set; } = 1000;
+    public int MaxHealth { get; set; } = 1000;
     public int CombatMana { get; set; } = 500;
+    public int MaxMana { get; set; } = 500;
+    public int Stamina { get; set; } = 100;
+    public int MaxStamina { get; set; } = 100;
+    public ushort DeadAreaId { get; set; }
+    public long LastCombatMs { get; set; }
+    public long LastRecoveryMs { get; set; }
+    public ushort OpenLootTargetId { get; set; }
+    public bool HasCombatSaveUpdates { get; set; }
+    public Dictionary<ushort, (ushort Group, double ExpiresAt)> ActiveStates { get; } = [];
+    public ushort NextStateSerial { get; set; } = 1;
 
     public GatewayPeerSession(int peerSlot)
     {
@@ -60,7 +89,7 @@ public sealed class GatewayPeerSession
         Channel1 = new SafeReceiver(1, peerSlot);
         Channel2 = new PlainReceiver(2, peerSlot);
         Channel3 = new PlainReceiver(3, peerSlot);
-        SendChannel0 = new SafeSender(peerSlot, 0);
-        SendChannel1 = new SafeSender(peerSlot, 1);
+        SendChannel0 = new SafeSender(0, 0);
+        SendChannel1 = new SafeSender(0, 1);
     }
 }

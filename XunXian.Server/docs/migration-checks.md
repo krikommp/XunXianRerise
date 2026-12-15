@@ -180,3 +180,14 @@ M6 原生网关分域拆分、业务接线与全量验收：
 - 仓库内全量回归 `.\tools\build.ps1`（0 警告 0 错误）与 `.\tools\test.ps1 -Full -NoBuild` 通过（320 passed, 0 failed, 0 skipped，含 `M6EndToEndGatewayTests` 经 `NativeGatewayClient` 走通 UDP 握手/登录/选角/进图/移动视野/技能扣蓝扣血与冷却拦截/任务更新/退场落盘/重连读档恢复完整闭环，并加载真实 DPK 技能表）。
 - 仓库外独立构建测试：将 `XunXian.Server/`、`tools/`、`global.json` 复制到临时目录（不含 `reference/python/` 且清空 `XX_*` 外部资源环境变量），`dotnet build XunXian.Server/XunXian.Server.slnx -c Release` 0 警告 0 错误，`Tests.dll` 离线全量通过（309 passed, 0 failed, 11 skipped，仅依赖外部 DPK/归档的 11 项按环境变量门控跳过）。
 - 仍超出本地验证边界的外部项：真实专有游戏客户端二进制联机互通、生产数据库及外部账号认证服务未在本地实测（以上链路均已通过 `NativeGatewayClient` 与 `OfflineControlPlane` 本地闭环验证）。
+
+阶段 1–4 原版客户端协议对齐与 C# 网关独立闭环验收（对标 `OriginalClientReplay` / `verify_field_gateway.py`）：
+- 阶段 1（原版客户端进图闭环）：`NativeGatewayHost` 支持 `0x81` HELLO 免 Proof 直连、`NativeQuickCrypt` 使用原始 128 字节 DH 共享密钥且分通道（0/1）隔离、下行 `peer_slot=0`、频道 0 世界单播 `0x71`→`0x70` 改写；`CharacterPreview.EncodeWorldLoad` 补齐 `player_save_for_client(..., snapshot_items=True)` 投影；`LobbyPacketHandler` 补齐 `0x03`（`result_code=1`）、`0x07`、`0x04 0x01`（预览先于 `0x70 0x04 0x01`）、`0x04 0x03` 创角、`0x08` 选线、`0x05` 进图完整序列（`0x70 0xC9` mode=1 → 表 22 过滤排序 `0x70 0xB6` → `0x70 0xCA` → `0x70 0xB4` → `0x70 0x85 0x22` → `0x70 0x05`）；`GatewayRunner` 解除单场景写死，支持 `--dpk`、`--scene-id` 与按 `(sceneId, gzsIndex)` 动态解析场景。
+- 阶段 2（野外打怪、AI 反击、死亡复活与拾取闭环）：`FieldCombat.cs` 替换 50% 硬编码阶段切换为 `FightTransition.HealthThresholdRatio`；`CombatPacketHandler` 移除丢弃式表 196 查询、修正血量属性 ID 6→7、接入 `TrialCombatEngine.ResolveImpact` + `FieldCombatEngine`（`OnDamaged` / `OnDeath` / `StepAi` / `TryRespawn`）、支持 NPC 进视野 `0x70 0xB4`、`0x70 0xBF` 冷却、`0x70 0x91` 伤害/反击、`0x70 0x80` 死亡/尸体移除、`0x4A 0x07` + `0x29 0x0E` 掉落拾取、`0x29 0x1B` 传送阵复活与脱战自然恢复。
+- 阶段 3（在线背包、装备、道具使用与任务协议）：删除自定义 `0x4A 0x10 / 0x11` 测试包，接入原生 `0x29 0x0A`（背包移动 + 穿脱装备与 `0x70 0x89` 外观广播）、`0x29 0x2C`（时装开关与 `0x70 0xB7 5`）、`0x29 0x0B`（道具消耗与 `ItemUseRuntime`）、`0x29 0x02 / 0x06`（任务接交与 `SavedQuests` 持久化）。
+- 阶段 4（职业 Buff/周期伤害、多场景传送、在线事件公告与去 Python 独立验证）：补齐 `0x70 0x8F` / `0x29 0x23` 职业 Buff 与目标周期流血 `0x70 0x91`、`LobbyPacketHandler.TransferPlayerToScene` 跨场景迁移、`NativeGatewayHost` 排空 `GameplayRuntime.DrainNotices()` 并广播 `0x70 0xFF` 公告。
+- 实测验证结果：
+  - 仓库内 `.\tools\build.ps1`（0 警告 0 错误）与 `.\tools\test.ps1 -Full -NoBuild` 通过（323 passed, 0 failed, 0 skipped）。
+  - Python `OriginalClientReplay` 四阶段黑盒脚本（`verify_stage1_csharp.py`、`verify_stage2_csharp.py`、`verify_stage3_csharp.py`、`verify_stage4_csharp.py`）直连 C# `Server.dll gateway --dpk resources/server-mb-current.dpk` 全部通过。
+  - 仓库外独立构建与离线全量测试（复制 `XunXian.Server/` 与 `global.json` 到临时目录，无 `reference/python/` 且清空 `XX_*` 环境变量）：`dotnet build` 0 警告 0 错误，`Tests.dll` 离线全量通过（312 passed, 0 failed, 11 skipped）。
+  - 仍需人工实测项：真实专有游戏客户端二进制连入 C# 网关完成登录、进图、打怪复活、背包装备与任务的端到端手工验收。

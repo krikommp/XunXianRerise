@@ -293,6 +293,20 @@ public static partial class NativeAppCodecs
         throw new WireException("CHARINFO reply length mismatch");
     }
 
+    public static GmsCreateCharRequest DecodeGmsCreateCharReq(ReadOnlySpan<byte> body)
+    {
+        if (body.Length < 9 || body[0] != 0x04 || body[1] != 0x03)
+            throw new WireException("not a 0x04 0x03 CREATE_CHARACTER request");
+        var (name, pos) = DecodeShortString(body, 2, 31, Gbk);
+        if (pos + 6 != body.Length)
+            throw new WireException("CREATE_CHARACTER length mismatch");
+        byte career = body[pos];
+        ushort model = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(pos + 1, 2));
+        ushort reserved = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(pos + 3, 2));
+        byte line = body[pos + 5];
+        return new GmsCreateCharRequest(name, career, model, reserved, line);
+    }
+
     public static byte[] EncodeGmsSelectCharReq(long characterId, string characterPasswordMd5 = "")
     {
         if (characterId <= 0) throw new WireException("character_id must be positive");
