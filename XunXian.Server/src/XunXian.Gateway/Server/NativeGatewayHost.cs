@@ -123,27 +123,22 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                         Server.Sessions.Values.ToArray(),
                         nowMs / 1000.0, SightRadius);
                     EnqueueDeliveries(combatDeliveries, toSend);
-                    if (nowMs < nextResend) goto Send;
-                    nextResend = nowMs + resendIntervalMs;
-                    foreach (var kv in sessionsByEndpoint.ToArray())
+                    if (nowMs >= nextResend)
                     {
-                        var session = kv.Value;
-                        if (session.HandshakeState != PeerHandshakeState.Established) continue;
-                        foreach (var (_, dg) in session.SendChannel0.UnackedDatagrams())
+                        nextResend = nowMs + resendIntervalMs;
+                        foreach (var kv in sessionsByEndpoint.ToArray())
                         {
-                            toSend.Add((kv.Key, dg));
-                        }
-                        foreach (var (_, dg) in session.SendChannel1.UnackedDatagrams())
-                        {
-                            toSend.Add((kv.Key, dg));
-                        }
-                        if (nowMs - session.LastActivityMs > DropTimeoutMs)
-                        {
-                            DisconnectPeerLocked(kv.Key, session, toSend);
+                            var session = kv.Value;
+                            if (session.HandshakeState != PeerHandshakeState.Established) continue;
+                            foreach (var (_, dg) in session.SendChannel0.UnackedDatagrams())
+                                toSend.Add((kv.Key, dg));
+                            foreach (var (_, dg) in session.SendChannel1.UnackedDatagrams())
+                                toSend.Add((kv.Key, dg));
+                            if (nowMs - session.LastActivityMs > DropTimeoutMs)
+                                DisconnectPeerLocked(kv.Key, session, toSend);
                         }
                     }
                 }
-                Send:
                 foreach (var (ep, dg) in toSend)
                 {
                     await udp.SendAsync(dg, ep, ct);
