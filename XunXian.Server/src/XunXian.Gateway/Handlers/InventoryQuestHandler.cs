@@ -159,24 +159,8 @@ public sealed class InventoryQuestHandler
             return deliveries;
         }
 
-        var (units, _) = SavedInventory.Read(save);
-        var unit = units.Values.FirstOrDefault(u => u.Position == position);
-        if (unit == null) return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeItemUnlock(position))];
-
-        byte[] updated;
-        var outDeliveries = new List<OutboundDelivery>();
-        if (unit.Quantity > 1)
-        {
-            updated = SavedInventory.Update(save, [unit.WithQuantity((ushort)(unit.Quantity - 1))]);
-        }
-        else
-        {
-            updated = SavedInventory.Update(save, [], removed: [unit.Id]);
-            outDeliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeItemRemove(position)));
-        }
-        WriteSave(session, updated);
-        outDeliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeItemConsumeNotice(unit.Template, 1, 7)));
-        return outDeliveries;
+        // The client locks the slot until the server replies. Preserve the item if no use rules are mounted.
+        return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeItemUnlock(position))];
     }
 
     private IReadOnlyList<OutboundDelivery> HandleQuestAccept(GatewayPeerSession session, ReadOnlySpan<byte> body)
