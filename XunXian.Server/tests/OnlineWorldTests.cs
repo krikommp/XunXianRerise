@@ -215,18 +215,26 @@ static class OnlineWorldTests
         }).ToArray();
         var tables = ResourceCatalog.Read(opts.DpkPath!).OpenTableManager([StarterInventory.BoxTable,
             KnownTableIds.Item, KnownTableIds.Model, KnownTableIds.Career, KnownTableIds.GlobalSetting]);
-        var setup = NewCharacterSetup.FromTables(300, target.Position, tables);
+        server.Handlers.Lobby.CharacterSetup = NewCharacterSetup.FromTables(300, target.Position, tables);
         var first = new List<XunXian.Gateway.Handlers.OutboundDelivery>();
         foreach (var peer in clients)
         {
-            var id = (ulong)peer.PeerSlot;
-            var account = $"member{id}";
-            var blob = setup.Create(id, OfflineCharacters.AccountId(account), account, 1, 4, 3);
-            server.ControlPlane.WriteSave(id.ToString(), blob);
+            var account = $"member{peer.PeerSlot}";
             void Send(byte[] body) => first.AddRange(server.Handlers.DispatchChannel(peer, 0,
                 NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, body), clients, 60));
             Send(NativeAppCodecs.EncodeGmsLoginReq(account, "pw"));
             Send(NativeAppCodecs.EncodeGmsCharInfoReq());
+            var id = peer.CharacterId;
+            Check.True(server.ControlPlane.ReadSave(id.ToString()) == null);
+            var name = System.Text.Encoding.ASCII.GetBytes(account);
+            Send([0x04, 0x03, (byte)name.Length, .. name, 3, 4, 0, 0, 0, 1]);
+            Check.True(first.Any(d => d.Target == peer && d.Payload.AsSpan().SequenceEqual(
+                new byte[] { 0x70, 4, 3, 0 })));
+            var createdSave = new OfflineCharacters(server.ControlPlane).Read(OfflineCharacters.AccountId(account), id);
+            Check.True(createdSave != null);
+            Check.Equal(account, peer.CharacterName);
+            Check.Equal(4, peer.Appearance.Model);
+            Check.Equal(3, peer.Appearance.Career);
             Send(NativeAppCodecs.EncodeGmsSelectCharReq((long)id));
             Send([0x08, 1]);
             Send(NativeAppCodecs.EncodeGmsStartGameReq());
@@ -235,7 +243,8 @@ static class OnlineWorldTests
             Check.Equal(300, peer.SceneId);
             Check.True(peer.Navigation != null && peer.AreaId != 0);
         }
-        Check.True(server.SightSync.Sees(1, clients[1].AutoId) && server.SightSync.Sees(2, clients[0].AutoId));
+        Check.True(server.SightSync.Sees(clients[0].CharacterId, clients[1].AutoId) &&
+            server.SightSync.Sees(clients[1].CharacterId, clients[0].AutoId));
         foreach (var client in clients)
         {
             var create = first.Single(d => d.Target == client && d.Payload[1] == 0xB4 &&
