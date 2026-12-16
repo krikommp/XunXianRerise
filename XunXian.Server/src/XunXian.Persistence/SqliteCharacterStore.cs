@@ -4,10 +4,13 @@ using Server;
 namespace XunXian.Persistence;
 
 public sealed record CharacterResidence(byte HomeLine, ulong? Guild);
+public sealed record SavedBuff(ushort Serial, ushort Group, long Expires, long? NextPulse = null, int Interval = 0, int Amount = 0);
+public sealed record SavedCooldown(int Group, long Ready);
+public sealed record CharacterTiming(SavedBuff[] Buffs, SavedCooldown[] Cooldowns);
 public sealed record CharacterSnapshot(ulong Id, ulong Account, long Revision, byte[] Save,
-    CharacterResidence? Residence = null, long GameTick = 0);
+    CharacterResidence? Residence = null, long GameTick = 0, CharacterTiming? Timing = null);
 public sealed record CharacterWrite(ulong Id, ulong Account, long ExpectedRevision, Guid OperationId, byte[] Save,
-    CharacterResidence? Residence = null, long? GameTick = null);
+    CharacterResidence? Residence = null, long? GameTick = null, CharacterTiming? Timing = null);
 public sealed record CharacterReceipt(long Revision, bool Replayed);
 public sealed class CharacterConflictException(string message) : IOException(message);
 
@@ -36,6 +39,15 @@ public sealed class SqliteCharacterStore
             );
             CREATE TABLE IF NOT EXISTS game_clock (
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1), tick INTEGER NOT NULL CHECK(tick >= 0)
+            );
+            CREATE TABLE IF NOT EXISTS character_buff (
+                id TEXT NOT NULL REFERENCES character_state(id), serial INTEGER NOT NULL, group_id INTEGER NOT NULL,
+                expires INTEGER NOT NULL, next_pulse INTEGER, interval_seconds INTEGER NOT NULL, amount INTEGER NOT NULL,
+                PRIMARY KEY(id, serial)
+            );
+            CREATE TABLE IF NOT EXISTS character_cooldown (
+                id TEXT NOT NULL REFERENCES character_state(id), group_id INTEGER NOT NULL, ready INTEGER NOT NULL,
+                PRIMARY KEY(id, group_id)
             );
             """);
     }
@@ -80,7 +92,26 @@ public sealed class SqliteCharacterStore
         }
         CharacterResidence? residence = select.IsNull(8) ? null :
             new(checked((byte)select.Integer(8)), select.IsNull(9) ? null : ulong.Parse(select.Text(9)));
-        return new(id, ulong.Parse(select.Text(0)), select.Integer(1), blob, residence, select.Integer(10));
+        return new(id, ulong.Parse(select.Text(0)), select.Integer(1), blob, residence, select.Integer(10), ReadTiming(db, id));
+    }
+
+    private static CharacterTiming ReadTiming(SqliteDatabase db, ulong id)
+    {
+        List<SavedBuff> buffs = [];
+        using (var rows = db.Prepare("SELECT serial, group_id, expires, next_pulse, interval_seconds, amount FROM character_buff WHERE id=?1 ORDER BY serial"))
+        {
+            rows.Bind(1, id.ToString());
+            while (rows.Step())
+                buffs.Add(new(checked((ushort)rows.Integer(0)), checked((ushort)rows.Integer(1)), rows.Integer(2),
+                    rows.IsNull(3) ? null : rows.Integer(3), checked((int)rows.Integer(4)), checked((int)rows.Integer(5))));
+        }
+        List<SavedCooldown> cooldowns = [];
+        using (var rows = db.Prepare("SELECT group_id, ready FROM character_cooldown WHERE id=?1 ORDER BY group_id"))
+        {
+            rows.Bind(1, id.ToString());
+            while (rows.Step()) cooldowns.Add(new(checked((int)rows.Integer(0)), rows.Integer(1)));
+        }
+        return new(buffs.ToArray(), cooldowns.ToArray());
     }
 
     public ulong[] Characters(ulong? account = null)
@@ -122,6 +153,7 @@ public sealed class SqliteCharacterStore
             long revision = checked(write.ExpectedRevision + 1);
             var slot = previous == null ? FindSlot(db, write.Account) : 0;
             WriteState(db, write, previous, revision, slot, location);
+            if (write.Timing != null) WriteTiming(db, write.Id, write.Timing);
             using (var receipt = db.Prepare("INSERT INTO operation_receipt(id, operation, revision, digest) VALUES(?1, ?2, ?3, ?4)"))
             {
                 receipt.Bind(1, write.Id.ToString());
@@ -171,6 +203,41 @@ public sealed class SqliteCharacterStore
 
     private static int? Bits(float? value) => value is float number ? BitConverter.SingleToInt32Bits(number) : null;
 
+    private static void WriteTiming(SqliteDatabase db, ulong id, CharacterTiming timing)
+    {
+        if (timing.Buffs.Any(buff => buff.Serial == 0 || buff.Group == 0 || buff.Expires < 0 ||
+                (buff.NextPulse is long next && (next < 0 || next > buff.Expires || buff.Interval <= 0))) ||
+            timing.Cooldowns.Any(cooldown => cooldown.Group <= 0 || cooldown.Ready < 0))
+            throw new InvalidDataException("invalid saved timing");
+        var key = id.ToString();
+        foreach (var table in new[] { "character_buff", "character_cooldown" })
+        {
+            using var clear = db.Prepare($"DELETE FROM {table} WHERE id=?1");
+            clear.Bind(1, key);
+            clear.Step();
+        }
+        foreach (var buff in timing.Buffs)
+        {
+            using var add = db.Prepare("INSERT INTO character_buff VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)");
+            add.Bind(1, key);
+            add.Bind(2, buff.Serial);
+            add.Bind(3, buff.Group);
+            add.Bind(4, buff.Expires);
+            if (buff.NextPulse is long pulse) add.Bind(5, pulse); else add.Null(5);
+            add.Bind(6, buff.Interval);
+            add.Bind(7, buff.Amount);
+            add.Step();
+        }
+        foreach (var cooldown in timing.Cooldowns)
+        {
+            using var add = db.Prepare("INSERT INTO character_cooldown VALUES(?1, ?2, ?3)");
+            add.Bind(1, key);
+            add.Bind(2, cooldown.Group);
+            add.Bind(3, cooldown.Ready);
+            add.Step();
+        }
+    }
+
     private static void WriteState(SqliteDatabase db, CharacterWrite write, CharacterSnapshot? previous, long revision,
         int slot, V11Location location)
     {
@@ -210,6 +277,8 @@ public sealed class SqliteCharacterStore
         hash.AppendData(System.Text.Encoding.ASCII.GetBytes(metadata));
         hash.AppendData([0]);
         hash.AppendData(write.Save);
+        if (write.Timing != null)
+            hash.AppendData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(write.Timing));
         return hash.GetHashAndReset();
     }
 
@@ -236,9 +305,16 @@ public sealed class SqliteCharacterStore
     public void BackupTo(string destination)
     {
         destination = Path.GetFullPath(destination);
-        using (new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
-        using var source = Open();
-        using var target = new SqliteDatabase(destination);
-        source.BackupTo(target);
+        if (File.Exists(destination)) throw new IOException("backup destination already exists");
+        string temporary = $"{destination}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            using (var source = Open())
+            using (var target = new SqliteDatabase(temporary))
+                source.BackupTo(target);
+            File.Move(temporary, destination);
+        }
+        finally { File.Delete(temporary); }
     }
 }

@@ -35,7 +35,7 @@ static class GatewayCharacters
     }
 }
 
-sealed class GatewaySkillFixture : IOnlineSkillRules
+sealed class GatewaySkillFixture(int selfCooldown = 0) : IOnlineSkillRules
 {
     public CastProgram Compile(int id, int rank, IReadOnlySet<int> states, bool targetDown, Func<int, int> draw, bool npc = false) =>
         id switch
@@ -43,7 +43,7 @@ sealed class GatewaySkillFixture : IOnlineSkillRules
             2045 => new(2045, 2, 0, 15, false, .2, [new CastSpend(.1, 8, 30), new CastContact(.2, 15, 120, 0)]),
             4001 => new(4001, 0, 0, 20, false, 0, [new CastSpend(0, 8, 13), new CastContact(0, 20, 25, 0)]),
             4002 => new(4002, 0, 0, 5, true, 0, [new CastSpend(0, 8, 13), new CastContact(0, 5, 25, 0)]),
-            4028 => new(4028, 0, 0, 0, false, 0, [new CastSpend(0, 8, 10), new CastState(0, 6002, 60, 0, 0)]),
+            4028 => new(4028, selfCooldown, 0, 0, false, 0, [new CastSpend(0, 8, 10), new CastState(0, 6002, 60, 0, 0)]),
             _ => throw new InvalidDataException()
         };
     public float ActorRadius(int template) => 0;

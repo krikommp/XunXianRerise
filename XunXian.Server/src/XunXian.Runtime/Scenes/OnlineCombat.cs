@@ -262,6 +262,57 @@ public sealed partial class OnlineCombat
 
     private int NextDraw(int maxExclusive) => draw(maxExclusive);
 
+    internal CharacterTiming TimingFor(OnlinePlayer player, double time)
+    {
+        long stamp = (long)(time * 1000);
+        var buffs = player.ActiveStates.Where(state => state.Value.ExpiresAt > time).OrderBy(state => state.Key)
+            .Select(state =>
+            {
+                var pulse = player.SkillRageStates.GetValueOrDefault(state.Key);
+                return new SavedBuff(state.Key, state.Value.Group, (long)(state.Value.ExpiresAt * 1000),
+                    pulse != null && pulse.Next <= pulse.End ? (long)(pulse.Next * 1000) : null,
+                    pulse?.Interval ?? 0, pulse?.Amount ?? 0);
+            }).ToArray();
+        var cooldowns = cooldownUntilMs.Where(entry => entry.Key.CharacterId == player.CharacterId && entry.Value > stamp)
+            .OrderBy(entry => entry.Key.SkillId).Select(entry => new SavedCooldown(entry.Key.SkillId, entry.Value)).ToArray();
+        return new(buffs, cooldowns);
+    }
+
+    internal void RestoreTiming(OnlinePlayer player, CharacterTiming timing, double time)
+    {
+        long stamp = (long)(time * 1000);
+        foreach (var buff in timing.Buffs.Where(buff => buff.Expires > stamp))
+        {
+            double expires = buff.Expires / 1000d;
+            player.ActiveStates[buff.Serial] = (buff.Group, expires);
+            if (buff.NextPulse is long pulse)
+            {
+                double next = pulse / 1000d;
+                if (next < time) next += Math.Ceiling((time - next) / buff.Interval) * buff.Interval;
+                if (next <= expires) player.SkillRageStates[buff.Serial] = new(buff.Group, next, expires, buff.Interval, buff.Amount);
+            }
+        }
+        foreach (var cooldown in timing.Cooldowns.Where(cooldown => cooldown.Ready > stamp))
+            cooldownUntilMs[(player.CharacterId, cooldown.Group)] = cooldown.Ready;
+    }
+
+    internal void SyncTiming(OnlinePlayer player, double time, List<WorldDelivery> deliveries)
+    {
+        if (!player.UsesNativeWorldFeatures) return;
+        var states = TimingFor(player, time);
+        long now = (long)(time * 1000);
+        foreach (var buff in states.Buffs)
+        {
+            int remaining = (int)Math.Min(int.MaxValue, (buff.Expires - now + 999) / 1000);
+            deliveries.Add(new(player, new SwordState((ushort)player.AutoId, buff.Group, buff.Serial, Remove: false, remaining)));
+        }
+        foreach (var cooldown in states.Cooldowns)
+        {
+            uint remaining = (uint)Math.Min(uint.MaxValue, (cooldown.Ready - now + 999) / 1000);
+            deliveries.Add(new(player, new SkillCooldown(true, checked((ushort)cooldown.Group), remaining, remaining)));
+        }
+    }
+
     private void PollNaturalRecovery(OnlinePlayer peer, IReadOnlyCollection<OnlinePlayer> peers,
         double now, double sight, List<WorldDelivery> deliveries)
     {

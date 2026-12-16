@@ -317,10 +317,11 @@ public sealed class OfflineControlPlane
         else WriteSave(id.ToString(), blob);
     }
 
-    public void UpdateCharacter(CharacterSnapshot expected, byte[] blob, CharacterResidence? residence = null)
+    public void UpdateCharacter(CharacterSnapshot expected, byte[] blob, CharacterResidence? residence = null,
+        CharacterTiming? timing = null)
     {
         if (database != null)
-            database.Commit(new(expected.Id, expected.Account, expected.Revision, Guid.NewGuid(), blob, residence, TimeTick()));
+            database.Commit(new(expected.Id, expected.Account, expected.Revision, Guid.NewGuid(), blob, residence, TimeTick(), timing));
         else
         {
             var current = ReadSave(expected.Id.ToString());

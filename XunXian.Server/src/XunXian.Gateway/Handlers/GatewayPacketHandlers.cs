@@ -46,8 +46,20 @@ public sealed class GatewayPacketHandlers
     {
         var connections = peers.Where(p => !p.Replaced && (!p.Player.InWorld || p.InWorld))
             .GroupBy(p => p.Player).ToDictionary(g => g.Key, g => g.First());
-        return deliveries.Where(d => connections.ContainsKey(d.Target))
-            .Select(d => new OutboundDelivery(connections[d.Target], 0, d.Message)).ToArray();
+        var projected = new List<OutboundDelivery>();
+        foreach (var d in deliveries)
+        {
+            if (!connections.TryGetValue(d.Target, out var connection)) continue;
+            if (d.Message is GmsEndGameReply { Ok: true })
+            {
+                connection.WorldEpoch = 0;
+                connection.SelectedCharacterId = null;
+                connection.SelectedLineIndex = null;
+                connection.PendingStartTransactionId = 0;
+            }
+            projected.Add(new(connection, 0, d.Message));
+        }
+        return projected.ToArray();
     }
 
     public IReadOnlyList<OutboundDelivery> DispatchChannel(

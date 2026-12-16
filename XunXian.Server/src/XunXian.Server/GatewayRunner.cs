@@ -16,7 +16,7 @@ public static partial class GatewayRunner
 
         using var app = new GatewayApplication(opts);
         using var stop = new ManualResetEventSlim();
-        using var development = new CancellationTokenSource();
+        using var background = new CancellationTokenSource();
         void Cancel(object? sender, ConsoleCancelEventArgs e)
         {
             e.Cancel = true;
@@ -45,7 +45,17 @@ public static partial class GatewayRunner
             foreach (string project in opts.DevelopmentProjects ?? [])
                 watchers.Add(ModuleDevelopment.WatchAsync(app.Server.Handlers.Game.Modules, project,
                     result => Console.Error.WriteLine(result.Succeeded
-                        ? $"Staged module {result.Manifest!.Id} {result.Manifest.Version}" : result.Output), development.Token));
+                        ? $"Staged module {result.Manifest!.Id} {result.Manifest.Version}" : result.Output), background.Token));
+            if (opts.ModuleReleasePath != null)
+            {
+                var administration = new ModuleAdministration(app.Server.Handlers.Game.Modules,
+                    (actor, _) => actor == ModuleReleaseFile.Actor, audit => Console.Error.WriteLine(
+                        $"{audit.Utc:O} {audit.Actor} {audit.Action} {audit.Target} accepted={audit.Accepted}"));
+                watchers.Add(new ModuleReleaseFile(opts.ModuleReleasePath, administration).WatchAsync(background.Token));
+            }
+            if (opts.BackupDirectory != null && opts.CharacterDatabase != null)
+                watchers.Add(CharacterStoreCommands.BackupPeriodically(opts.CharacterDatabase, opts.BackupDirectory,
+                    TimeSpan.FromSeconds(opts.BackupIntervalSeconds), background.Token));
             foreach (var line in lines) Console.WriteLine($"LINE READY 127.0.0.1:{line.Port}");
             Console.WriteLine($"GATEWAY READY {opts.Host}:{host.BoundPort}");
             stop.Wait();
@@ -54,10 +64,10 @@ public static partial class GatewayRunner
         finally
         {
             Console.CancelKeyPress -= Cancel;
-            development.Cancel();
+            background.Cancel();
             try { Task.WhenAll(watchers).GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { }
-            catch (Exception error) { Console.Error.WriteLine($"Module watcher failed: {error.Message}"); }
+            catch (Exception error) { Console.Error.WriteLine($"Gateway background task failed: {error.Message}"); }
             foreach (var line in lines) line.Dispose();
             host.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }

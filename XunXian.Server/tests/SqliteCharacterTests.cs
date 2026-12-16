@@ -2,12 +2,81 @@ using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Transport;
 using XunXian.Persistence;
+using XunXian.Protocol;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Scenes;
 
 namespace Server;
 
 static class SqliteCharacterTests
 {
+    [Test]
+    static async Task periodic_backup_publishes_a_restorable_copy()
+    {
+        var root = Directory.CreateTempSubdirectory("xx-wal-schedule-");
+        try
+        {
+            string db = Path.Combine(root.FullName, "source.sqlite");
+            string destination = Path.Combine(root.FullName, "backups");
+            var store = new SqliteCharacterStore(db);
+            store.Checkpoint(400);
+            using var stop = new CancellationTokenSource();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var scheduled = CharacterStoreCommands.BackupPeriodically(db, destination, TimeSpan.FromMilliseconds(30), stop.Token);
+            try
+            {
+                while (!Directory.EnumerateFiles(destination, "*.sqlite").Any()) await Task.Delay(10, timeout.Token);
+            }
+            finally
+            {
+                stop.Cancel();
+                try { await scheduled; }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            }
+            var restored = new SqliteCharacterStore(Directory.EnumerateFiles(destination, "*.sqlite").First());
+            Check.Equal(400L, restored.GameTick());
+            Check.True(!Directory.EnumerateFiles(destination, "*.tmp").Any());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Test]
+    static void sqlite_preserves_buff_and_cooldown_against_game_time_on_restart()
+    {
+        var root = Directory.CreateTempSubdirectory("xx-wal-timed-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "timed.sqlite");
+            ulong account = OfflineCharacters.AccountId("timed");
+            var store = new SqliteCharacterStore(path);
+            var saves = new OfflineControlPlane(database: store);
+            GatewayCharacters.Seed(saves, "timed", 92);
+            GatewayCharacters.Learn(saves, 92, 4028);
+            OnlinePlayer Enter(OnlineGame game, OfflineControlPlane plane)
+            {
+                game.Combat.ConfigureSkills(new GatewaySkillFixture(selfCooldown: 10));
+                var player = new OnlinePlayer { AccountId = account, CharacterId = 92 };
+                Check.True(game.Enter(player, plane.ReadSave("92")!, 60) != null);
+                return player;
+            }
+            using (var game = new OnlineGame(saves))
+            {
+                var player = Enter(game, saves);
+                Check.True(game.Cast(player, new(4028, 0), 60).Any(delivery => delivery.Message is SkillStart));
+                game.Step(game.Time, 60);
+                game.SaveSession(player);
+                Check.Equal((ushort)6002, store.Read(92)!.Timing!.Buffs.Single().Group);
+                Check.Equal(4028, store.Read(92)!.Timing!.Cooldowns.Single().Group);
+            }
+            var reopened = new OfflineControlPlane(database: new SqliteCharacterStore(path));
+            using var restored = new OnlineGame(reopened);
+            var resumed = Enter(restored, reopened);
+            Check.Equal((ushort)6002, resumed.ActiveStates.Values.Single().Group);
+            Check.True(restored.Cast(resumed, new(4028, 0), 60).Any(delivery => delivery.Message is SkillRejected));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Test]
     static void sqlite_rollback_receipt_replay_revision_conflict_and_backup_restore()
     {
@@ -66,6 +135,14 @@ static class SqliteCharacterTests
             Check.Equal(new CharacterReceipt(2, true), restored.Commit(operation));
             var recoveredClock = new OfflineControlPlane(database: restored);
             Check.True(recoveredClock.GameTime >= .080 && recoveredClock.GameTime < 1.080);
+
+            string export = Path.Combine(root.FullName, "export.v11.bin");
+            string imported = Path.Combine(root.FullName, "import.sqlite");
+            Check.Equal(0, CharacterStoreCommands.Run(["export-v11", backup, "93", export]));
+            var importId = Guid.NewGuid().ToString();
+            Check.Equal(0, CharacterStoreCommands.Run(["import-v11", imported, export, importId]));
+            Check.Equal(0, CharacterStoreCommands.Run(["import-v11", imported, export, importId]));
+            Check.True(grant.SequenceEqual(new SqliteCharacterStore(imported).Read(93)!.Save));
         }
         finally { root.Delete(true); }
     }

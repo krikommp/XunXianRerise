@@ -11,6 +11,7 @@ static class Program
         try
         {
             if (args is ["gateway", ..]) return GatewayRunner.Run(args[1..]);
+            if (args is ["character-store", ..]) return CharacterStoreCommands.Run(args[1..]);
             if (args is ["world-pack", "export", var main, var scenes, var map, var output] && ushort.TryParse(map, out var id))
             {
                 var exported = WorldPack.Export(main, scenes, id, output);

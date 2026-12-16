@@ -30,3 +30,4 @@ public sealed record RevivalClear(ushort ActorAutoId) : ServerMessage;
 public sealed record QuestStatus(ushort QuestId, byte Status) : ServerMessage;
 public sealed record QuestEntry(ushort QuestId, byte Timeout = 0) : ServerMessage;
 public sealed record SceneText(int TalkId, int Value = 0, byte MessageType = 9) : ServerMessage;
+public sealed record GmsEndGameReply(bool Ok) : ServerMessage;

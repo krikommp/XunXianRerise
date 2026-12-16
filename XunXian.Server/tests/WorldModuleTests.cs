@@ -90,7 +90,12 @@ static class WorldModuleTests
             var admin = new ModuleAdministration(game.Modules, (actor, _) => actor == "operator", audit.Add);
             try { admin.Rollback("viewer", v1.Id, v1.Version); throw new Exception("missing authorization"); }
             catch (UnauthorizedAccessException) { }
-            Check.True(admin.Rollback("operator", v1.Id, v1.Version));
+            var manifest = Path.Combine(root.FullName, "release.json");
+            File.WriteAllText(manifest, $$"""{"id":"{{v1.Id}}","version":"{{v1.Version}}"}""");
+            var local = new ModuleAdministration(game.Modules, (actor, _) => actor == ModuleReleaseFile.Actor, audit.Add);
+            var release = new ModuleReleaseFile(manifest, local);
+            release.Check();
+            release.Check();
             game.Step(13, 60);
             Check.True(game.ModuleRuns.Start(v1.Id, new(3, 1, new Dictionary<string, long>())));
             messages = game.Step(14, 60).Select(d => d.Message).OfType<SceneText>().Select(m => m.TalkId).ToArray();

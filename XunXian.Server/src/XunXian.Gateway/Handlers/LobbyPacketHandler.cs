@@ -229,13 +229,7 @@ public sealed class LobbyPacketHandler
         GatewayPeerSession session,
         IReadOnlyCollection<GatewayPeerSession> allPeers)
     {
-        var deliveries = new List<OutboundDelivery>();
-        if (!session.InWorld) return deliveries;
-        if (session.Player.InFight) return [new(session, 0, new GmsEndGameReply(false))];
-        PersistSessionSave(session);
-        LeaveWorld(session, allPeers, deliveries);
-        deliveries.Add(new OutboundDelivery(session, 0, new GmsEndGameReply(true)));
-        return deliveries;
+        return session.InWorld ? GatewayPacketHandlers.Deliver(game.RequestExit(session.Player), allPeers) : [];
     }
 
     internal void LeaveWorld(GatewayPeerSession session, IReadOnlyCollection<GatewayPeerSession> allPeers, List<OutboundDelivery> deliveries)

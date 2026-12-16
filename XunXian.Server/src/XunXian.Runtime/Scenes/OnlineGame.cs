@@ -18,6 +18,7 @@ public sealed class OnlineGame : IDisposable
 {
     private readonly Dictionary<ulong, OnlinePlayer> online = [];
     private readonly Dictionary<OnlinePlayer, double> disconnectDeadlines = [];
+    private readonly Dictionary<OnlinePlayer, double> exitDeadlines = [];
     private readonly Dictionary<ulong, (byte HomeLine, ulong? Guild)> residence = [];
     private readonly OnlineMovement movement;
     private readonly Func<ushort, byte, SavedScene?>? scenes;
@@ -37,6 +38,7 @@ public sealed class OnlineGame : IDisposable
     public WorldLines? Lines { get; set; }
     public IReadOnlyCollection<OnlinePlayer> Players => online.Values;
     public double Time => now();
+    public double CombatExitSeconds { get; set; } = 60;
 
     public OnlineGame(OfflineControlPlane storage, SceneSightSync? sight = null, FieldCombatEngine? field = null,
         Func<ushort, byte, SavedScene?>? scenes = null, Func<int, int, IReadOnlyList<string>?>? tables = null,
@@ -104,10 +106,12 @@ public sealed class OnlineGame : IDisposable
         player.SessionEpoch = checked(++nextSessionEpoch);
         player.InWorld = true;
         online.Add(player.CharacterId, player);
+        if (expected.Timing != null) Combat.RestoreTiming(player, expected.Timing, now());
         residence.TryAdd(player.CharacterId, (expected.Residence?.HomeLine ?? storedLine, expected.Residence?.Guild));
 
         var deliveries = new List<WorldDelivery>();
         UpdateSight(player, sight, deliveries);
+        Combat.SyncTiming(player, now(), deliveries);
         return new(player, save, deliveries);
     }
 
@@ -119,10 +123,12 @@ public sealed class OnlineGame : IDisposable
         var snapshot = player.LocatedSave(save);
         player.SessionEpoch = checked(++nextSessionEpoch);
         disconnectDeadlines.Remove(player);
+        exitDeadlines.Remove(player);
         Sight.RemoveObserver(character);
         Combat.World.ResetObserver(player);
         var deliveries = new List<WorldDelivery>();
         UpdateSight(player, sight, deliveries);
+        Combat.SyncTiming(player, now(), deliveries);
         return new(player, snapshot, deliveries);
     }
 
@@ -130,7 +136,25 @@ public sealed class OnlineGame : IDisposable
     {
         if (!Registered(player) || player.SessionEpoch != epoch) return false;
         disconnectDeadlines.TryAdd(player, now() + seconds);
+        exitDeadlines.Remove(player);
         return true;
+    }
+
+    public IReadOnlyList<WorldDelivery> RequestExit(OnlinePlayer player)
+    {
+        if (!Registered(player)) return [];
+        if (player.InFight && CombatExitSeconds > 0)
+        {
+            exitDeadlines.TryAdd(player, now() + CombatExitSeconds);
+            return [];
+        }
+        return FinishExit(player);
+    }
+
+    private IReadOnlyList<WorldDelivery> FinishExit(OnlinePlayer player)
+    {
+        SaveSession(player);
+        return [.. Leave(player), new(player, new GmsEndGameReply(true))];
     }
 
     public void SaveSession(OnlinePlayer player)
@@ -139,7 +163,11 @@ public sealed class OnlineGame : IDisposable
         var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
             ?? throw new InvalidDataException("missing owned character on leave");
         var updated = player.LocatedSave(current.Save);
-        if (!updated.SequenceEqual(current.Save)) storage.UpdateCharacter(current, updated);
+        var timing = storage.UsesDatabase ? Combat.TimingFor(player, now()) : null;
+        bool timingChanged = timing != null && (current.Timing == null ||
+            !timing.Buffs.SequenceEqual(current.Timing.Buffs) || !timing.Cooldowns.SequenceEqual(current.Timing.Cooldowns));
+        if (timingChanged || !updated.SequenceEqual(current.Save))
+            storage.UpdateCharacter(current, updated, timing: timingChanged ? timing : null);
     }
 
     public IReadOnlyList<WorldDelivery> ExpireDisconnected(double time)
@@ -168,6 +196,7 @@ public sealed class OnlineGame : IDisposable
         Combat.World.ClearSummons(player);
         Combat.World.Leave(player);
         disconnectDeadlines.Remove(player);
+        exitDeadlines.Remove(player);
         online.Remove(player.CharacterId);
         player.Detach();
         player.AutoId = 0;
@@ -290,6 +319,13 @@ public sealed class OnlineGame : IDisposable
         var approaches = Players.Where(p => p.SkillApproach != null).ToArray();
         deliveries.AddRange(Combat.TickWorldCombat(Players, time, sight));
         foreach (var player in approaches) movement.SyncSightForMove(player, Players, sight, deliveries);
+        foreach (var (player, due) in exitDeadlines.ToArray())
+        {
+            if (player.InFight && time < due) continue;
+            try { deliveries.AddRange(FinishExit(player)); }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            { Console.Error.WriteLine($"Exit failed for character {player.CharacterId}: {error.Message}"); }
+        }
         if (storage.UsesDatabase && time >= nextCheckpoint)
         {
             nextCheckpoint = time + 1;

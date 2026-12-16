@@ -9,6 +9,25 @@ namespace Server;
 static class SessionMigrationTests
 {
     [Test]
+    static void requesting_exit_in_combat_waits_and_only_delivers_success_after_save()
+    {
+        double time = 10;
+        var saves = new OfflineControlPlane();
+        GatewayCharacters.Seed(saves, "fighter", 80);
+        using var game = new OnlineGame(saves, now: () => time) { CombatExitSeconds = 2 };
+        var player = new OnlinePlayer { AccountId = OfflineCharacters.AccountId("fighter"), CharacterId = 80 };
+        Check.True(game.Enter(player, saves.ReadSave("80")!, 60) != null);
+        player.InFight = true;
+        player.MoveTo(new(11, 0, 12), 1);
+        Check.Equal(0, game.RequestExit(player).Count);
+        Check.True(game.Step(++time, 60).All(eventData => eventData.Message is not GmsEndGameReply));
+        Check.True(player.InWorld);
+        Check.True(game.Step(++time, 60).Any(eventData => eventData.Message is GmsEndGameReply { Ok: true }));
+        Check.True(!player.InWorld);
+        Check.Equal(11f, (float)SaveDocument.Parse(saves.ReadSave("80")!).Scalar(1)!);
+    }
+
+    [Test]
     static void account_character_allocation_caps_legacy_slots_at_five()
     {
         var saves = new OfflineControlPlane();
