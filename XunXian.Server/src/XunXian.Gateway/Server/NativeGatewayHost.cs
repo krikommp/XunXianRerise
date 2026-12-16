@@ -359,12 +359,15 @@ public sealed class NativeGatewayHost : IAsyncDisposable
     {
         if (peer.InWorld)
         {
-            Server.Handlers.PersistSessionSave(peer);
+            try { Server.Handlers.Lobby.PersistSessionSave(peer); }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                peer.Detach();
+                Console.Error.WriteLine($"Disconnect save failed for slot {peer.PeerSlot}: {error.Message}");
+            }
             var deliveries = new List<OutboundDelivery>();
-            Server.Handlers.RemoveFromSight(peer, Server.Sessions.Values.ToArray(), deliveries);
+            Server.Handlers.Lobby.LeaveWorld(peer, Server.Sessions.Values.ToArray(), deliveries);
             EnqueueDeliveries(deliveries, outbound);
-            Server.Handlers.Combat.World.Leave(peer.AutoId);
-            peer.InWorld = false;
         }
         peer.HandshakeState = PeerHandshakeState.Closed;
         sessionsByEndpoint.Remove(remote);

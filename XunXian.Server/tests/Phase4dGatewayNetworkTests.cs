@@ -150,35 +150,6 @@ static class Phase4dGatewayNetworkTests
             else await c1.ConnectAsync(clientId: 11);
             await c2.ConnectAsync(clientId: 22);
 
-            static async Task EnterWorldAsync(NativeGatewayClient client, string account, ulong charId)
-            {
-                var t = TimeSpan.FromSeconds(3);
-                await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsLoginReq(account, "pw123"));
-                var (_, rLogin) = await client.ReceiveAppMessageAsync(t);
-                Check.Equal((byte)0, NativeAppCodecs.DecodeGmsLoginReply(rLogin).ResultCode);
-                _ = await client.ReceiveAppMessageAsync(t); // line list
-
-                await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsCharInfoReq());
-                var (_, rCharInfo) = await client.ReceiveAppMessageAsync(t);
-                Check.Equal((byte)0, NativeAppCodecs.DecodeGmsCharInfoReply(rCharInfo).ResultCode);
-                _ = await client.ReceiveAppMessageAsync(t); // char preview
-
-                await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsSelectCharReq((long)charId));
-                var (_, rSel) = await client.ReceiveAppMessageAsync(t);
-                Check.Equal((byte)0, NativeAppCodecs.DecodeGmsSelectCharReply(rSel).ResultCode);
-
-                await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsStartGameReq());
-                var (_, rVerify) = await client.ReceiveAppMessageAsync(t);
-                int tid = NativeAppCodecs.DecodeGmsStartVerify(rVerify);
-
-                await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsConfirmStartReq(tid));
-                var (_, rStart) = await client.ReceiveAppMessageAsync(t);
-                Check.Equal((byte)0, NativeAppCodecs.DecodeGmsStartResult(rStart).ResultCode);
-                _ = await client.ReceiveAppMessageAsync(t); // 0x71 0xC9 load data
-                _ = await client.ReceiveAppMessageAsync(t); // 0x71 0xCA scene init
-                _ = await client.ReceiveAppMessageAsync(t); // 0x71 0xB4 self create
-            }
-
             await EnterWorldAsync(c1, "alpha01", 101001);
             await EnterWorldAsync(c2, "beta02", 101002);
 
@@ -243,4 +214,33 @@ static class Phase4dGatewayNetworkTests
         Check.Equal("saves", opts.SaveDir);
         Check.Equal(80.0, opts.SightRadius);
     }
+    internal static async Task EnterWorldAsync(NativeGatewayClient client, string account, ulong charId)
+    {
+        var t = TimeSpan.FromSeconds(3);
+        await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsLoginReq(account, "pw123"));
+        var (_, rLogin) = await client.ReceiveAppMessageAsync(t);
+        Check.Equal((byte)0, NativeAppCodecs.DecodeGmsLoginReply(rLogin).ResultCode);
+        _ = await client.ReceiveAppMessageAsync(t); // line list
+
+        await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsCharInfoReq());
+        var (_, rCharInfo) = await client.ReceiveAppMessageAsync(t);
+        Check.Equal((byte)0, NativeAppCodecs.DecodeGmsCharInfoReply(rCharInfo).ResultCode);
+        _ = await client.ReceiveAppMessageAsync(t); // char preview
+
+        await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsSelectCharReq((long)charId));
+        var (_, rSel) = await client.ReceiveAppMessageAsync(t);
+        Check.Equal((byte)0, NativeAppCodecs.DecodeGmsSelectCharReply(rSel).ResultCode);
+
+        await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsStartGameReq());
+        var (_, rVerify) = await client.ReceiveAppMessageAsync(t);
+        int tid = NativeAppCodecs.DecodeGmsStartVerify(rVerify);
+
+        await client.SendRoutedAsync(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsConfirmStartReq(tid));
+        var (_, rStart) = await client.ReceiveAppMessageAsync(t);
+        Check.Equal((byte)0, NativeAppCodecs.DecodeGmsStartResult(rStart).ResultCode);
+        _ = await client.ReceiveAppMessageAsync(t); // 0x71 0xC9 load data
+        _ = await client.ReceiveAppMessageAsync(t); // 0x71 0xCA scene init
+        _ = await client.ReceiveAppMessageAsync(t); // 0x71 0xB4 self create
+    }
+
 }

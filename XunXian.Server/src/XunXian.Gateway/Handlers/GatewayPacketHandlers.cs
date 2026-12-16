@@ -138,13 +138,4 @@ public sealed class GatewayPacketHandlers
 
         return [];
     }
-
-    public void RemoveFromSight(
-        GatewayPeerSession leaving,
-        IReadOnlyCollection<GatewayPeerSession> allPeers,
-        List<OutboundDelivery> deliveries) =>
-        movement.RemoveFromSight(leaving, allPeers, deliveries);
-
-    public void PersistSessionSave(GatewayPeerSession session) =>
-        lobby.PersistSessionSave(session);
 }

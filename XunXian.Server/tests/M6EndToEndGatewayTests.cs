@@ -332,6 +332,7 @@ static class M6EndToEndGatewayTests
 
             var plane = new OfflineControlPlane(saveDir.FullName);
             GatewayCharacters.Seed(plane, "field1", 101001, 10, 10);
+            GatewayCharacters.Seed(plane, "field2", 101002, 10, 10);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene-1-1"), new SceneTemplate(1, 1, 60), 1);
             var server = new NativeGatewayServer(plane, scene, fieldEngine: fieldEngine);
             GatewayCharacters.Learn(plane, 101001, 4001);
@@ -363,6 +364,21 @@ static class M6EndToEndGatewayTests
 
             var session = server.Sessions.Values.Single();
             Check.Equal(1, session.SceneId);
+            await using var witness = new NativeGatewayClient("127.0.0.1", host.BoundPort);
+            await witness.ConnectAsync(clientId: 202);
+            await Phase4dGatewayNetworkTests.EnterWorldAsync(witness, "field2", 101002);
+            static async Task<byte[]> Until(NativeGatewayClient c, Func<byte[], bool> match)
+            {
+                var end = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < end)
+                {
+                    var (_, packet) = await c.ReceiveAppMessageAsync(end - DateTime.UtcNow);
+                    if (match(packet)) return packet;
+                }
+                throw new TimeoutException();
+            }
+            static int Actor(byte[] packet) => BinaryPrimitives.ReadUInt16LittleEndian(packet.AsSpan(2));
+            await Until(witness, packet => packet[1] == 0xB4 && Actor(packet) == npc.ObjectId);
 
             var cast = new byte[52];
             cast[0] = 0x4A; cast[1] = 0x02;
@@ -381,6 +397,26 @@ static class M6EndToEndGatewayTests
             }
             Check.True(sawDeath && sawDrop);
             Check.True(!npc.Actor.IsAlive);
+            await Until(witness, p => p[1] == 0x80 && p[4] == 1 && Actor(p) == npc.ObjectId);
+            foreach (var c in new[] { client, witness })
+                await Until(c, p => p[1] == 0x80 && Actor(p) == npc.ObjectId);
+            var fresh = await Until(client, p => p[1] == 0xB4);
+            var observed = await Until(witness, p => p[1] == 0xB4);
+            Check.True(fresh.SequenceEqual(observed));
+            Check.True(Actor(fresh) != npc.ObjectId);
+            int previousId = session.AutoId;
+            await client.CloseAsync();
+            await Until(witness, p => p[1] == 0x80 && Actor(p) == previousId);
+            Check.True(!server.Handlers.Combat.World.Npcs.Single().Observers.Contains(previousId));
+            await using var reconnect = new NativeGatewayClient("127.0.0.1", host.BoundPort);
+            await reconnect.ConnectAsync(clientId: 203);
+            await Phase4dGatewayNetworkTests.EnterWorldAsync(reconnect, "field1", 101001);
+            var restored = await Until(reconnect, p => p[1] == 0xB4 && Actor(p) == Actor(fresh));
+            Check.True(restored.SequenceEqual(fresh));
+            var rejoin = await Until(witness, p => p[1] == 0xB4);
+            Check.True(Actor(rejoin) != previousId);
+            await reconnect.CloseAsync();
+            await witness.CloseAsync();
         }
         finally
         {

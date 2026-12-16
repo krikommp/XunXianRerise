@@ -267,6 +267,13 @@ public sealed class LobbyPacketHandler
         _ = NativeAppCodecs.DecodeWorldReturnToSelection(body);
         var deliveries = new List<OutboundDelivery>();
         PersistSessionSave(session);
+        LeaveWorld(session, allPeers, deliveries);
+        deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsEndGameReply(true)));
+        return deliveries;
+    }
+
+    internal void LeaveWorld(GatewayPeerSession session, IReadOnlyCollection<GatewayPeerSession> allPeers, List<OutboundDelivery> deliveries)
+    {
         movement.RemoveFromSight(session, allPeers, deliveries);
         combat.World.Leave(session.AutoId);
         session.AutoId = 0;
@@ -285,8 +292,6 @@ public sealed class LobbyPacketHandler
         session.SkillProjectiles.Clear();
         session.SkillRageStates.Clear();
         session.ActiveStates.Clear();
-        deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsEndGameReply(true)));
-        return deliveries;
     }
 
     public IReadOnlyList<OutboundDelivery> TransferPlayerToScene(

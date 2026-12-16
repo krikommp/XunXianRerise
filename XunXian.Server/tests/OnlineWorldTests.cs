@@ -112,7 +112,7 @@ static class OnlineWorldTests
         }
         catch (IOException) { }
         Check.Equal(1, npc.Drops.Length);
-        Check.Equal(1, world.Collect(player, npc.ObjectId, save, updated => save = updated, 3).Length);
+        Check.Equal(1, world.Collect(player, npc.ObjectId, save, updated => save = updated, 2.1).Length);
         Check.Equal(10, SaveDocument.Parse(save).Cells(10)[35]);
         Check.Equal(0, world.Collect(player, npc.ObjectId, save, _ => throw new Exception("duplicate"), 4).Length);
     }

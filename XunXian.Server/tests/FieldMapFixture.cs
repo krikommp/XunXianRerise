@@ -30,11 +30,11 @@ sealed class FieldMapFixture : IWorldMaps
     public IEnumerable<SceneNpc> Populate(WorldMap map, SceneRefreshObjects objects)
     {
         yield return objects.Initialize(new(1, 1, 0), new(25124, 1, "测试哨兵", 3, 0),
-            new("rectangle_bound", "found", Rectangle, new(10, 10)), map.Navigation.Navigation, respawnSeconds: 10).Object!;
+            new("rectangle_bound", "found", Rectangle, new(10, 10)), map.Navigation.Navigation, respawnSeconds: 2).Object!;
     }
 
     public SentryProfile Profile(NpcDefinition npc) => new(npc.Template, npc.Level, 25, 15, 20, [new(0, 30, [6010])], [], new Dictionary<int, int>());
-    public NpcLifetime Lifetime => new(2, 5);
+    public NpcLifetime Lifetime => new(.5f, 1.5f);
     public LootItem[] Roll(int template) => [new(LootItem.Money, 10)];
     public bool WithinLootRange(OnlineNpc npc, OnlinePlayer player, byte[] save, bool reward) =>
         Vec3F.DistanceXZ(npc.Position, player.Position) <= 5;
