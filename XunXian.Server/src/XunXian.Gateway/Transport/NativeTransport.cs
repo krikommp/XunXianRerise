@@ -6,6 +6,17 @@ namespace XunXian.Gateway.Transport;
 
 public sealed class WireException(string message) : InvalidOperationException(message);
 
+public readonly record struct NativeFrameHeader(byte Kind, int PeerSlot, int Channel);
+public readonly record struct ReasonControlFrame(int PeerSlot, uint Reason);
+
+internal readonly ref struct NativeDataFrame(NativeFrameHeader header, ushort sequence, byte flags, ReadOnlySpan<byte> payload)
+{
+    public NativeFrameHeader Header { get; } = header;
+    public ushort Sequence { get; } = sequence;
+    public byte Flags { get; } = flags;
+    public ReadOnlySpan<byte> Payload { get; } = payload;
+}
+
 public sealed record HelloFrame(byte[] ClientPub128, uint ClientId, uint RoutePassword, bool OriginalClient);
 
 public sealed record ChallengeFrame(
@@ -46,18 +57,18 @@ public static class NativeTransport
         return LineProtocol.Frame(body);
     }
 
-    public static (byte Kind, int PeerSlot, int Channel) OpenFrame(ReadOnlySpan<byte> raw)
+    public static NativeFrameHeader OpenFrame(ReadOnlySpan<byte> raw)
     {
         if (raw.Length < 4 || raw[0] != LineProtocol.Checksum(raw[1..]))
             throw new WireException("bad frame length or checksum");
-        return ((byte)(raw[1] & 0x0f), (raw[2] >> 3) | (raw[3] << 5), raw[2] & 0x07);
+        return new((byte)(raw[1] & 0x0f), (raw[2] >> 3) | (raw[3] << 5), raw[2] & 0x07);
     }
 
     public static byte[] EncodeReject(int peerSlot, uint reason) => EncodeReasonControl(FrameReject, peerSlot, reason);
-    public static (int PeerSlot, uint Reason) DecodeReject(ReadOnlySpan<byte> raw) => DecodeReasonControl(raw, FrameReject);
+    public static ReasonControlFrame DecodeReject(ReadOnlySpan<byte> raw) => DecodeReasonControl(raw, FrameReject);
 
     public static byte[] EncodeClose(int peerSlot, uint reason) => EncodeReasonControl(FrameClose, peerSlot, reason);
-    public static (int PeerSlot, uint Reason) DecodeClose(ReadOnlySpan<byte> raw) => DecodeReasonControl(raw, FrameClose);
+    public static ReasonControlFrame DecodeClose(ReadOnlySpan<byte> raw) => DecodeReasonControl(raw, FrameClose);
 
     private static byte[] EncodeReasonControl(byte kind, int peerSlot, uint reason)
     {
@@ -68,13 +79,31 @@ public static class NativeTransport
         return SealFrame(body);
     }
 
-    private static (int PeerSlot, uint Reason) DecodeReasonControl(ReadOnlySpan<byte> raw, byte expectedKind)
+    private static ReasonControlFrame DecodeReasonControl(ReadOnlySpan<byte> raw, byte expectedKind)
     {
         if (raw.Length != 8) throw new WireException($"expected 8-byte control frame type {expectedKind}");
         var (kind, slot, channel) = OpenFrame(raw);
         if (kind != expectedKind || channel != 0)
             throw new WireException($"unexpected control frame type {kind}/channel {channel}");
-        return (slot, BinaryPrimitives.ReadUInt32LittleEndian(raw.Slice(4, 4)));
+        return new(slot, BinaryPrimitives.ReadUInt32LittleEndian(raw.Slice(4, 4)));
+    }
+
+    internal static NativeDataFrame DecodeData(NativeFrameHeader header, ReadOnlySpan<byte> raw)
+    {
+        if (header.Kind != FrameData || raw.Length <= 7)
+            throw new WireException("invalid DATA header or payload length");
+        return new(header, BinaryPrimitives.ReadUInt16LittleEndian(raw[4..]), raw[6], raw[7..]);
+    }
+
+    internal static byte[] EncodeData(NativeDataFrame message)
+    {
+        var header = message.Header;
+        var body = new byte[6 + message.Payload.Length];
+        PackHeader(header.Kind, header.PeerSlot, header.Channel).CopyTo(body, 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(3), message.Sequence);
+        body[5] = message.Flags;
+        message.Payload.CopyTo(body.AsSpan(6));
+        return SealFrame(body);
     }
 
     public static byte[] EncodeVn1(int value)

@@ -171,7 +171,8 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         lock (gate)
         {
             long nowMs = Environment.TickCount64;
-            var (kind, slot, channel) = NativeTransport.OpenFrame(raw);
+            var header = NativeTransport.OpenFrame(raw);
+            var (kind, _, channel) = header;
 
             if (kind == NativeTransport.FrameHello)
             {
@@ -234,7 +235,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 kind == NativeTransport.FrameData &&
                 channel == 0)
             {
-                var firstMessages = peer.Channel0.Feed(raw, s => peer.RecvCrypt0!.Transform(s, decrypt: true));
+                var firstMessages = peer.Channel0.Feed(NativeTransport.DecodeData(header, raw), s => peer.RecvCrypt0!.Transform(s, decrypt: true));
                 if (firstMessages.Count == 0)
                 {
                     return outbound;
@@ -300,12 +301,13 @@ public sealed class NativeGatewayHost : IAsyncDisposable
 
             if (kind == NativeTransport.FrameData)
             {
+                var frame = channel <= 3 ? NativeTransport.DecodeData(header, raw) : default;
                 IReadOnlyList<byte[]> messages = channel switch
                 {
-                    0 => peer.Channel0.Feed(raw, s => peer.RecvCrypt0!.Transform(s, decrypt: true)),
-                    1 => peer.Channel1.Feed(raw, s => peer.RecvCrypt1!.Transform(s, decrypt: true)),
-                    2 => peer.Channel2.Feed(raw),
-                    3 => peer.Channel3.Feed(raw),
+                    0 => peer.Channel0.Feed(frame, s => peer.RecvCrypt0!.Transform(s, decrypt: true)),
+                    1 => peer.Channel1.Feed(frame, s => peer.RecvCrypt1!.Transform(s, decrypt: true)),
+                    2 => peer.Channel2.Feed(frame),
+                    3 => peer.Channel3.Feed(frame),
                     _ => []
                 };
 

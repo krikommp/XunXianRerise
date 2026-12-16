@@ -40,20 +40,21 @@ public sealed class LocalLineHost : IDisposable
 
     private void Route(IPEndPoint endpoint, Peer peer)
     {
-        var ticket = LineProtocol.TicketPlain((uint)Interlocked.Increment(ref nextId), "127.0.0.1", world);
-        Send(endpoint, LineProtocol.DataFrame(peer.Tx.Transform(ticket), [0,0], 1));
+        var ticket = new LineTicket((uint)Interlocked.Increment(ref nextId), IPAddress.Loopback, world);
+        Send(endpoint, LineProtocol.EncodeData(default, 1, peer.Tx.Transform(LineProtocol.EncodeTicket(ticket))));
         peer.TicketAt = long.MaxValue;
         Console.WriteLine($"LINE {Port} routed to {world}");
     }
 
     private void Receive(IPEndPoint endpoint, byte[] frame, long now)
     {
-        var kind = NativeTransport.OpenFrame(frame).Kind;
+        var header = NativeTransport.OpenFrame(frame);
+        byte kind = header.Kind;
         if (kind == NativeTransport.FrameHello)
         {
-            var client = LineProtocol.ReadLineHello(frame);
+            var hello = LineProtocol.DecodeHello(header, frame);
             var pair = NativeTransport.GenerateDhKeyPair();
-            peers[endpoint] = new Peer(NativeTransport.DeriveSharedKey(pair.PrivateKey, client), now);
+            peers[endpoint] = new Peer(NativeTransport.DeriveSharedKey(pair.PrivateKey, hello.ClientPublic), now);
             Send(endpoint, LineProtocol.ExchangeReply(pair.Public128));
             Console.WriteLine($"LINE {Port} hello");
             return;
@@ -70,29 +71,33 @@ public sealed class LocalLineHost : IDisposable
                 (previous,peer) = (waiting[0].Key,waiting[0].Value);
             }
             if (peer.Verified) return;
-            var ack = LineProtocol.ConfirmLineProof(frame,peer.Key);
+            var proof = LineProtocol.DecodeProof(header, frame);
+            LineProtocol.VerifyProof(proof, peer.Key);
+            var ack = new LineProofAck(proof.Slot,
+                unchecked((ushort)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), RandomNumberGenerator.GetBytes(16));
             peers.Remove(previous);
             peers[endpoint] = peer;
             peer.Verified = true;
             peer.TicketAt = now + 1000;
-            Send(endpoint,ack);
-            Send(endpoint,LineProtocol.DataFrame(peer.Tx.Transform(LineProtocol.V30Probe),[0,0],0));
+            Send(endpoint, LineProtocol.EncodeProofAck(ack));
+            Send(endpoint, LineProtocol.EncodeData(default, 0, peer.Tx.Transform(LineProtocol.EncodeVersionProbe(LineProtocol.LocalVersion))));
             Console.WriteLine($"LINE {Port} confirmed");
             return;
         }
         if (peer == null) return;
         switch (kind)
         {
-            case 7:
-                Send(endpoint,LineProtocol.HeartbeatEcho(frame));
-                Send(endpoint,LineProtocol.HeartbeatProbe(frame));
+            case NativeTransport.FrameNoop:
+                var heartbeat = LineProtocol.DecodeHeartbeat(header, frame);
+                Send(endpoint, LineProtocol.EncodeHeartbeatEcho(heartbeat));
+                Send(endpoint, LineProtocol.EncodeHeartbeatProbe(heartbeat));
                 break;
             case 0 when !peer.Verified && ++peer.Replies == 3 && peer.RebindAt != long.MaxValue:
                 peer.RebindAt = now;
                 break;
-            case 4: Send(endpoint,LineProtocol.Type4Reply()); break;
-            case 6 when peer.Verified:
-                Send(endpoint,LineProtocol.DataAck(frame));
+            case NativeTransport.FrameClose: Send(endpoint, LineProtocol.EncodeControl(LineControl.Type4Reply)); break;
+            case NativeTransport.FrameData when peer.Verified:
+                Send(endpoint, LineProtocol.EncodeDataAck(new(header.PeerSlot, header.Channel)));
                 if (peer.TicketAt != long.MaxValue) Route(endpoint,peer);
                 break;
         }
@@ -130,7 +135,7 @@ public sealed class LocalLineHost : IDisposable
                     {
                         if (!peer.Verified && now >= peer.RebindAt)
                         {
-                            Send(endpoint,LineProtocol.RebindFrame());
+                            Send(endpoint, LineProtocol.EncodeControl(LineControl.Rebind));
                             peer.RebindAt = long.MaxValue;
                         }
                         if (peer.Verified && now >= peer.TicketAt) Route(endpoint,peer);

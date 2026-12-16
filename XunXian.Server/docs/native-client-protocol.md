@@ -75,3 +75,73 @@
 | `71 FF 09` | 14 | 种类、两参数及类型标记、公告号 i32、值 i32 | gateway_world_entry.py、M6EndToEndGatewayTests |
 
 旧的 `71 D0` 静物出视野编码在网关无调用者，当前在线场景交付不包含该命令。离线静物、门状态和刷新回归仍由场景测试覆盖。
+
+## 应用路由与客户端请求
+
+应用请求长度为去除两字节路由后的消息长度。除私聊外，下表为客户端至服务端的 Safe 频道 0。频道 0 的路由头为 `66/67` 加路线 u8，1E 为大厅，FF 为当前世界线，00–33 中的其它值只在匹配当前线时分发。频道 1 私聊直接解码。路由优先位只保留在线格式中，现有服务器同等分发两种优先级。大厅单字节请求保留历史尾字节接受范围，定长世界请求按精确长度匹配。
+
+| 层级和命令 | 字节 | 字段及保留项 | 依据及验证 |
+| --- | ---: | --- | --- |
+| 大厅 `03` | 变长 | 账号 u8 长度 ASCII；VN2 长度和最多 1024 字节 AUTO VData。属性 0 口令、1 验证码、2 八字节扩展、3 角色口令 MD5、4 用户信息、5 版本标记。离线登录只使用账号；扩展语义待证 | native_transport.py、Phase4dGatewayNetworkTests、原版格式模拟 |
+| 大厅 `07` | ≥1 | 线路列表请求，无已使用的额外字段 | Phase4cGatewayResidentTests |
+| 大厅 `04 01` | ≥2 | 角色信息请求 | native_transport.py、本机 UDP |
+| 大厅 `04 03` | 9 + 名称 | GBK 名称 u8 长度且最多 31 字节，职业 u8、模型 u16、保留字 u16、线路 u8 | native_transport.py、ClientRequestTests、场景 300 双模拟会话 |
+| 大厅 `04 04` | 11 + 口令 | 角色 ID i64、ASCII MD5 短串 | native_transport.py、本机 UDP |
+| 大厅 `08` | ≥2 | 线路 u8 | ClientRequestTests、双模拟会话 |
+| 大厅 `18` | ≥1 | 请求开始游戏 | native_transport.py、本机 UDP |
+| 大厅 `05` | 5 | 正事务 i32 | native_transport.py、本机 UDP |
+| 世界 `47` | 2 | 移动方式 u8，识别 0–6 | ClientRequestTests |
+| 世界 `49` | 3 | 目标 u16 | ClientRequestTests、本机 UDP 战斗 |
+| 世界 `4A 00` | 28 | 停步。与下一项共用任务参数、预测标志、位置及导航布局 | native_transport.py、移动测试 |
+| 世界 `4A 04` | 28 | 参数 u16、预测字节、三字节未用区、XYZ f32、导航 u64 | native_transport.py、OnlineWorldTests、双 UDP |
+| 世界 `4A 07` | 28 | 同任务布局，参数承载尸体对象 u16 | native_transport.py、本机 UDP |
+| 世界 `4A 02` | 52 | 技能和目标各 u16、两字节未用区、瞄准 XYZ 与导航、当前位置 XYZ 与导航、客户端步号 u32 | native_transport.py、M6EndToEndGatewayTests |
+| 世界 `29 02` | 9 | 第一个 u16 为领取任务 ID | ClientRequestTests、本机 UDP |
+| 世界 `29 06` | 9 | 第一个 u16 为完成任务 ID | ClientRequestTests、本机 UDP |
+| 世界 `29 0A` | 9 | 两个 u16 为源、目标槽 | ClientRequestTests、装备流程 |
+| 世界 `29 0B` | 9 | 第一个 u16 为物品位置 | ClientRequestTests、道具流程 |
+| 世界 `29 0E` | 9 | 全取已打开尸体，两个 u16 当前未用 | ClientRequestTests、M6EndToEndGatewayTests |
+| 世界 `29 1B` | 9 | 传送阵复活，两个 u16 当前未用 | ClientRequestTests、本机 UDP 复活 |
+| 世界 `29 23` | 9 | 第一个 u16 为取消的状态序号 | ClientRequestTests、M6EndToEndGatewayTests |
+| 世界 `29 2C` | 9 | 第二个 u16 为时装开关编号 | ClientRequestTests、时装路径 |
+| 世界 `2C 01` | 6 | ping i32 | native_transport.py、双 UDP 回选角 |
+| 私聊 `01 01` | 5 + 两个字符串 | GB18030 目标及 u8 长度、GB18030 正文及 u16 长度 | native_transport.py、Phase4dGatewayNetworkTests |
+
+九字节 `29` 命令的末三字节及未被对应子命令使用的参数在解码时跳过。当前没有重发这些入站消息的业务路径。创角保留字和登录扩展在模型内保留原值。
+
+## 世界 UDP 传输帧
+
+长度包括一字节校验和。NativeFrameHeader 解出低四位类型、13 位会话槽与三位频道。可靠 DATA 在 NativeTransport 解出包序号和标志，频道层维护接收顺序、重传窗口、分片以及 VN1/VN2 边界。Safe 频道 0、1 各用独立 QuickCrypt 状态。原版 `81` HELLO 通过首个合法 LOGIN 建立会话。应用服务器之外的 ControlPlaneCodec 保留服务间帧及离线 JSON 命令，生产原版入口使用 NativeAppCodecs。
+
+| 类型和方向 | 字节 | 字段及保留项 | 依据及验证 |
+| --- | ---: | --- | --- |
+| `01/81` HELLO C→S | 144 | 交换头、128 字节 DH 公钥、客户端 ID 与路由口令各 u32 | native_transport.py、Phase4bTransportRuntimeTests、原版格式模拟 |
+| `02` CHALLENGE S→C | 149 | 会话槽 u16、交换标记、三个 u32 定时值、u16 公钥长度、128 字节 DH 公钥 | native_transport.py、Phase4bTransportRuntimeTests |
+| `03` REJECT S→C | 8 | 原因 u32，现有世界入口无主动发送调用 | native_transport.py、NativeTransport 控制编码 |
+| `04` CLOSE 双向 | 8 | 原因 u32，原版首条应用消息无效时下发原因 2。关连接路径按帧类型处理，未使用客户端原因 | NativeTransport、NativeGatewayHost |
+| `05` ACK5 双向 | ≥10 | 频道掩码，各频道含解码和消费序号 u16、VN1 缺失/已到区间、零结束 | native_transport.py、Phase4cGatewayResidentTests、Phase4dGatewayNetworkTests |
+| `06` DATA 双向 | ≥8 | 序号 u16、分片低两位、打包 bit 2、载荷；打包由 VN2 长度分隔，明文频道 2、3 禁用分片及打包 | native_transport.py、可靠分片、重传、空闲及重复包专项 |
+| `07` NOOP 双向 | 13 | 发送和回显毫秒各 u32、阶段 u8 | native_transport.py、双 UDP 保活 |
+| `08 01` PROOF C→S | 23 | 阶段、计数 u16、16 字节证明 | native_transport.py、Phase4bTransportRuntimeTests |
+| `08 02` PROOF ACK S→C | 23 | 阶段、计数 u16、16 字节 nonce | native_transport.py、模拟客户端握手 |
+
+## 原版选线 UDP 入口
+
+LocalLineHost 通过 LineProtocol 解码选线消息。Python 依据为 `control/server-minimal/line_protocol.py` 和 `gateway_line.py`，其中版本载荷由原版会话取证。C# 以本机模拟客户端验证选线后连入世界。下列长度包含校验和，标为明文的内部载荷除外。
+
+| 类型和方向 | 字节 | 字段及保留项 | 依据及验证 |
+| --- | ---: | --- | --- |
+| `01/81` HELLO C→S | ≥135 | 128 字节公钥及 u16 长度，后续扩展当前忽略，测试使用 168 字节 | LineProtocol、Phase4dGatewayNetworkTests |
+| `02` 交换 S→C | 149 | 零槽、交换标记、最大客户端数、两个计时值各 u32、公钥长度及公钥 | line_protocol.py 黄金字节、选线专项 |
+| `E7` 心跳 C→S/S→C | 13 | 回显原校验和及所有内容 | line_protocol.py、选线回环 |
+| `00` 探针 S→C、回复 C→S | 13 | 下行改头为 00 01，保留余下十字节；上行回复仅按低位类型计数 | line_protocol.py、选线回环 |
+| `08` 重绑定 S→C | 13 | 类型后保留 11 个零字节，触发客户端证明 | line_protocol.py、选线回环 |
+| `08 01` 证明 C→S | 23 | 打包槽与原低位标志、计数 u16、16 字节证明 | line_protocol.py、选线回环 |
+| `08 02` 确认 S→C | 23 | 回填槽与低位标志、服务器时间截低 u16、16 字节不透明字段 | line_protocol.py 黄金字节、选线回环 |
+| `04/84` 控制 C→S/S→C | 上行 ≥4、下行 8 | 上行只用类型，回复为 84 加六个零字节 | line_protocol.py、选线回环 |
+| `86` 数据 S→C | 7 + 密文 | 打包槽、序号 u16、保留零、八字节对齐密文 | line_protocol.py、选线回环 |
+| `06/86` 数据 C→S、`85` ACK S→C | 上行 ≥4、ACK 10 | 上行只用类型和打包槽；ACK 回填槽和 01 01 00 01 00 00 | line_protocol.py、选线回环 |
+| `5B` 版本 S→C | 72 明文 | 版本长度与 ASCII 版本、34 位置保留 42、40 位置 ASCII 构建号、其它填零 | line_protocol.py 黄金字节、序号 0 解密 |
+| `5D` 票据 S→C | 16 明文 | 世界端口 u16、IPv4、路由口令 u32、客户端 ID u32、末字节零 | line_protocol.py 黄金字节、序号 1 解密并连接世界 |
+
+尚未实机复测重绑定后的 UDP 源端口变化、实际客户端界面行为和场景 133 自动出生。资源包缺场景 133 的地图。上表只覆盖当前 C# 入口识别或发送的消息，未识别的请求维持原有忽略行为。

@@ -41,7 +41,14 @@ public sealed record WorldSkillTaskCommand(
     ulong AimNavigation,
     uint ClientTick) : IClientRequest;
 
-public sealed record PrivateChatMessage(string PeerName, string Text, int Vip = 0) : IClientRequest;
+public sealed record PrivateChatMessage(string PeerName, string Text) : IClientRequest;
+
+public readonly ref struct ClientRouteFrame(byte channelByte, byte routeIndex, ReadOnlySpan<byte> body)
+{
+    public byte ChannelByte { get; } = channelByte;
+    public byte RouteIndex { get; } = routeIndex;
+    public ReadOnlySpan<byte> Body { get; } = body;
+}
 
 public static partial class NativeAppCodecs
 {
@@ -67,14 +74,14 @@ public static partial class NativeAppCodecs
         return buf;
     }
 
-    public static (byte ChannelByte, byte RouteIdx, byte[] Body) UnwrapClientRoute(ReadOnlySpan<byte> payload)
+    public static ClientRouteFrame UnwrapClientRoute(ReadOnlySpan<byte> payload)
     {
         if (payload.Length < 3 || (payload[0] != RouteChannelNormal && payload[0] != RouteChannelHigh))
             throw new WireException("expected 0x66/0x67 client route prefix");
         byte routeIdx = payload[1];
         if (routeIdx is not (RouteGms or RouteCurrentGzs) && routeIdx > MaxExplicitGzsRoute)
             throw new WireException($"invalid XCLS2 route index {routeIdx}");
-        return (payload[0], routeIdx, payload[2..].ToArray());
+        return new(payload[0], routeIdx, payload[2..]);
     }
 
     private static byte[] EncodeShortString(string value, int maxBytes, Encoding? enc = null)
@@ -545,7 +552,7 @@ public static partial class NativeAppCodecs
         return buf;
     }
 
-    public static PrivateChatMessage DecodePrivateChatDelivery(ReadOnlySpan<byte> msg)
+    public static PrivateChatDelivery DecodePrivateChatDelivery(ReadOnlySpan<byte> msg)
     {
         if (msg.Length < 11 || msg[0] != 0xC9 || msg[1] != 0x02 || msg[2] != 0x01)
             throw new WireException("not a 0xC9 0x02 0x01 private chat delivery");
@@ -558,7 +565,7 @@ public static partial class NativeAppCodecs
         int textStart = 11 + senderLen;
         if (textStart + textLen != msg.Length) throw new WireException("private chat delivery boundary mismatch");
         string text = Gb18030.GetString(msg.Slice(textStart, textLen));
-        return new PrivateChatMessage(sender, text, vip);
+        return new PrivateChatDelivery(sender, text, vip);
     }
 
     [GeneratedRegex(@"^[A-Za-z0-9_-]{2,18}$")]

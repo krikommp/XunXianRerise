@@ -31,10 +31,10 @@ public static partial class NativeAppCodecs
             return DecodePrivateChatReq(message);
         if (channel != 0 || message is not [RouteChannelNormal or RouteChannelHigh, _, _, ..]) return null;
 
-        var (_, route, body) = UnwrapClientRoute(message);
-        if (route == RouteGms) return DecodeLobby(body);
-        if (!inWorld || (route != RouteCurrentGzs && route != line)) return null;
-        return DecodeWorld(body);
+        var route = UnwrapClientRoute(message);
+        if (route.RouteIndex == RouteGms) return DecodeLobby(route.Body);
+        if (!inWorld || (route.RouteIndex != RouteCurrentGzs && route.RouteIndex != line)) return null;
+        return DecodeWorld(route.Body);
     }
 
     public static byte[] EncodeForClient(byte[] payload, int channel, bool originalClient)

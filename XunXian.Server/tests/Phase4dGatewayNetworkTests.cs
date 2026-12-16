@@ -79,7 +79,7 @@ static class Phase4dGatewayNetworkTests
 
         var chatDel = NativeAppCodecs.EncodePrivateChatDelivery("剑客甲", "收到", vip: 2);
         var decChatDel = NativeAppCodecs.DecodePrivateChatDelivery(chatDel);
-        Check.Equal("剑客甲", decChatDel.PeerName);
+        Check.Equal("剑客甲", decChatDel.Sender);
         Check.Equal("收到", decChatDel.Text);
         Check.Equal(2, decChatDel.Vip);
 
@@ -107,7 +107,7 @@ static class Phase4dGatewayNetworkTests
         using var line = new LocalLineHost(0,worldPort);
         using var udp = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,0));
         udp.Connect(System.Net.IPAddress.Loopback,line.Port);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         async Task<byte[]> Receive() => (await udp.ReceiveAsync(timeout.Token)).Buffer;
         var pair = NativeTransport.GenerateDhKeyPair();
         var hello = NativeTransport.EncodeHello(pair.Public128,1,0);
@@ -116,15 +116,29 @@ static class Phase4dGatewayNetworkTests
         udp.Send(hello);
         var reply = NativeTransport.DecodeChallenge(await Receive());
         var key = NativeTransport.DeriveSharedKey(pair.PrivateKey,reply.ServerPub128);
+        var heartbeat = LineProtocol.Frame([0xe7, 0x54, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        udp.Send(heartbeat);
+        Check.True((await Receive()).SequenceEqual(heartbeat));
+        var heartbeatProbe = await Receive();
+        Check.True(heartbeatProbe.AsSpan(1).SequenceEqual(new byte[] { 0, 1, 2, 1, 2, 3, 4, 5, 6, 7, 8, 9 }));
+        udp.Send(LineProtocol.Frame([4, 0, 0]));
+        Check.True((await Receive()).AsSpan(1).SequenceEqual(new byte[] { 0x84, 0, 0, 0, 0, 0, 0 }));
+        for (int i = 0; i < 3; i++) udp.Send(heartbeatProbe);
+        Check.True((await Receive()).AsSpan(1).SequenceEqual(new byte[] { 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }));
         var proof = LineProtocol.ProofFrame(key,5,[4,0]);
         udp.Send(proof);
-        Check.Equal(23,(await Receive()).Length);
+        var proofAck = await Receive();
+        Check.Equal(23, proofAck.Length);
+        Check.True(proofAck.AsSpan(1, 4).SequenceEqual(new byte[] { 8, 4, 0, 2 }));
         var stream=new NativeQuickCrypt(key);
         var probe=await Receive();
-        Check.True(stream.Transform(probe.AsSpan(7),true).SequenceEqual(LineProtocol.V30Probe));
+        Check.True(stream.Transform(probe.AsSpan(7),true).SequenceEqual(LineProtocol.EncodeVersionProbe(LineProtocol.LocalVersion)));
         var ticket=stream.Transform((await Receive()).AsSpan(7),true);
         uint id=System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(ticket.AsSpan(11));
         Check.True(ticket.SequenceEqual(LineProtocol.TicketPlain(id,"127.0.0.1",(ushort)worldPort)));
+        byte[] uplink = LineProtocol.Frame([0x86, 0xb4, 0x12]);
+        udp.Send(uplink);
+        Check.True((await Receive()).AsSpan(1).SequenceEqual(new byte[] { 0x85, 0xb4, 0x12, 1, 1, 0, 1, 0, 0 }));
         return id;
     }
 
@@ -167,7 +181,7 @@ static class Phase4dGatewayNetworkTests
             var (chatCh, chatRaw) = await c2.ReceiveAppMessageAsync(timeout);
             Check.Equal(1, chatCh);
             var chat = NativeAppCodecs.DecodePrivateChatDelivery(chatRaw);
-            Check.Equal("alpha01", chat.PeerName);
+            Check.Equal("alpha01", chat.Sender);
             Check.Equal("组队吗", chat.Text);
 
             // Move c2 far outside SightRadius (20.0) -> both c1 and c2 receive 0x71 0x80 out-of-sight
@@ -183,7 +197,7 @@ static class Phase4dGatewayNetworkTests
             await c1.SendNoopAsync(5000);
             await Task.Delay(50);
             Check.True(c1.LastNoopReply != null);
-            Check.Equal((byte)1, c1.LastNoopReply!.Stage);
+            Check.Equal((byte)1, c1.LastNoopReply!.Value.Stage);
 
             // Return to selection -> persists v11 save via SavedScene.Snapshot and records world.log
             await c2.SendRoutedAsync(NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldReturnToSelection());

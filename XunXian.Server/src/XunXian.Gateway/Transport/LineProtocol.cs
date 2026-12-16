@@ -6,6 +6,26 @@ using System.Text;
 
 namespace XunXian.Gateway.Transport;
 
+public readonly record struct LinePeerSlot(int PeerSlot, int Flags);
+public sealed record LineHello(byte[] ClientPublic);
+public sealed record LineProof(LinePeerSlot Slot, ushort Counter, byte[] Digest);
+public sealed record LineProofAck(LinePeerSlot Slot, ushort Counter, byte[] Nonce);
+public readonly record struct LineVersionProbe(string Version, string BuildTag);
+public sealed record LineTicket(uint ClientId, IPAddress Address, ushort Port, uint RoutePassword = 0);
+
+internal enum LineControl
+{
+    Rebind,
+    Type4Reply
+}
+
+internal readonly ref struct LineHeartbeat(byte typeAndFlags, byte slotLow, ReadOnlySpan<byte> tail)
+{
+    public byte TypeAndFlags { get; } = typeAndFlags;
+    public byte SlotLow { get; } = slotLow;
+    public ReadOnlySpan<byte> Tail { get; } = tail;
+}
+
 /// <summary>
 /// Frame codec for the minimal 3100 line server (line_protocol.py).
 /// Pure functions only; no sockets and no session state.
@@ -25,16 +45,17 @@ public static class LineProtocol
         "d6c1bc28d409e585549bbd2c5dcdd6c208b04eadd8b7a6d997f72cbad88390f",
         System.Globalization.NumberStyles.AllowHexSpecifier);
 
-    public static readonly byte[] V30Probe = BuildV30Probe();
+    // Version and build tag from the two verified line captures.
+    public static LineVersionProbe LocalVersion { get; } = new("3.5.20", "BO2 CAAFS2");
 
-    private static byte[] BuildV30Probe()
+    public static byte[] EncodeVersionProbe(LineVersionProbe message)
     {
         var buf = new byte[72];
         buf[0] = 0x5b;
-        buf[1] = 0x06;
-        "3.5.20"u8.CopyTo(buf.AsSpan(2));
+        buf[1] = checked((byte)Encoding.ASCII.GetByteCount(message.Version));
+        Encoding.ASCII.GetBytes(message.Version, buf.AsSpan(2, 32));
         buf[34] = 0x42;
-        "BO2 CAAFS2"u8.CopyTo(buf.AsSpan(40));
+        Encoding.ASCII.GetBytes(message.BuildTag, buf.AsSpan(40));
         return buf;
     }
 
@@ -87,38 +108,30 @@ public static class LineProtocol
         return output;
     }
 
-    public static byte[] ReadLineHello(ReadOnlySpan<byte> raw)
+    internal static LineHello DecodeHello(NativeFrameHeader header, ReadOnlySpan<byte> raw)
     {
-        if (raw.Length < 7 + PublicBytes || NativeTransport.OpenFrame(raw).Kind != NativeTransport.FrameHello ||
+        if (raw.Length < 7 + PublicBytes || header.Kind != NativeTransport.FrameHello ||
             BinaryPrimitives.ReadUInt16LittleEndian(raw[5..]) != PublicBytes)
             throw new WireException("invalid line HELLO");
-        return raw.Slice(7,PublicBytes).ToArray();
+        return new(raw.Slice(7, PublicBytes).ToArray());
     }
 
-    public static byte[] ConfirmLineProof(ReadOnlySpan<byte> raw, byte[] key)
+    internal static LineProof DecodeProof(NativeFrameHeader header, ReadOnlySpan<byte> raw)
     {
-        if (raw.Length != 23 || NativeTransport.OpenFrame(raw).Kind != NativeTransport.FrameProof || raw[4]!=1 ||
-            !CryptographicOperations.FixedTimeEquals(raw[7..],ProofDigest(key,BinaryPrimitives.ReadUInt16LittleEndian(raw[5..]))))
+        if (raw.Length != 23 || header.Kind != NativeTransport.FrameProof || raw[4] != 1)
             throw new WireException("invalid line proof");
-        return ProofAck(raw[2..4],unchecked((ushort)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),RandomNumberGenerator.GetBytes(16));
+        return new(new(header.PeerSlot, header.Channel), BinaryPrimitives.ReadUInt16LittleEndian(raw[5..]), raw[7..].ToArray());
     }
 
-    public static byte[] ExchangeReply(ReadOnlySpan<byte> serverPublic)
+    internal static void VerifyProof(LineProof proof, ReadOnlySpan<byte> key)
     {
-        if (serverPublic.Length != PublicBytes)
-        {
-            throw new ArgumentException("128-byte server public required", nameof(serverPublic));
-        }
-        var body = new byte[1 + 4 + 1 + 14 + PublicBytes];
-        body[0] = 0x02;
-        body[5] = 0x02;
-        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(6, 4), ExchangeMaxClients);
-        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(10, 4), ExchangeTimerMs);
-        BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(14, 4), ExchangeTimerMs2);
-        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(18, 2), PublicBytes);
-        serverPublic.CopyTo(body.AsSpan(20));
-        return Frame(body);
+        if (!CryptographicOperations.FixedTimeEquals(proof.Digest, ProofDigest(key, proof.Counter)))
+            throw new WireException("invalid line proof");
     }
+
+    public static byte[] ExchangeReply(ReadOnlySpan<byte> serverPublic) =>
+        NativeTransport.EncodeChallenge(serverPublic, noopIntervalMs: ExchangeMaxClients,
+            dropTimeoutMs: ExchangeTimerMs, addressWindowMs: ExchangeTimerMs2);
 
     public static byte[] ProofDigest(ReadOnlySpan<byte> key, ushort counter)
     {
@@ -158,16 +171,17 @@ public static class LineProtocol
         return Frame(body);
     }
 
-    public static byte[] ProofAck(ReadOnlySpan<byte> slot, ushort counter, ReadOnlySpan<byte> payload)
+    public static byte[] ProofAck(ReadOnlySpan<byte> slot, ushort counter, ReadOnlySpan<byte> payload) =>
+        EncodeProofAck(new(DecodeSlot(slot), counter, payload.ToArray()));
+
+    public static byte[] EncodeProofAck(LineProofAck message)
     {
-        if (slot.Length != 2) throw new ArgumentException("slot must be two bytes", nameof(slot));
-        if (payload.Length != 16) throw new ArgumentException("16-byte ACK payload required", nameof(payload));
-        var body = new byte[1 + 2 + 1 + 2 + 16];
-        body[0] = 0x08;
-        slot.CopyTo(body.AsSpan(1, 2));
+        if (message.Nonce.Length != 16) throw new ArgumentException("16-byte ACK payload required", nameof(message));
+        var body = new byte[22];
+        NativeTransport.PackHeader(NativeTransport.FrameProof, message.Slot.PeerSlot, message.Slot.Flags).CopyTo(body, 0);
         body[3] = 0x02;
-        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4, 2), counter);
-        payload.CopyTo(body.AsSpan(6, 16));
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), message.Counter);
+        message.Nonce.CopyTo(body, 6);
         return Frame(body);
     }
 
@@ -177,70 +191,71 @@ public static class LineProtocol
         return [(byte)(((slot & 31) << 3) | flags), (byte)(slot >> 5)];
     }
 
-    public static byte[] DataFrame(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> slotBytes, ushort sequence)
+    public static byte[] EncodeData(LinePeerSlot slot, ushort sequence, ReadOnlySpan<byte> ciphertext)
+    {
+        if (ciphertext.Length % 8 != 0) throw new ArgumentException("ciphertext must be block aligned", nameof(ciphertext));
+        return NativeTransport.EncodeData(new(new(0x86, slot.PeerSlot, slot.Flags), sequence, 0, ciphertext));
+    }
+
+    public static byte[] DataFrame(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> slotBytes, ushort sequence) =>
+        EncodeData(DecodeSlot(slotBytes), sequence, ciphertext);
+
+    private static LinePeerSlot DecodeSlot(ReadOnlySpan<byte> slotBytes)
     {
         if (slotBytes.Length != 2) throw new ArgumentException("slot must be two bytes", nameof(slotBytes));
-        if (ciphertext.Length % 8 != 0) throw new ArgumentException("ciphertext must be block aligned", nameof(ciphertext));
-
-        var body = new byte[1 + 2 + 2 + 1 + ciphertext.Length];
-        body[0] = 0x86;
-        slotBytes.CopyTo(body.AsSpan(1, 2));
-        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(3, 2), sequence);
-        body[5] = 0x00;
-        ciphertext.CopyTo(body.AsSpan(6));
-        return Frame(body);
+        return new((slotBytes[0] >> 3) | (slotBytes[1] << 5), slotBytes[0] & 7);
     }
 
     public static byte[] TicketPlain(uint clientId, string ipv4, ushort port)
     {
-        if (clientId == 0 || port == 0) throw new ArgumentOutOfRangeException(nameof(clientId));
-        if (!IPAddress.TryParse(ipv4, out var ip) || ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
-        {
-            throw new ArgumentException("dotted quad required", nameof(ipv4));
-        }
+        if (!IPAddress.TryParse(ipv4, out var address)) throw new ArgumentException("dotted quad required", nameof(ipv4));
+        return EncodeTicket(new(clientId, address, port));
+    }
+
+    public static byte[] EncodeTicket(LineTicket message)
+    {
+        if (message.ClientId == 0 || message.Port == 0) throw new ArgumentOutOfRangeException(nameof(message));
+        if (message.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+            throw new ArgumentException("dotted quad required", nameof(message));
 
         var output = new byte[16];
         output[0] = 0x5d;
-        BinaryPrimitives.WriteUInt16LittleEndian(output.AsSpan(1, 2), port);
-        ip.GetAddressBytes().CopyTo(output.AsSpan(3, 4));
-        BinaryPrimitives.WriteUInt32LittleEndian(output.AsSpan(7, 4), 0);
-        BinaryPrimitives.WriteUInt32LittleEndian(output.AsSpan(11, 4), clientId);
-        output[15] = 0x00;
+        BinaryPrimitives.WriteUInt16LittleEndian(output.AsSpan(1), message.Port);
+        message.Address.TryWriteBytes(output.AsSpan(3, 4), out _);
+        BinaryPrimitives.WriteUInt32LittleEndian(output.AsSpan(7), message.RoutePassword);
+        BinaryPrimitives.WriteUInt32LittleEndian(output.AsSpan(11), message.ClientId);
         return output;
     }
 
-    public static byte[] HeartbeatEcho(ReadOnlySpan<byte> raw)
+    internal static LineHeartbeat DecodeHeartbeat(NativeFrameHeader header, ReadOnlySpan<byte> raw)
     {
-        if (raw.Length != 13 || (raw[1] & 0x0f) != 7)
-        {
+        if (raw.Length != 13 || header.Kind != NativeTransport.FrameNoop)
             throw new ArgumentException("not a 13-byte heartbeat", nameof(raw));
-        }
-        return raw.ToArray();
+        return new(raw[1], raw[2], raw[3..]);
     }
 
-    public static byte[] HeartbeatProbe(ReadOnlySpan<byte> raw)
-    {
-        if (raw.Length != 13)
-        {
-            throw new ArgumentException("not a 13-byte heartbeat", nameof(raw));
-        }
-        var body = raw[1..].ToArray();
-        body[0] = 0x00;
-        body[1] = 0x01;
-        return Frame(body);
-    }
+    internal static byte[] EncodeHeartbeatEcho(LineHeartbeat message) =>
+        Frame([message.TypeAndFlags, message.SlotLow, .. message.Tail]);
 
-    public static byte[] RebindFrame() => Frame(new byte[12].Select((_, i) => i == 0 ? (byte)0x08 : (byte)0).ToArray());
+    internal static byte[] EncodeHeartbeatProbe(LineHeartbeat message) => Frame([0, 1, .. message.Tail]);
+
+    internal static byte[] EncodeControl(LineControl control) => control switch
+    {
+        LineControl.Rebind => Frame([8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        LineControl.Type4Reply => Frame([0x84, 0, 0, 0, 0, 0, 0]),
+        _ => throw new ArgumentOutOfRangeException(nameof(control))
+    };
+
+    internal static byte[] EncodeDataAck(LinePeerSlot slot)
+    {
+        var header = NativeTransport.PackHeader(0x85, slot.PeerSlot, slot.Flags);
+        return Frame([.. header, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00]);
+    }
 
     public static byte[] DataAck(ReadOnlySpan<byte> raw)
     {
-        if (raw.Length < 4 || (raw[1] & 0x0f) != 6)
-        {
+        if (raw.Length < 4 || (raw[1] & 0x0f) != NativeTransport.FrameData)
             throw new ArgumentException("not an uplink data frame", nameof(raw));
-        }
-        Span<byte> body = [0x85, raw[2], raw[3], 0x01, 0x01, 0x00, 0x01, 0x00, 0x00];
-        return Frame(body);
+        return EncodeDataAck(DecodeSlot(raw[2..4]));
     }
-
-    public static byte[] Type4Reply() => Frame([0x84, 0, 0, 0, 0, 0, 0]);
 }
