@@ -6,33 +6,22 @@ namespace XunXian.Gateway.Session;
 
 public static class GatewayLobby
 {
-    public static readonly byte[] CapturedLineList = Convert.FromHexString(
-        "70070100000004ccb0c0c7ff010000010900000004bdbbd2d7ffff00000000");
-
-    public static byte[] CreatePlayerData(
-        ulong characterId,
-        ulong accountId,
-        string characterName,
-        int sceneId,
-        int gzsIndex,
-        (float X, float Y, float Z) positionXyz,
-        (int Model, int Level, int Career) appearance)
+    public static byte[] LineList(int line)
     {
-        var blob = SaveWriter.EncodePlayerSave(
-            onlyId: characterId,
-            accountId: accountId,
-            characterName: characterName,
-            sceneId: (ushort)sceneId,
-            gzsIndex: (byte)gzsIndex,
-            positionXyz: new[] { positionXyz.X, positionXyz.Y, positionXyz.Z });
-        return SavedPlayerState.UpdateAttributes(blob, new Dictionary<int, int>
-        {
-            [PlayerAttributeIds.Model] = appearance.Model,
-            [PlayerAttributeIds.Level] = appearance.Level,
-            [PlayerAttributeIds.Career] = appearance.Career,
-            [PlayerAttributeIds.LineFlag] = 1,
-            [PlayerAttributeIds.GzsIndex] = gzsIndex,
-        });
+        var name = System.Text.CodePagesEncodingProvider.Instance.GetEncoding(936)!.GetBytes($"{line}线");
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes);
+        writer.Write((byte)0x70);
+        writer.Write((byte)0x07);
+        writer.Write(line);
+        writer.Write(checked((byte)name.Length));
+        writer.Write(name);
+        writer.Write((byte)0xff);
+        writer.Write((byte)1);
+        writer.Write((ushort)0);
+        writer.Write((byte)1);
+        writer.Write((byte)0);
+        return bytes.ToArray();
     }
 
     public static byte[] CharacterPreview(ulong characterId, byte[] playerBlob, bool originalClient = false)

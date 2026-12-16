@@ -12,12 +12,9 @@ namespace XunXian.Gateway.Handlers;
 
 public sealed record OutboundDelivery(GatewayPeerSession Target, int Channel, byte[] Payload);
 
-public delegate IReadOnlyList<byte[]> GatewayPacketHandler(GatewayPeerSession session, ReadOnlySpan<byte> payload);
-
 public sealed class GatewayPacketHandlers
 {
     private static readonly bool TraceWorld = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_WORLD") == "1";
-    private readonly Dictionary<(byte Channel, byte Opcode), GatewayPacketHandler> handlers = [];
     private readonly LobbyPacketHandler lobby;
     private readonly WorldMovementHandler movement;
 
@@ -28,7 +25,6 @@ public sealed class GatewayPacketHandlers
 
     public GatewayPacketHandlers(
         OfflineControlPlane controlPlane,
-        GatewayLineRouter lines,
         GatewaySightSync? sightSync = null,
         SavedScene? scene = null,
         Func<ushort, byte, SavedScene?>? sceneResolver = null,
@@ -37,24 +33,11 @@ public sealed class GatewayPacketHandlers
         FieldCombatEngine? fieldEngine = null,
         ItemUseRuntime? itemUseRuntime = null)
     {
-        movement = new WorldMovementHandler(sightSync ?? new GatewaySightSync(), scene);
+        movement = new WorldMovementHandler(sightSync ?? new GatewaySightSync());
         Combat = new CombatPacketHandler(fieldEngine, controlPlane);
-        lobby = new LobbyPacketHandler(controlPlane, lines, scene, movement, sceneResolver, clientSyncAttributeIds, tableRowLookup, Combat);
+        lobby = new LobbyPacketHandler(controlPlane, Combat, scene, movement, sceneResolver, clientSyncAttributeIds, tableRowLookup);
         InventoryQuest = new InventoryQuestHandler(scene, controlPlane, tableRowLookup, itemUseRuntime);
         Social = new SocialPacketHandler();
-
-        Register(0x70, 0x01, lobby.HandleLineListRequest);
-        Register(0x70, 0x03, lobby.HandleCharacterPreviewRequest);
-    }
-
-    public void Register(byte channel, byte opcode, GatewayPacketHandler handler) =>
-        handlers[(channel, opcode)] = handler;
-
-    public IReadOnlyList<byte[]> Dispatch(GatewayPeerSession session, ReadOnlySpan<byte> message)
-    {
-        if (message.Length < 2) return [];
-        var key = (message[0], message[1]);
-        return handlers.TryGetValue(key, out var handler) ? handler(session, message[2..]) : [];
     }
 
     public IReadOnlyList<OutboundDelivery> DispatchChannel(
@@ -90,8 +73,7 @@ public sealed class GatewayPacketHandlers
             return replies;
         }
 
-        var legacyReplies = Dispatch(session, message);
-        return legacyReplies.Select(r => new OutboundDelivery(session, channel, r)).ToArray();
+        return [];
     }
 
     private IReadOnlyList<OutboundDelivery> HandleWorldMessage(
@@ -156,13 +138,6 @@ public sealed class GatewayPacketHandlers
 
         return [];
     }
-
-    public void SyncSightForMove(
-        GatewayPeerSession observer,
-        IReadOnlyCollection<GatewayPeerSession> allPeers,
-        double sightRadius,
-        List<OutboundDelivery> deliveries) =>
-        movement.SyncSightForMove(observer, allPeers, sightRadius, deliveries);
 
     public void RemoveFromSight(
         GatewayPeerSession leaving,

@@ -6,32 +6,41 @@ using XunXian.Gameplay.Skills;
 using XunXian.Persistence;
 using XunXian.Resources.World;
 
-namespace XunXian.Gateway.Session;
+namespace Server;
 
 public sealed record NewCharacterSetup(ushort SceneId, Vec3F Position, TableSet Tables)
 {
     public byte[] Create(ulong characterId, ulong accountId, string name, byte line, int model, int career)
     {
-        var blob = GatewayLobby.CreatePlayerData(characterId, accountId, name, SceneId, line,
+        var blob = CreatePlayerData(characterId, accountId, name, SceneId, line,
             (Position.X, Position.Y, Position.Z), (model, 0, career));
         return Initialize(blob, model, career);
     }
 
-    public byte[] InitializeIncompleteSave(byte[] blob)
+    private static byte[] CreatePlayerData(
+        ulong characterId,
+        ulong accountId,
+        string characterName,
+        int sceneId,
+        int gzsIndex,
+        (float X, float Y, float Z) positionXyz,
+        (int Model, int Level, int Career) appearance)
     {
-        var document = SaveDocument.Parse(blob);
-        if (document.Records().Any(record => record.Id is not (1 or 2 or 3 or 4 or 5 or 7 or 10 or 28 or 36)))
-            return blob;
-
-        var attrs = PlayerAttributes.Read(blob);
-        if (attrs.Keys.Any(key => key is not (PlayerAttributeIds.Model or PlayerAttributeIds.Level or
-                PlayerAttributeIds.Career or PlayerAttributeIds.LineFlag or PlayerAttributeIds.GzsIndex)) ||
-            attrs.GetValueOrDefault(PlayerAttributeIds.Level) != 0 ||
-            !attrs.TryGetValue(PlayerAttributeIds.Model, out int model) ||
-            !attrs.TryGetValue(PlayerAttributeIds.Career, out int career))
-            return blob;
-
-        return Initialize(blob, model, career);
+        var blob = SaveWriter.EncodePlayerSave(
+            onlyId: characterId,
+            accountId: accountId,
+            characterName: characterName,
+            sceneId: (ushort)sceneId,
+            gzsIndex: (byte)gzsIndex,
+            positionXyz: new[] { positionXyz.X, positionXyz.Y, positionXyz.Z });
+        return SavedPlayerState.UpdateAttributes(blob, new Dictionary<int, int>
+        {
+            [PlayerAttributeIds.Model] = appearance.Model,
+            [PlayerAttributeIds.Level] = appearance.Level,
+            [PlayerAttributeIds.Career] = appearance.Career,
+            [PlayerAttributeIds.LineFlag] = 1,
+            [PlayerAttributeIds.GzsIndex] = gzsIndex,
+        });
     }
 
     private byte[] Initialize(byte[] blob, int model, int career)

@@ -10,12 +10,10 @@ namespace XunXian.Gateway.Handlers;
 public sealed class WorldMovementHandler
 {
     private readonly GatewaySightSync sightSync;
-    private readonly SavedScene? scene;
 
-    public WorldMovementHandler(GatewaySightSync sightSync, SavedScene? scene)
+    public WorldMovementHandler(GatewaySightSync sightSync)
     {
         this.sightSync = sightSync;
-        this.scene = scene;
     }
 
     public IReadOnlyList<OutboundDelivery> HandleMove(

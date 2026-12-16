@@ -42,17 +42,6 @@ public sealed class GatewayPeerSession : OnlinePlayer
     public NativeQuickCrypt? RecvCrypt1 { get; set; }
     public NativeQuickCrypt? SendCrypt0 { get; set; }
     public NativeQuickCrypt? SendCrypt1 { get; set; }
-    public NativeQuickCrypt? RecvCrypt
-    {
-        get => RecvCrypt0;
-        set => RecvCrypt0 = value;
-    }
-    public NativeQuickCrypt? SendCrypt
-    {
-        get => SendCrypt0;
-        set => SendCrypt0 = value;
-    }
-
     public bool LoggedIn { get; set; }
     public ulong? SelectedCharacterId { get; set; }
     public byte? SelectedLineIndex { get; set; }
@@ -77,7 +66,6 @@ public sealed class GatewayPeerSession : OnlinePlayer
     public long LastCombatMs { get; set; }
     public ushort OpenLootTargetId { get; set; }
     public Dictionary<ushort, (ushort Group, double ExpiresAt)> ActiveStates { get; } = [];
-    public ushort NextStateSerial { get; set; } = 1;
 
     public GatewayPeerSession(int peerSlot)
     {

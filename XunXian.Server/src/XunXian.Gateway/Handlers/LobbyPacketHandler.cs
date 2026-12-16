@@ -16,13 +16,12 @@ public sealed class LobbyPacketHandler
 
     private readonly OfflineCharacters characters;
     private readonly OfflineControlPlane controlPlane;
-    private readonly GatewayLineRouter lines;
     private readonly SavedScene? scene;
     private readonly Func<ushort, byte, SavedScene?>? sceneResolver;
     private readonly IReadOnlySet<int>? clientSyncAttributeIds;
     private readonly Func<int, int, IReadOnlyList<string>?>? tableRowLookup;
     private readonly WorldMovementHandler movement;
-    private readonly CombatPacketHandler? combat;
+    private readonly CombatPacketHandler combat;
     private static readonly bool TraceEntry = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_ENTRY") == "1";
     private int nextTransactionId = 1000;
 
@@ -37,17 +36,15 @@ public sealed class LobbyPacketHandler
 
     public LobbyPacketHandler(
         OfflineControlPlane controlPlane,
-        GatewayLineRouter lines,
+        CombatPacketHandler combat,
         SavedScene? scene,
         WorldMovementHandler movement,
         Func<ushort, byte, SavedScene?>? sceneResolver = null,
         IReadOnlySet<int>? clientSyncAttributeIds = null,
-        Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null,
-        CombatPacketHandler? combat = null)
+        Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null)
     {
         this.controlPlane = controlPlane;
         characters = new(controlPlane);
-        this.lines = lines;
         this.scene = scene;
         this.movement = movement;
         this.sceneResolver = sceneResolver;
@@ -75,6 +72,9 @@ public sealed class LobbyPacketHandler
             session.AccountName = req.Account;
             session.AccountId = OfflineCharacters.AccountId(req.Account);
             session.CharacterId = characters.Resolve(session.AccountId);
+            if (characters.Read(session.AccountId, session.CharacterId) is {} owned)
+                HydrateSessionFromSave(session, owned);
+            else session.GzsIndex = 1;
             session.LoggedIn = true;
             if (session.OriginalClient)
             {
@@ -82,14 +82,14 @@ public sealed class LobbyPacketHandler
                 return deliveries;
             }
             deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsLoginReply(0, (uint)session.ClientId, session.AccountId)));
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CapturedLineList));
+            deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.LineList(session.GzsIndex)));
             return deliveries;
         }
 
         if (!session.LoggedIn || session.InWorld) return [];
         if (op == 0x07)
         {
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CapturedLineList));
+            deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.LineList(session.GzsIndex)));
             return deliveries;
         }
 
@@ -202,27 +202,11 @@ public sealed class LobbyPacketHandler
                 return deliveries;
             }
             session.PendingStartTransactionId = 0;
-            bool initialized = false;
-            if (session.OriginalClient && CharacterSetup != null)
-            {
-                try
-                {
-                    var prepared = CharacterSetup.InitializeIncompleteSave(blob);
-                    initialized = !ReferenceEquals(prepared, blob);
-                    blob = prepared;
-                }
-                catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
-                {
-                    LogEntry(session, $"starter initialization failed: {error.Message}");
-                    deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(2, 0)));
-                    return deliveries;
-                }
-            }
             HydrateSessionFromSave(session, blob);
             LogEntry(session, $"start scene={session.SceneId} line={session.GzsIndex} position=({session.Position.X},{session.Position.Y},{session.Position.Z})");
-            if (combat?.World.Maps is {} maps && !maps.Available(session.SceneId))
+            if (combat.World.Maps is {} maps && !maps.Available(session.SceneId))
                 return [new(session, 0, NativeAppCodecs.EncodeGmsStartResult(2, 0))];
-            session.Navigation = combat?.World.Enter(session.SceneId, session.GzsIndex);
+            session.Navigation = combat.World.Enter(session.SceneId, session.GzsIndex);
             session.MoveMethod = 1;
             if (session.Navigation is { } entryNavigation)
             {
@@ -237,23 +221,11 @@ public sealed class LobbyPacketHandler
                 }
                 session.AreaId = placement.NavigationId;
                 session.Position = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
-                if (session.Position != position)
-                    blob = SaveDelta.Append(blob, SaveWriter.Scalars(new Dictionary<int, object>
-                    {
-                        [1] = session.Position.X,
-                        [2] = session.Position.Y,
-                        [3] = session.Position.Z,
-                    }));
+                if (session.Position != position) blob = session.LocatedSave(blob);
                 LogEntry(session, $"start navigation=0x{session.AreaId:X16} resolvedPosition=({session.Position.X},{session.Position.Y},{session.Position.Z})");
             }
-            if (initialized)
-            {
-                controlPlane.WriteSave(session.CharacterId.ToString(), blob);
-                var inventory = SavedInventory.Read(blob);
-                LogEntry(session, $"initialized starter save level={session.Appearance.Level} items={inventory.Units.Count} boxes={inventory.Capacities.Count}");
-            }
             session.Join(ResolveScene((ushort)session.SceneId, (byte)session.GzsIndex), blob);
-            session.AutoId = combat!.World.Allocate();
+            session.AutoId = combat.World.Allocate();
             session.InWorld = true;
 
             if (session.OriginalClient)
@@ -280,7 +252,7 @@ public sealed class LobbyPacketHandler
                 deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)session.AutoId)));
                 deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(1, queueSize: null)));
                 movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
-                combat?.SyncNpcSight(session, sightRadius, deliveries);
+                combat.SyncNpcSight(session, sightRadius, deliveries);
                 LogEntry(session, $"prepared world entry scene={session.SceneId} messages={deliveries.Count}");
                 return deliveries;
             }
@@ -313,7 +285,7 @@ public sealed class LobbyPacketHandler
         var deliveries = new List<OutboundDelivery>();
         PersistSessionSave(session);
         movement.RemoveFromSight(session, allPeers, deliveries);
-        combat!.World.Leave(session.AutoId);
+        combat.World.Leave(session.AutoId);
         session.AutoId = 0;
         session.OpenLootTargetId = 0;
         session.SelectedCharacterId = null;
@@ -341,8 +313,8 @@ public sealed class LobbyPacketHandler
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
-        if (!session.InWorld || (combat?.World.Maps is {} maps && !maps.Available(targetSceneId))) return [];
-        var nextNavigation = combat!.World.Enter(targetSceneId, session.GzsIndex);
+        if (!session.InWorld || (combat.World.Maps is {} maps && !maps.Available(targetSceneId))) return [];
+        var nextNavigation = combat.World.Enter(targetSceneId, session.GzsIndex);
         ulong area = 0;
         if (nextNavigation != null)
         {
@@ -395,18 +367,6 @@ public sealed class LobbyPacketHandler
             ?? throw new InvalidDataException("missing owned character on leave");
         controlPlane.WriteSave(session.CharacterId.ToString(), session.LocatedSave(current));
         session.Detach();
-    }
-
-    public IReadOnlyList<byte[]> HandleLineListRequest(GatewayPeerSession session, ReadOnlySpan<byte> payload)
-    {
-        _ = lines;
-        return [GatewayLobby.CapturedLineList];
-    }
-
-    public IReadOnlyList<byte[]> HandleCharacterPreviewRequest(GatewayPeerSession session, ReadOnlySpan<byte> payload)
-    {
-        if (characters.Read(session.AccountId, session.CharacterId) is not {} blob) return [];
-        return [GatewayLobby.CharacterPreview(session.CharacterId, blob)];
     }
 
     private SavedScene? ResolveScene(ushort sceneId, byte gzsIndex) =>

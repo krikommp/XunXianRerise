@@ -13,9 +13,6 @@ namespace XunXian.Gateway.Server;
 public sealed class NativeGatewayServer
 {
     public OfflineControlPlane ControlPlane { get; }
-    public SavedScene? Scene { get; }
-    public GatewayLineRouter LineRouter { get; }
-    public GatewaySceneRegistry SceneRegistry { get; }
     public GatewayPacketHandlers Handlers { get; }
     public GatewaySightSync SightSync { get; } = new();
     public Dictionary<int, GatewayPeerSession> Sessions { get; } = [];
@@ -30,25 +27,9 @@ public sealed class NativeGatewayServer
         ItemUseRuntime? itemUseRuntime = null)
     {
         ControlPlane = controlPlane ?? new OfflineControlPlane();
-        Scene = scene;
-        LineRouter = new GatewayLineRouter();
-        SceneRegistry = new GatewaySceneRegistry();
         Handlers = new GatewayPacketHandlers(
-            ControlPlane, LineRouter, SightSync, Scene,
+            ControlPlane, SightSync, scene,
             sceneResolver, clientSyncAttributeIds, tableRowLookup, fieldEngine, itemUseRuntime);
-    }
-
-    public GatewayPeerSession AdmitSession(int peerSlot, int clientId, ulong accountId, ulong characterId, string characterName)
-    {
-        var session = new GatewayPeerSession(peerSlot)
-        {
-            ClientId = clientId,
-            AccountId = accountId,
-            CharacterId = characterId,
-            CharacterName = characterName,
-        };
-        Sessions[peerSlot] = session;
-        return session;
     }
 
     public void DisconnectSession(int peerSlot)
