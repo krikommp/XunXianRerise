@@ -34,6 +34,10 @@ Set-Location XunXianRerise
 
 账号和密码仅在本次运行时输入。默认等你看到登录界面并选中账号框后再发送按键。可用 `-LoginDelaySeconds 15` 启用定时填写，或用 `-NoAutoLogin` 手动登录。脚本检查前台进程是否为刚启动的客户端，登录结果请看客户端。`-ServerOnly` 仅启动网关。服务器日志和默认测试存档写入已忽略的 `.local-client-test/`，启动时会显示 PID 和日志位置。
 
+## 启动本地 VM 服
+
+开服、查看线路状态、连接客户端和关服见 [本地 VM 开服说明](XunXian.Server/docs/local-vm-server.md)。
+
 ## 继续开发
 
 - [服务端目标架构、玩法约定与迁移计划](XunXian.Server/docs/server-design.md)
