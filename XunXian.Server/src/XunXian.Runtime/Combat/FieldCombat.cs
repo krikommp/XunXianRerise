@@ -160,7 +160,7 @@ public sealed class FieldCombatEngine
         Effects = new CombatEffectContext(manager);
     }
 
-    public void OnDamaged(SentryActor sentry, int attackerId, int damage, long threatDelta, bool percentageThreat)
+    public static void OnDamaged(SentryActor sentry, int attackerId, int damage, long threatDelta, bool percentageThreat)
     {
         if (!sentry.IsAlive || damage <= 0) return;
         sentry.FirstAttackerId ??= attackerId;

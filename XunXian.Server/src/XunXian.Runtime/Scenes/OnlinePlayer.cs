@@ -126,6 +126,50 @@ public class OnlinePlayer
         SceneId = sceneId;
     }
 
+    public int TakeDamage(int damage, ushort area, byte[] save, Action<byte[]> persist)
+    {
+        if (CombatHealth <= 0 || damage <= 0) return 0;
+        int lost = Math.Min(CombatHealth, damage);
+        int remaining = CombatHealth - lost;
+        var updated = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int>
+        {
+            [PlayerAttributeIds.Health] = remaining
+        });
+        if (remaining == 0) updated = SavedPlayerState.SetDeathArea(updated, area);
+        persist(LocatedSave(updated));
+        CombatHealth = remaining;
+        LastCombatMs = Environment.TickCount64;
+        if (remaining == 0)
+        {
+            DeadAreaId = area;
+            StopWalk();
+        }
+        return lost;
+    }
+
+    public bool Revive(Vec3F portal, ulong navigation, byte[] save, Action<byte[]> persist)
+    {
+        if (CombatHealth > 0 || navigation == 0) return false;
+        int health = Math.Max(1, MaxHealth / 5);
+        int mana = MaxMana / 5;
+        int stamina = Math.Max(1, MaxStamina / 5);
+        var updated = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int>
+        {
+            [PlayerAttributeIds.Health] = health,
+            [PlayerAttributeIds.Mana] = mana,
+            [10] = stamina,
+            [34] = 1,
+        });
+        Transfer(ActiveScene, checked((ushort)SceneId), portal, SavedPlayerState.SetDeathArea(updated, 0), persist);
+        AreaId = navigation;
+        CombatHealth = health;
+        CombatMana = mana;
+        Stamina = stamina;
+        DeadAreaId = 0;
+        LastCombatMs = Environment.TickCount64;
+        return true;
+    }
+
     public void Detach()
     {
         StopWalk();

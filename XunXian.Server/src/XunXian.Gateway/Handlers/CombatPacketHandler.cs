@@ -85,46 +85,14 @@ public sealed partial class CombatPacketHandler
 
     public IReadOnlyList<OutboundDelivery> HandleReviveAtPortal(GatewayPeerSession session)
     {
-        if (session.CombatHealth > 0 && session.DeadAreaId == 0) return [];
-
-        if (World.Maps is not {} maps) return [];
-        var portal = maps.StartPosition(session.SceneId);
-
-        ulong navigationId = 1;
-        if (session.Navigation is { } navigation)
-        {
-            var landing = navigation.ResolveEntry(new RefreshMarker("revival", portal.X, portal.Y, portal.Z, "0"));
-            if (landing == null) return [];
-            portal = new Vec3F((float)landing.Point.X, (float)landing.Height, (float)landing.Point.Z);
-            navigationId = landing.NavigationId;
-        }
-
-        session.CombatHealth = Math.Max(1, session.MaxHealth / 5);
-        session.CombatMana = session.MaxMana / 5;
-        session.Stamina = Math.Max(1, session.MaxStamina / 5);
-        session.DeadAreaId = 0;
-        session.MoveTo(portal, navigationId);
-        session.LastCombatMs = Environment.TickCount64;
-
-        var save = ReadPlayerSave(session);
-        if (save != null)
-        {
-            var updated = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int>
-            {
-                [PlayerAttributeIds.Health] = session.CombatHealth,
-                [PlayerAttributeIds.Mana] = session.CombatMana,
-                [10] = session.Stamina,
-                [34] = 1,
-            });
-            updated = SaveDelta.Append(updated, SaveWriter.Scalars(new Dictionary<int, object>
-            {
-                [1] = portal.X,
-                [2] = portal.Y,
-                [3] = portal.Z,
-                [30] = (ushort)0,
-            }));
-            WritePlayerSave(session, updated);
-        }
+        if (session.CombatHealth > 0 || World.Maps is not {} maps || session.Navigation is not {} navigation ||
+            ReadPlayerSave(session) is not {} save) return [];
+        var start = maps.StartPosition(session.SceneId);
+        var landing = navigation.ResolveEntry(new RefreshMarker("revival", start.X, start.Y, start.Z, "0"));
+        if (landing == null) return [];
+        var portal = WorldMaps.Position(landing);
+        var navigationId = landing.NavigationId;
+        if (!session.Revive(portal, navigationId, save, blob => WritePlayerSave(session, blob))) return [];
 
         return
         [
@@ -181,7 +149,7 @@ public sealed partial class CombatPacketHandler
         foreach (var peer in peersInWorld)
         {
             SyncNpcSight(peer, sightRadius, deliveries);
-            AdvanceOnlineSkills(peer, peersInWorld, nowSec, deliveries);
+            AdvanceOnlineSkills(peer, peersInWorld, sightRadius, nowSec, deliveries);
             if (onlineSkills != null && peer.OriginalClient)
             {
                 bool fighting = peer.CombatHealth > 0 && (nowMs - peer.LastCombatMs < 2000 || npcs.Any(npc =>
@@ -307,12 +275,5 @@ public sealed partial class CombatPacketHandler
     private void WritePlayerSave(GatewayPeerSession session, byte[] updated)
     {
         controlPlane.WriteSave(session.CharacterId.ToString(), updated);
-    }
-
-    private void PersistPlayerAttributes(GatewayPeerSession session, IReadOnlyDictionary<int, int> updates)
-    {
-        var save = ReadPlayerSave(session);
-        if (save == null) return;
-        WritePlayerSave(session, SavedPlayerState.UpdateAttributes(save, updates));
     }
 }

@@ -103,8 +103,8 @@ static class M3CombatEngineTests
             var sentry = new SentryActor(10, profile, new Vec3F(0, 0, 0));
             Check.Equal("idle", engine.StepAi(sentry, _ => new Vec3F(2, 0, 0), 10.0, _ => 0).State);
 
-            engine.OnDamaged(sentry, attackerId: 1, damage: 100, threatDelta: 100, percentageThreat: false);
-            engine.OnDamaged(sentry, attackerId: 2, damage: 450, threatDelta: 500, percentageThreat: false);
+            FieldCombatEngine.OnDamaged(sentry, attackerId: 1, damage: 100, threatDelta: 100, percentageThreat: false);
+            FieldCombatEngine.OnDamaged(sentry, attackerId: 2, damage: 450, threatDelta: 500, percentageThreat: false);
             engine.ApplyTaunt(sentry, attackerId: 1, expiresAt: 15.0);
 
             var step1 = engine.StepAi(sentry, _ => new Vec3F(3, 0, 0), now: 10.0, _ => 0);
@@ -114,7 +114,7 @@ static class M3CombatEngineTests
             Check.Equal(2, step1.TransitionedPhase!.Value); // HP 450/1000 <= 50%
 
             // Drop HP below 30% -> self heal triggers
-            engine.OnDamaged(sentry, attackerId: 2, damage: 250, threatDelta: 10, percentageThreat: false);
+            FieldCombatEngine.OnDamaged(sentry, attackerId: 2, damage: 250, threatDelta: 10, percentageThreat: false);
             var stepHeal = engine.StepAi(sentry, _ => new Vec3F(3, 0, 0), now: 11.0, _ => 0);
             Check.Equal("self_heal", stepHeal.State);
             Check.Equal(3002, stepHeal.SelectedSkillId!.Value);

@@ -71,7 +71,7 @@ public sealed class WorldMaps(ResourceCatalog catalog, TableManager tables, stri
         return Position(point);
     }
 
-    internal static Vec3F Position(RefreshPlacement p) => new((float)p.Point.X, (float)p.Height, (float)p.Point.Z);
+    public static Vec3F Position(RefreshPlacement p) => new((float)p.Point.X, (float)p.Height, (float)p.Point.Z);
 
     public bool WithinLootRange(OnlineNpc npc, OnlinePlayer player, byte[] save, bool reward)
     {

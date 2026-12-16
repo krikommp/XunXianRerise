@@ -112,19 +112,13 @@ public sealed partial class CombatPacketHandler
             return;
         }
         if (damage <= 0) return;
-        target.CombatHealth -= damage;
-        target.LastCombatMs = Environment.TickCount64;
-        var updated = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [PlayerAttributeIds.Health] = target.CombatHealth });
+        target.TakeDamage(damage, checked((ushort)npc.Spawn.Source.Area), save, blob => WritePlayerSave(target, blob));
         if (target.CombatHealth == 0)
         {
-            target.DeadAreaId = checked((ushort)npc.Spawn.Source.Area);
-            updated = SaveDelta.Append(updated, SaveWriter.Scalars(new Dictionary<int, object> { [30] = target.DeadAreaId }));
             npc.Actor.ThreatTargets.Remove(target.AutoId);
-            target.StopWalk();
             foreach (var observer in Viewers(target, peers, sight))
                 deliveries.Add(new(observer, 0, GatewayWorldEntry.EncodeCharacterDeath((ushort)target.AutoId)));
         }
-        WritePlayerSave(target, updated);
         deliveries.Add(new(target, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, target.CombatHealth)));
         var packet = GatewayWorldEntry.EncodeCombatValue((ushort)target.AutoId, (uint)damage, 3);
         foreach (var viewer in NpcViewers(npc, peers, sight)) deliveries.Add(new(viewer, 0, packet));

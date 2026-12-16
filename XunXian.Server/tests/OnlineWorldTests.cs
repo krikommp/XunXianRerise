@@ -12,6 +12,40 @@ namespace Server;
 static class OnlineWorldTests
 {
     [Test]
+    static void online_death_and_revival_commit_before_visibility()
+    {
+        var plane = new OfflineControlPlane(null);
+        GatewayCharacters.Seed(plane, "owner", 42);
+        byte[] save = plane.ReadSave("42")!;
+        var player = new OnlinePlayer();
+        player.Restore(save, null);
+        player.MoveTo(new(7, 8, 9), 1);
+        static void Reject(byte[] _) => throw new IOException("write failure");
+        try { player.TakeDamage(1200, 12, save, Reject); throw new Exception("expected failure"); }
+        catch (IOException) { }
+        Check.Equal(1000, player.CombatHealth);
+        Check.Equal((ushort)0, player.DeadAreaId);
+        Check.Equal(1000, player.TakeDamage(1200, 12, save, blob => save = blob));
+        var fallen = new OnlinePlayer();
+        fallen.Restore(save, null);
+        Check.Equal(player.Position, fallen.Position);
+        Check.Equal(0, fallen.CombatHealth);
+        Check.Equal((ushort)12, fallen.DeadAreaId);
+        var portal = new Vec3F(1, 2, 3);
+        try { player.Revive(portal, 2, save, Reject); throw new Exception("expected failure"); }
+        catch (IOException) { }
+        Check.Equal(fallen.Position, player.Position);
+        Check.Equal(0, player.CombatHealth);
+        Check.Equal((ushort)12, player.DeadAreaId);
+        Check.True(player.Revive(portal, 2, save, blob => save = blob));
+        Check.True(!player.Revive(portal, 2, save, Reject));
+        fallen.Restore(save, null);
+        Check.Equal(portal, fallen.Position);
+        Check.Equal(200, fallen.CombatHealth);
+        Check.Equal((ushort)0, fallen.DeadAreaId);
+    }
+
+    [Test]
     static void transfer_rollback_replay_and_reconnect()
     {
         var root = Directory.CreateTempSubdirectory();

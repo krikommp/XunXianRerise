@@ -117,7 +117,18 @@ public sealed class GatewayPacketHandlers
 
         if (body[0] == 0x29 && body.Length == 9 && body[1] == 0x1B)
         {
-            return Combat.HandleReviveAtPortal(session);
+            var revived = Combat.HandleReviveAtPortal(session).ToList();
+            if (revived.Count == 0) return [];
+            movement.SyncSightForMove(session, allPeers, sightRadius, revived);
+            Combat.SyncNpcSight(session, sightRadius, revived);
+            foreach (var viewer in allPeers.Where(p => p != session && p.InWorld && p.SharesScene(session) &&
+                Vec3F.DistanceXZ(p.Position, session.Position) <= sightRadius))
+            {
+                revived.Add(new(viewer, 0, GatewayWorldEntry.EncodeRevivalMove((ushort)session.AutoId,
+                    session.Position.X, session.Position.Y, session.Position.Z, session.AreaId)));
+                revived.Add(new(viewer, 0, GatewayWorldEntry.EncodeRevivalClear((ushort)session.AutoId)));
+            }
+            return revived;
         }
 
         if (body[0] == 0x29 && body.Length == 9 && body[1] == 0x23)

@@ -154,7 +154,7 @@ public sealed partial class CombatPacketHandler
         IReadOnlyCollection<GatewayPeerSession> peers, double sight) => peers.Where(viewer => viewer.InWorld &&
             viewer.SharesScene(peer) && Vec3F.DistanceXZ(viewer.Position, peer.Position) <= sight);
 
-    private void AdvanceOnlineSkills(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers,
+    private void AdvanceOnlineSkills(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers, double sightRadius,
         double now, List<OutboundDelivery> deliveries)
     {
         if (peer.CombatHealth <= 0)
@@ -175,7 +175,7 @@ public sealed partial class CombatPacketHandler
                 continue;
             try
             {
-                ApplyOnlineHit(peer, impact.Target, DamageFor(peer, impact.Target, impact.Hit, save), peers, now, deliveries);
+                ApplyOnlineHit(peer, impact.Target, DamageFor(peer, impact.Target, impact.Hit, save), peers, impact.Sight, now, deliveries);
             }
             catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
             {
@@ -210,7 +210,7 @@ public sealed partial class CombatPacketHandler
             double next = pulse.Next;
             while (next <= Math.Min(pulse.End, now))
             {
-                if (!ChangeSkillRage(peer, pulse.Amount, Viewers(peer, peers, 60), deliveries)) break;
+                if (!ChangeSkillRage(peer, pulse.Amount, Viewers(peer, peers, sightRadius), deliveries)) break;
                 next += pulse.Interval;
             }
             if (next > pulse.End) peer.SkillRageStates.Remove(serial);
@@ -250,7 +250,7 @@ public sealed partial class CombatPacketHandler
                     }
                     else if (distance <= hit.Reach + TargetRadii(peer, target) &&
                              SkillMotionMath.InArc(peer.Position, target.Position, peer.Yaw, hit.Arc))
-                        ApplyOnlineHit(peer, target, DamageFor(peer, target, hit, save), peers, now, deliveries);
+                        ApplyOnlineHit(peer, target, DamageFor(peer, target, hit, save), peers, cast.Sight, now, deliveries);
                     break;
             }
             return true;
@@ -296,31 +296,29 @@ public sealed partial class CombatPacketHandler
             target.Player is { } player ? ReadPlayerSave(player) : null,
             peer.ActiveStates.Values.Where(state => state.ExpiresAt > Environment.TickCount64 / 1000d).Select(state => state.Group));
 
-    private void ApplyOnlineHit(GatewayPeerSession peer, Target target, int damage, IReadOnlyCollection<GatewayPeerSession> viewers,
+    private void ApplyOnlineHit(GatewayPeerSession peer, Target target, int damage, IReadOnlyCollection<GatewayPeerSession> viewers, double sight,
         double now, List<OutboundDelivery> deliveries)
     {
         peer.LastCombatMs = Environment.TickCount64;
         if (target.Player is { } player)
         {
-            int lost = Math.Min(player.CombatHealth, damage);
-            player.CombatHealth -= lost;
-            player.LastCombatMs = peer.LastCombatMs;
-            PersistPlayerAttributes(player, new Dictionary<int, int> { [PlayerAttributeIds.Health] = player.CombatHealth });
+            if (ReadPlayerSave(player) is not {} save) return;
+            int lost = player.TakeDamage(damage, 0, save, blob => WritePlayerSave(player, blob));
+            if (lost == 0) return;
             deliveries.Add(new(player, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));
             deliveries.Add(new(player, 0, GatewayWorldEntry.EncodeFightStatus((ushort)player.AutoId, true)));
             deliveries.Add(new(peer, 0, peer.OriginalClient
                 ? GatewayWorldEntry.EncodeCombatValue((ushort)player.AutoId, (uint)lost, 5)
                 : GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));
             if (player.CombatHealth == 0)
-                foreach (var observer in viewers.Where(v => v.SharesScene(player) && (v == player || v == peer)))
+                foreach (var observer in viewers.Where(v => v == player || (v.InWorld && v.SharesScene(player) && Vec3F.DistanceXZ(v.Position, player.Position) <= sight)))
                     deliveries.Add(new(observer, 0, GatewayWorldEntry.EncodeCharacterDeath((ushort)player.AutoId)));
             return;
         }
         var npc = target.Npc!;
         if (!npc.Actor.IsAlive) return;
         int applied = Math.Min(npc.Actor.Health, damage);
-        if (fieldEngine != null) fieldEngine.OnDamaged(npc.Actor, peer.AutoId, applied, applied, percentageThreat: false);
-        else npc.Actor.Health -= applied;
+        XunXian.Runtime.Combat.FieldCombatEngine.OnDamaged(npc.Actor, peer.AutoId, applied, applied, percentageThreat: false);
         ushort ratio = (ushort)Math.Ceiling(npc.Actor.Health * 100.0 / Math.Max(1, npc.Actor.MaxHealth));
         var health = GatewayWorldEntry.EncodeHealthRatio((ushort)npc.ObjectId, ratio);
         var hit = GatewayWorldEntry.EncodeCombatValue((ushort)npc.ObjectId, (uint)applied, 5);

@@ -5,7 +5,7 @@ using XunXian.Gateway.Transport;
 
 namespace XunXian.Gateway.Server;
 
-// Local client test entry, matching gateway_line.py and line_server.py.
+// Loopback line selection for the original client, matching gateway_line.py and line_server.py.
 public sealed class LocalLineHost : IDisposable
 {
     private sealed class Peer(byte[] key, long now)
