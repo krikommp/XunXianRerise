@@ -190,7 +190,6 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                     ClientId = (int)hello.ClientId,
                     RemoteEndPoint = remote,
                     HandshakeState = PeerHandshakeState.AwaitProof,
-                    ServerDhPrivate = sPriv,
                     SharedKey = shared,
                     OriginalClient = raw[1] == 0x81,
                     RecvCrypt0 = new NativeQuickCrypt(shared),

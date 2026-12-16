@@ -3,7 +3,6 @@ using Server;
 using XunXian.Gameplay.Combat;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
-using XunXian.Gateway.Sight;
 using XunXian.Gateway.Transport;
 using XunXian.Persistence;
 using XunXian.Runtime.Combat;
@@ -30,27 +29,18 @@ public sealed partial class CombatPacketHandler
     internal void SyncNpcSight(GatewayPeerSession peer, double radius, List<OutboundDelivery> deliveries)
     {
         if (!peer.InWorld) return;
-        var visible = npcs.Where(npc => npc.SceneId == peer.SceneId && npc.Line == peer.GzsIndex && !npc.CorpseRemoved &&
-            (npc.Alive || peer.VisibleNpcs.Contains(npc.ObjectId)) &&
-            Vec3F.DistanceXZ(peer.Position, npc.Position) <= radius).ToArray();
-        foreach (var npc in visible) npc.Observers.Add(peer.AutoId);
-        var ids = visible.Select(npc => npc.ObjectId).ToHashSet();
-        foreach (int removed in peer.VisibleNpcs.Except(ids))
-        {
-            npcs.FirstOrDefault(n => n.ObjectId == removed)?.Observers.Remove(peer.AutoId);
+        var (entered, left) = World.SyncSight(peer, radius);
+        foreach (int removed in left)
             deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCharacterOutOfSight((ushort)removed)));
-        }
-        foreach (var npc in visible.Where(npc => !peer.VisibleNpcs.Contains(npc.ObjectId)))
+        foreach (var npc in entered)
         {
             var packet = GatewayWorldEntry.EncodeNpcCreate((ushort)npc.ObjectId,
                 (ushort)npc.TemplateId, (byte)npc.Level, (npc.Position.X, npc.Position.Y, npc.Position.Z), npc.NavId, npc.Name,
                 healthRatio: npc.Attackable ? (int)Math.Ceiling(npc.Actor.Health * 100.0 / npc.Actor.MaxHealth) : 100,
-                manaRatio: npc.Spawn?.Definition.ManaRatio ?? 0, yaw: (ushort)(npc.Spawn?.PortalYaw ?? 0));
+                manaRatio: npc.Spawn.Definition.ManaRatio ?? 0, yaw: (ushort)(npc.Spawn.PortalYaw ?? 0));
             deliveries.Add(new(peer, 0, packet));
             deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)npc.ObjectId)));
         }
-        peer.VisibleNpcs.Clear();
-        peer.VisibleNpcs.UnionWith(ids);
     }
 
     public IReadOnlyList<OutboundDelivery> HandleSkillCast(

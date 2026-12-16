@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
-using XunXian.Gateway.Sight;
 using XunXian.Runtime.ControlPlane;
 using XunXian.Runtime.Inventory;
 
@@ -223,7 +222,7 @@ public sealed class InventoryQuestHandler
             .ToArray();
         var snapshots = peersInScene.Select(p => new SightSnapshotPeer(p.CharacterId, p.AutoId, p.Position)).ToArray();
         var observer = new SightSnapshotPeer(session.CharacterId, session.AutoId, session.Position);
-        var query = GatewaySight.Nearby(snapshots, [], sightRadius, observer).First();
+        var query = SceneSight.Nearby(snapshots, [], sightRadius, observer).First();
         var byAutoId = peersInScene.ToDictionary(p => p.AutoId);
 
         for (byte slot = 0; slot < 8; slot++)

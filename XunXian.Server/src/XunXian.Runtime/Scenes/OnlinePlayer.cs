@@ -1,9 +1,35 @@
+using System.Text;
+using XunXian.Persistence;
 using XunXian.Gameplay.Skills;
 
 namespace Server;
 
 public class OnlinePlayer
 {
+    private static readonly Encoding Gbk = CodePagesEncodingProvider.Instance.GetEncoding(936)
+        ?? CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
+
+    public string CharacterName { get; set; } = "";
+    public byte MoveMethod { get; set; } = 1;
+    public bool InFight { get; set; }
+    public int? RecoverySecond { get; set; }
+    internal HashSet<int> KnownNpcs { get; } = [];
+    public IReadOnlySet<int> VisibleNpcs => KnownNpcs;
+    public RageClock RageClock { get; set; } = new();
+    public (int Model, int Level, int Career) Appearance { get; set; }
+    public ushort[] VisibleEquipment { get; set; } = new ushort[8];
+
+    public int CombatHealth { get; set; }
+    public int MaxHealth { get; set; }
+    public int CombatMana { get; set; }
+    public int MaxMana { get; set; }
+    public int Stamina { get; set; }
+    public int MaxStamina { get; set; }
+    public ushort DeadAreaId { get; set; }
+    public long LastCombatMs { get; set; }
+    public ushort OpenLootTargetId { get; set; }
+    public Dictionary<ushort, (ushort Group, double ExpiresAt)> ActiveStates { get; } = [];
+
     public ulong AccountId { get; set; }
     public ulong CharacterId { get; set; }
     public int SceneId { get; set; }
@@ -126,4 +152,45 @@ public class OnlinePlayer
 
     public byte[] LocatedSave(byte[] current) => SavedLocation.RelocatePlayerSave(current,
         SceneId, GzsIndex, [Position.X, Position.Y, Position.Z]);
+
+    public void Restore(byte[] blob, Func<int, int, IReadOnlyList<string>?>? tableRowLookup)
+    {
+        var doc = SaveDocument.Parse(blob);
+        var attrs = PlayerAttributes.Read(doc);
+        if (doc.Scalar(7) is byte[] nameBytes && nameBytes.Length > 0) CharacterName = Gbk.GetString(nameBytes);
+        if (doc.Scalar(28) is ushort sid && sid > 0) SceneId = sid;
+        if (doc.Scalar(36) is byte gzs && gzs > 0) GzsIndex = gzs;
+        float px = doc.Scalar(1) is float fx ? fx : Position.X;
+        float py = doc.Scalar(2) is float fy ? fy : Position.Y;
+        float pz = doc.Scalar(3) is float fz ? fz : Position.Z;
+        Position = new Vec3F(px, py, pz);
+
+        int model = attrs.GetValueOrDefault(PlayerAttributeIds.Model, Appearance.Model);
+        int level = attrs.GetValueOrDefault(PlayerAttributeIds.Level, Appearance.Level);
+        int career = attrs.GetValueOrDefault(PlayerAttributeIds.Career, Appearance.Career);
+        Appearance = (model, level, career);
+        if (attrs.TryGetValue(PlayerAttributeIds.Health, out int hp))
+        {
+            CombatHealth = hp;
+            if (hp > 0) MaxHealth = Math.Max(MaxHealth, hp);
+        }
+        if (attrs.TryGetValue(PlayerAttributeIds.Mana, out int mp))
+        {
+            CombatMana = mp;
+            if (mp > 0) MaxMana = Math.Max(MaxMana, mp);
+        }
+        if (attrs.TryGetValue(10, out int stam))
+        {
+            Stamina = stam;
+            if (stam > 0) MaxStamina = Math.Max(MaxStamina, stam);
+        }
+        DeadAreaId = doc.Scalar(30) is ushort deadArea ? deadArea : (ushort)0;
+        if (tableRowLookup != null)
+        {
+            if (attrs.ContainsKey(4) && attrs.ContainsKey(5) && attrs.ContainsKey(6))
+                (MaxHealth, MaxMana, MaxStamina) =
+                    VitalLimits.ForPortal(attrs, EquipmentRuntime.FlatEquipmentAttributes(tableRowLookup, blob));
+            VisibleEquipment = EquipmentAppearance.PlayerEquipmentAppearance(tableRowLookup, blob, model & 0xffff);
+        }
+    }
 }

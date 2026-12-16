@@ -2,7 +2,6 @@ using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Session;
-using XunXian.Gateway.Sight;
 using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
 using XunXian.Runtime.Inventory;
@@ -14,7 +13,7 @@ public sealed class NativeGatewayServer
 {
     public OfflineControlPlane ControlPlane { get; }
     public GatewayPacketHandlers Handlers { get; }
-    public GatewaySightSync SightSync { get; } = new();
+    public SceneSightSync SightSync { get; } = new();
     public Dictionary<int, GatewayPeerSession> Sessions { get; } = [];
 
     public NativeGatewayServer(

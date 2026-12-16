@@ -1,7 +1,5 @@
 using System.Net;
-using System.Numerics;
 using Server;
-using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Transport;
 
@@ -19,24 +17,13 @@ public sealed class GatewayPeerSession : OnlinePlayer
 {
     public int PeerSlot { get; }
     public int ClientId { get; set; }
-    public string AccountName { get; set; } = "";
-    public string CharacterName { get; set; } = "";
-    internal byte MoveMethod { get; set; } = 1;
-    internal bool InFight { get; set; }
-    internal int? RecoverySecond { get; set; }
-    internal HashSet<int> VisibleNpcs { get; } = [];
-    internal RageClock RageClock { get; set; } = new();
     internal CombatPacketHandler.OnlineCast? OnlineCast { get; set; }
     internal CombatPacketHandler.SkillApproach? SkillApproach { get; set; }
     internal List<CombatPacketHandler.ProjectileImpact> SkillProjectiles { get; } = [];
     internal Dictionary<ushort, CombatPacketHandler.PeriodicRage> SkillRageStates { get; } = [];
     public bool OriginalClient { get; set; }
-    public (int Model, int Level, int Career) Appearance { get; set; }
-    public ushort[] VisibleEquipment { get; set; } = new ushort[8];
-
     public IPEndPoint? RemoteEndPoint { get; set; }
     public PeerHandshakeState HandshakeState { get; set; } = PeerHandshakeState.AwaitHello;
-    public BigInteger ServerDhPrivate { get; set; }
     public byte[]? SharedKey { get; set; }
     public NativeQuickCrypt? RecvCrypt0 { get; set; }
     public NativeQuickCrypt? RecvCrypt1 { get; set; }
@@ -56,17 +43,6 @@ public sealed class GatewayPeerSession : OnlinePlayer
     public long LastActivityMs { get; set; }
     public int RttMs { get; set; } = 20;
     public int PendingStartTransactionId { get; set; }
-    public int CombatHealth { get; set; }
-    public int MaxHealth { get; set; }
-    public int CombatMana { get; set; }
-    public int MaxMana { get; set; }
-    public int Stamina { get; set; }
-    public int MaxStamina { get; set; }
-    public ushort DeadAreaId { get; set; }
-    public long LastCombatMs { get; set; }
-    public ushort OpenLootTargetId { get; set; }
-    public Dictionary<ushort, (ushort Group, double ExpiresAt)> ActiveStates { get; } = [];
-
     public GatewayPeerSession(int peerSlot)
     {
         PeerSlot = peerSlot;

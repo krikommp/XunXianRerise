@@ -3,7 +3,6 @@ using System.Text;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Session;
-using XunXian.Gateway.Sight;
 using XunXian.Gateway.Transport;
 using XunXian.Resources.Mount;
 using XunXian.Resources.World;
@@ -89,7 +88,7 @@ static class Phase4cGatewayResidentTests
             new SightSnapshotPeer(9003, 3, new Vec3F(200f, 0f, 200f)),
         };
         var objs = new[] { new SightSnapshotObject(50, 11f, 11f) };
-        var query = GatewaySight.Nearby(peers, objs, radius: 10.0, singleObserver: peers[0]).Single();
+        var query = SceneSight.Nearby(peers, objs, radius: 10.0, singleObserver: peers[0]).Single();
         Check.True(query.NearbyPlayers.ContainsKey(2));
         Check.True(!query.NearbyPlayers.ContainsKey(3));
         Check.True(query.NearbyObjects.ContainsKey(50));

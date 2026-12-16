@@ -1,7 +1,6 @@
 using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
-using XunXian.Gateway.Sight;
 using XunXian.Gateway.Transport;
 using XunXian.Runtime.Scenes;
 
@@ -9,10 +8,10 @@ namespace XunXian.Gateway.Handlers;
 
 public sealed class WorldMovementHandler
 {
-    private readonly GatewaySightSync sightSync;
+    private readonly SceneSightSync sightSync;
     private readonly CombatPacketHandler combat;
 
-    public WorldMovementHandler(GatewaySightSync sightSync, CombatPacketHandler combat)
+    public WorldMovementHandler(SceneSightSync sightSync, CombatPacketHandler combat)
     {
         this.sightSync = sightSync;
         this.combat = combat;
@@ -165,7 +164,7 @@ public sealed class WorldMovementHandler
             .ToArray();
         var byAutoId = onlineInScene.ToDictionary(p => p.AutoId);
 
-        foreach (var query in GatewaySight.Nearby(snapshots, [], sightRadius))
+        foreach (var query in SceneSight.Nearby(snapshots, [], sightRadius))
         {
             if (!byAutoId.TryGetValue(query.Observer.AutoId, out var peer)) continue;
             var diff = sightSync.UpdateObserver(query);

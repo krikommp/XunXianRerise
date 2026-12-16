@@ -1,4 +1,3 @@
-using System.Text;
 using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
@@ -11,9 +10,6 @@ namespace XunXian.Gateway.Handlers;
 
 public sealed class LobbyPacketHandler
 {
-    private static readonly Encoding Gbk = CodePagesEncodingProvider.Instance.GetEncoding(936)
-        ?? CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
-
     private readonly OfflineCharacters characters;
     private readonly OfflineControlPlane controlPlane;
     private readonly SavedScene? scene;
@@ -60,7 +56,6 @@ public sealed class LobbyPacketHandler
         {
             var req = NativeAppCodecs.DecodeGmsLoginReq(body);
             if (session.LoggedIn || string.IsNullOrWhiteSpace(req.Account)) return [];
-            session.AccountName = req.Account;
             session.AccountId = OfflineCharacters.AccountId(req.Account);
             session.CharacterId = characters.Resolve(session.AccountId);
             if (characters.Read(session.AccountId, session.CharacterId) is {} owned)
@@ -94,7 +89,7 @@ public sealed class LobbyPacketHandler
                     var existing = characters.Read(session.AccountId, session.CharacterId);
                     if (existing != null)
                     {
-                        HydrateSessionFromSave(session, existing);
+                        session.Restore(existing, tableRowLookup);
                         deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, existing, originalClient: true)));
                         deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, session.CharacterId)));
                     }
@@ -135,7 +130,7 @@ public sealed class LobbyPacketHandler
                     deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x01]));
                     return deliveries;
                 }
-                HydrateSessionFromSave(session, blob);
+                session.Restore(blob, tableRowLookup);
                 deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x00]));
                 deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, blob, originalClient: session.OriginalClient)));
                 return deliveries;
@@ -189,7 +184,7 @@ public sealed class LobbyPacketHandler
                 return deliveries;
             }
             session.PendingStartTransactionId = 0;
-            HydrateSessionFromSave(session, blob);
+            session.Restore(blob, tableRowLookup);
             if (combat.World.Maps is {} maps && !maps.Available(session.SceneId))
                 return [new(session, 0, NativeAppCodecs.EncodeGmsStartResult(2, 0))];
             session.Navigation = combat.World.Enter(session.SceneId, session.GzsIndex);
@@ -275,13 +270,12 @@ public sealed class LobbyPacketHandler
     internal void LeaveWorld(GatewayPeerSession session, IReadOnlyCollection<GatewayPeerSession> allPeers, List<OutboundDelivery> deliveries)
     {
         movement.RemoveFromSight(session, allPeers, deliveries);
-        combat.World.Leave(session.AutoId);
+        combat.World.Leave(session);
         session.AutoId = 0;
         session.OpenLootTargetId = 0;
         session.SelectedCharacterId = null;
         session.SelectedLineIndex = null;
         session.InWorld = false;
-        session.VisibleNpcs.Clear();
         session.Navigation = null;
         session.RageClock = new();
         session.InFight = false;
@@ -321,11 +315,11 @@ public sealed class LobbyPacketHandler
         }
         catch
         {
-            combat.World.Leave(actor);
+            combat.World.Release(actor);
             throw;
         }
         movement.RemoveFromSight(session, allPeers, deliveries);
-        combat.World.Leave(session.AutoId);
+        combat.World.Leave(session);
         session.AutoId = actor;
         session.Yaw = 0;
         session.OnlineCast = null;
@@ -343,7 +337,6 @@ public sealed class LobbyPacketHandler
         }
         movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
 
-        session.VisibleNpcs.Clear();
         combat.SyncNpcSight(session, sightRadius, deliveries);
         return deliveries;
     }
@@ -359,48 +352,4 @@ public sealed class LobbyPacketHandler
 
     private SavedScene? ResolveScene(ushort sceneId, byte gzsIndex) =>
         sceneResolver != null ? sceneResolver(sceneId, gzsIndex) : scene;
-
-    private void HydrateSessionFromSave(GatewayPeerSession session, byte[] blob)
-    {
-        var doc = SaveDocument.Parse(blob);
-        var attrs = PlayerAttributes.Read(doc);
-        if (doc.Scalar(7) is byte[] nameBytes && nameBytes.Length > 0) session.CharacterName = Gbk.GetString(nameBytes);
-        if (doc.Scalar(28) is ushort sid && sid > 0) session.SceneId = sid;
-        if (doc.Scalar(36) is byte gzs && gzs > 0) session.GzsIndex = gzs;
-        float px = doc.Scalar(1) is float fx ? fx : session.Position.X;
-        float py = doc.Scalar(2) is float fy ? fy : session.Position.Y;
-        float pz = doc.Scalar(3) is float fz ? fz : session.Position.Z;
-        session.Position = new Vec3F(px, py, pz);
-
-        int model = attrs.GetValueOrDefault(PlayerAttributeIds.Model, session.Appearance.Model);
-        int level = attrs.GetValueOrDefault(PlayerAttributeIds.Level, session.Appearance.Level);
-        int career = attrs.GetValueOrDefault(PlayerAttributeIds.Career, session.Appearance.Career);
-        session.Appearance = (model, level, career);
-        if (attrs.TryGetValue(PlayerAttributeIds.Health, out int hp))
-        {
-            session.CombatHealth = hp;
-            if (hp > 0) session.MaxHealth = Math.Max(session.MaxHealth, hp);
-        }
-        if (attrs.TryGetValue(PlayerAttributeIds.Mana, out int mp))
-        {
-            session.CombatMana = mp;
-            if (mp > 0) session.MaxMana = Math.Max(session.MaxMana, mp);
-        }
-        if (attrs.TryGetValue(10, out int stam))
-        {
-            session.Stamina = stam;
-            if (stam > 0) session.MaxStamina = Math.Max(session.MaxStamina, stam);
-        }
-        if (doc.Scalar(30) is ushort deadArea)
-        {
-            session.DeadAreaId = deadArea;
-        }
-        if (tableRowLookup != null)
-        {
-            if (attrs.ContainsKey(4) && attrs.ContainsKey(5) && attrs.ContainsKey(6))
-                (session.MaxHealth, session.MaxMana, session.MaxStamina) =
-                    VitalLimits.ForPortal(attrs, EquipmentRuntime.FlatEquipmentAttributes(tableRowLookup, blob));
-            session.VisibleEquipment = EquipmentAppearance.PlayerEquipmentAppearance(tableRowLookup, blob, model & 0xffff);
-        }
-    }
 }

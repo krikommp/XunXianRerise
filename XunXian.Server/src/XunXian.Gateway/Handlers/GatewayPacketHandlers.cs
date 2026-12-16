@@ -1,7 +1,6 @@
 using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
-using XunXian.Gateway.Sight;
 using XunXian.Gateway.Transport;
 using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
@@ -24,7 +23,7 @@ public sealed class GatewayPacketHandlers
 
     public GatewayPacketHandlers(
         OfflineControlPlane controlPlane,
-        GatewaySightSync? sightSync = null,
+        SceneSightSync? sightSync = null,
         SavedScene? scene = null,
         Func<ushort, byte, SavedScene?>? sceneResolver = null,
         IReadOnlySet<int>? clientSyncAttributeIds = null,
@@ -33,7 +32,7 @@ public sealed class GatewayPacketHandlers
         ItemUseRuntime? itemUseRuntime = null)
     {
         Combat = new CombatPacketHandler(fieldEngine, controlPlane);
-        movement = new WorldMovementHandler(sightSync ?? new GatewaySightSync(), Combat);
+        movement = new WorldMovementHandler(sightSync ?? new SceneSightSync(), Combat);
         lobby = new LobbyPacketHandler(controlPlane, Combat, scene, movement, sceneResolver, clientSyncAttributeIds, tableRowLookup);
         InventoryQuest = new InventoryQuestHandler(controlPlane, tableRowLookup, itemUseRuntime);
         Social = new SocialPacketHandler();
