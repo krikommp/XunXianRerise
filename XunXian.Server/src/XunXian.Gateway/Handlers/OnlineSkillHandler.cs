@@ -19,10 +19,12 @@ public sealed partial class CombatPacketHandler
             : Npc is { Actor.IsAlive: true } && Npc.ObjectId == npcObjectId && Npc.SceneId == source.SceneId;
     }
 
-    internal sealed record OnlineCast(TimedSkillCast Clock, int Scene, ushort Skill, double Sight, Target? Target);
+    internal sealed record OnlineCast(TimedSkillCast Clock, int Scene, ushort Skill, double Sight, Target? Target, uint Seed);
     internal sealed record SkillApproach(WorldSkillTaskCommand Request, Target Target, GroundMotion Motion,
         RefreshPlacement Destination, double Sight);
-    internal sealed record ProjectileImpact(Target Target, CastContact Hit, ushort Skill, int Scene, double Due, double Sight);
+    internal sealed record ProjectileImpact(Target Target, CastContact Hit, ushort Skill, ushort Yaw, int Scene, double Due, double Sight);
+
+    private static bool IsBasicAttack(ushort skill) => skill == 2001;
     internal sealed record PeriodicRage(ushort Group, double Next, double End, int Interval, int Amount);
     private OnlineSkillRules? onlineSkills;
 
@@ -52,8 +54,10 @@ public sealed partial class CombatPacketHandler
     private IReadOnlyList<OutboundDelivery> BeginOnlineCast(GatewayPeerSession peer, WorldSkillTaskCommand request,
         IReadOnlyCollection<GatewayPeerSession> peers, double sight)
     {
-        if (!peer.InWorld || peer.OnlineCast != null || onlineSkills == null || ReadPlayerSave(peer) is not { } save)
+        if (!peer.InWorld || onlineSkills == null || ReadPlayerSave(peer) is not { } save)
             return [];
+        if (peer.OnlineCast is { } running)
+            return running.Skill == request.SkillId ? [] : RejectSkill(peer, request.SkillId, "another cast is active", 0x29);
         if (peer.CombatHealth <= 0 || peer.DeadAreaId != 0)
             return RejectSkill(peer, request.SkillId, "caster is dead");
         int rank = SavedSkills.ReadPlayerSkills(save).GetValueOrDefault(request.SkillId);
@@ -100,13 +104,35 @@ public sealed partial class CombatPacketHandler
                 return program.AutoApproach && TryBeginApproach(peer, request, target, reach, start, sight, peers) is { } move
                     ? move : RejectSkill(peer, request.SkillId, "target out of cast range", 0x8A);
         }
+        ushort actor = (ushort)peer.AutoId;
+        uint seed = (uint)Random.Shared.Next();
+        ushort outgoingTarget = 0;
+        var aim = peer.Position;
+        ulong aimNavigation = peer.AreaId;
+        var viewers = Viewers(peer, peers, sight).ToArray();
+        var deliveries = new List<OutboundDelivery>();
+        if (program.RequiresTarget && target != null)
+        {
+            outgoingTarget = request.TargetId;
+            aim = target.Position;
+            aimNavigation = target.Npc?.NavId ?? target.Player!.AreaId;
+            if (peer.Position.X != aim.X || peer.Position.Z != aim.Z)
+            {
+                peer.Yaw = (ushort)SkillMotionMath.WorldHeading(peer.Position, aim);
+                var facing = GatewayWorldEntry.EncodeFacing(actor, peer.Yaw);
+                foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, facing));
+            }
+        }
+        else if (request.TargetId == actor)
+        {
+            outgoingTarget = actor;
+        }
         peer.OnlineCast = new(new TimedSkillCast(program, start), peer.SceneId, request.SkillId, sight,
-            program.RequiresTarget ? target : null);
-        var packet = GatewayWorldEntry.EncodeSkillStart((ushort)peer.AutoId, request.SkillId,
-            program.RequiresTarget ? request.TargetId : (ushort)0, 0, request.ClientTick,
-            peer.Yaw,
-            peer.Position.X, peer.Position.Z, peer.AreaId);
-        var deliveries = Viewers(peer, peers, sight).Select(viewer => new OutboundDelivery(viewer, 0, packet)).ToList();
+            program.RequiresTarget ? target : null, seed);
+        var packet = GatewayWorldEntry.EncodeSkillStart(actor, request.SkillId, outgoingTarget, 0, seed,
+            peer.Yaw, aim.X, aim.Z, aimNavigation);
+        foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, packet));
+        if (TraceSkills) Console.WriteLine($"{DateTimeOffset.Now:O} CAST start peer={peer.PeerSlot} skill={request.SkillId} target={outgoingTarget} yaw={peer.Yaw}");
         if (program.Cooldown > 0)
         {
             cooldownUntilMs[key] = now + 1000L * program.Cooldown;
@@ -149,6 +175,9 @@ public sealed partial class CombatPacketHandler
         {
             peer.SkillProjectiles.Remove(impact);
             if (peer.SceneId != impact.Scene || !impact.Target.Present(peer) || ReadPlayerSave(peer) is not { } save) continue;
+            if (Vec3F.DistanceXZ(peer.Position, impact.Target.Position) > impact.Hit.Reach + TargetRadii(peer, impact.Target) ||
+                !SkillMotionMath.InArc(peer.Position, impact.Target.Position, impact.Yaw, impact.Hit.Arc))
+                continue;
             var viewers = Viewers(peer, peers, impact.Sight).ToArray();
             try
             {
@@ -164,9 +193,19 @@ public sealed partial class CombatPacketHandler
         {
             var target = cast.Target;
             var viewers = Viewers(peer, peers, cast.Sight).ToArray();
-            if (peer.SceneId != cast.Scene || (target != null && !target.Present(peer)) || cast.Clock.Advance(now, effect =>
-                ApplyCastEffect(peer, target, cast, effect, viewers, now, deliveries)))
+            bool ended = peer.SceneId != cast.Scene || (target != null && !target.Present(peer)) || cast.Clock.Advance(now, effect =>
+                ApplyCastEffect(peer, target, cast, effect, viewers, now, deliveries));
+            if (ended)
+            {
                 peer.OnlineCast = null;
+                if (IsBasicAttack(cast.Skill) && target?.Present(peer) == true && target.Npc?.Actor.IsAlive == true)
+                {
+                    var next = new WorldSkillTaskCommand(cast.Skill, (ushort)target.Npc.ObjectId,
+                        (peer.Position.X, peer.Position.Y, peer.Position.Z), peer.AreaId,
+                        (target.Position.X, target.Position.Y, target.Position.Z), target.Npc.NavId, 0);
+                    deliveries.AddRange(BeginOnlineCast(peer, next, peers, cast.Sight));
+                }
+            }
         }
         foreach (var (serial, pulse) in peer.SkillRageStates.ToArray())
         {
@@ -214,9 +253,10 @@ public sealed partial class CombatPacketHandler
                     if (hit.TravelPerStep > 0)
                     {
                         double travel = Math.Max(1, Math.Truncate(distance / hit.TravelPerStep)) * (WorldClock.StepMs / 1000d);
-                        peer.SkillProjectiles.Add(new(target, hit, cast.Skill, cast.Scene, now + travel, cast.Sight));
+                        peer.SkillProjectiles.Add(new(target, hit, cast.Skill, peer.Yaw, cast.Scene, now + travel, cast.Sight));
                     }
-                    else if (distance <= hit.Reach + TargetRadii(peer, target))
+                    else if (distance <= hit.Reach + TargetRadii(peer, target) &&
+                             SkillMotionMath.InArc(peer.Position, target.Position, peer.Yaw, hit.Arc))
                         ApplyOnlineHit(peer, target, DamageFor(peer, target, hit, save), viewers, now, deliveries);
                     break;
             }

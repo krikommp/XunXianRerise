@@ -27,15 +27,31 @@ public sealed class WorldMovementHandler
         var deliveries = new List<OutboundDelivery>();
         var task = NativeAppCodecs.DecodeWorldTask(body);
         var activeScene = session.ActiveScene ?? scene;
-        if (task.Task == 4 && session.SkillApproach != null)
+        if (task.Task == 0 && session.SkillApproach != null)
         {
-            // The native client echoes the server-issued approach path as 0x4A/0x04.
-            // Do not interpret those samples as new movement input or cancel the approach cast.
-            return deliveries;
+            session.SkillApproach = null;
+            deliveries.Add(new(session, 0, GatewayWorldEntry.EncodeGroundMove((ushort)session.AutoId,
+                8, session.Position, session.AreaId, .21f)));
         }
         if (task.Task == 4)
         {
-            session.SkillApproach = null;
+            if (session.SkillApproach is { } activeApproach)
+            {
+                var expected = activeApproach.Motion.Advance(Environment.TickCount64 / 1000.0, session.AutoId);
+                if (expected is { } routePoint &&
+                    Vec3F.DistanceXZ(new Vec3F(task.X, 0, task.Z), routePoint) <= 1.5f)
+                {
+                    session.Position = routePoint;
+                    if (session.ActiveScene is { } routeScene && session.SceneMember is { } routeMember)
+                        routeScene.Move(routeMember, routeScene.Revision(routeMember), session.NextOperationId++,
+                            routePoint.X, routePoint.Y, routePoint.Z);
+                    return deliveries;
+                }
+            }
+            if (session.SkillApproach is { } approach &&
+                Vec3F.DistanceXZ(new Vec3F(task.X, 0, task.Z), approach.Motion.Destination) <= .001f)
+                return deliveries;
+
             var position = new Vec3F(task.X, task.Y, task.Z);
             ulong area = task.AreaId;
             if (session.OriginalClient && session.Navigation is { } navigation)
@@ -47,16 +63,27 @@ public sealed class WorldMovementHandler
                 position = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
                 area = placement.NavigationId;
             }
+            bool interruptedApproach = session.SkillApproach != null;
+            session.SkillApproach = null;
             bool movedHorizontally = session.Position.X != position.X || session.Position.Z != position.Z;
             if (movedHorizontally)
             {
-                session.SkillApproach = null;
-                session.OnlineCast = null;
-                session.SkillProjectiles.Clear();
+                if (session.OnlineCast is { } cast && IsBasicAttack(cast.Skill))
+                {
+                    session.OnlineCast = null;
+                    session.SkillProjectiles.Clear();
+                    var stop = GatewayWorldEntry.EncodeSkillStop((ushort)session.AutoId, session.Yaw, cast.Seed);
+                    foreach (var viewer in allPeers.Where(viewer => viewer.InWorld && viewer.SceneId == session.SceneId &&
+                        Vec3F.DistanceXZ(viewer.Position, session.Position) <= sightRadius))
+                        deliveries.Add(new(viewer, 0, stop));
+                }
                 session.Yaw = (ushort)SkillMotionMath.WorldHeading(session.Position, position);
-                var stop = GatewayWorldEntry.EncodeSkillStop((ushort)session.AutoId, session.Yaw);
-                foreach (var viewer in allPeers.Where(viewer => viewer.InWorld && viewer.SceneId == session.SceneId))
-                    deliveries.Add(new(viewer, 0, stop));
+            }
+            if (interruptedApproach)
+            {
+                // The destination belongs to the player's new input. Acknowledge it without a facing packet.
+                deliveries.Add(new(session, 0, GatewayWorldEntry.EncodeGroundMove((ushort)session.AutoId,
+                    8, position, area == 0 ? session.AreaId : area, .21f)));
             }
             session.Position = position;
             if (area != 0) session.AreaId = area;
@@ -68,6 +95,8 @@ public sealed class WorldMovementHandler
         SyncSightForMove(session, allPeers, sightRadius, deliveries);
         return deliveries;
     }
+
+    private static bool IsBasicAttack(ushort skill) => skill == 2001;
 
     public IReadOnlyList<OutboundDelivery> HandleMoveMethod(GatewayPeerSession session, byte method,
         IReadOnlyCollection<GatewayPeerSession> allPeers, double sightRadius)

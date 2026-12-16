@@ -89,12 +89,23 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeSkillStop(ushort actor, ushort yaw)
+    public static byte[] EncodeFacing(ushort actor, ushort yaw)
+    {
+        var packet = new byte[6];
+        packet[0] = 0x71;
+        packet[1] = 0x83;
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(2), actor);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(4), (ushort)(0x8000 | yaw));
+        return packet;
+    }
+
+    public static byte[] EncodeSkillStop(ushort actor, ushort yaw, uint seed = 0)
     {
         var packet = new byte[15];
         packet[0] = 0x71;
         packet[1] = 0x87;
         BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(2), actor);
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(9), seed);
         BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(13), yaw);
         return packet;
     }

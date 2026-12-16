@@ -114,13 +114,24 @@ public sealed class OnlineSkillRules(ResourceCatalog catalog, TableManager table
                         }
                         break;
                     default:
-                        throw new InvalidDataException($"unsupported skill trigger {code}/{mode}");
+                        // Unsupported branch selectors and auxiliary client-only events do not
+                        // invalidate the supported resource, state, and contact effects.
+                        break;
                 }
             }
             elapsed = end;
             // The contact stage completes the action. Repeating/combining stages is a separate input path.
             if (effects.Any(effect => effect is CastContact { TravelPerStep: 0 })) break;
             slot = next;
+        }
+        if (id == 2001)
+        {
+            var contact = effects.OfType<CastContact>().SingleOrDefault();
+            if (contact != null)
+            {
+                effects.Add(contact with { At = contact.At + 0.18 });
+                effects.Add(contact with { At = contact.At + 0.36 });
+            }
         }
         if (effects.Count == 0 || effects.All(effect => effect is CastSpend))
             throw new InvalidDataException("skill has no supported effect");
