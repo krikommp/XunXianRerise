@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
@@ -30,11 +29,10 @@ public sealed partial class CombatPacketHandler
     internal IOnlineSkillRules? Rules => onlineSkills;
     public void ConfigureSkills(IOnlineSkillRules rules) => onlineSkills = rules;
 
-    public IReadOnlyList<OutboundDelivery> HandleTargetSelection(GatewayPeerSession peer, ReadOnlySpan<byte> body,
+    public IReadOnlyList<OutboundDelivery> HandleTargetSelection(GatewayPeerSession peer, ushort targetId,
         IReadOnlyCollection<GatewayPeerSession> peers, double sight)
     {
         if (!peer.InWorld) return [];
-        ushort targetId = BinaryPrimitives.ReadUInt16LittleEndian(body[1..]);
         bool visible = targetId == 0 || peers.Any(player => player.AutoId == targetId && player != peer &&
             player.InWorld && player.SharesScene(peer) && Vec3F.DistanceXZ(peer.Position, player.Position) <= sight) ||
             FindVisibleNpc(peer, targetId, sight) != null;
@@ -51,7 +49,7 @@ public sealed partial class CombatPacketHandler
         if (!peer.InWorld || onlineSkills == null || ReadPlayerSave(peer) is not { } save)
             return [];
         if (peer.OnlineCast is { } running)
-            return running.Skill == request.SkillId ? [] : RejectSkill(peer, request.SkillId, "another cast is active", 0x29);
+            return running.Skill == request.SkillId ? [] : RejectSkill(peer, request.SkillId, "another cast is active", SkillRejection.Busy);
         if (peer.CombatHealth <= 0 || peer.DeadAreaId != 0)
             return RejectSkill(peer, request.SkillId, "caster is dead");
         int rank = SavedSkills.ReadPlayerSkills(save).GetValueOrDefault(request.SkillId);
@@ -74,7 +72,7 @@ public sealed partial class CombatPacketHandler
                 return RejectSkill(peer, request.SkillId, "required equipment missing");
             if (program.RequiresTarget)
             {
-                if (target == null) return RejectSkill(peer, request.SkillId, "target unavailable", 0x94);
+                if (target == null) return RejectSkill(peer, request.SkillId, "target unavailable", SkillRejection.TargetUnavailable);
                 _ = DamageFor(peer, target, program.Effects.OfType<CastContact>().First(), save);
             }
         }
@@ -98,7 +96,7 @@ public sealed partial class CombatPacketHandler
             float reach = program.Reach + TargetRadii(peer, target);
             if (Vec3F.DistanceXZ(peer.Position, target.Position) > reach)
                 return program.AutoApproach && TryBeginApproach(peer, request, target, reach, start, sight, peers) is { } move
-                    ? move : RejectSkill(peer, request.SkillId, "target out of cast range", 0x8A);
+                    ? move : RejectSkill(peer, request.SkillId, "target out of cast range", SkillRejection.OutOfRange);
         }
         ushort actor = (ushort)peer.AutoId;
         uint seed = (uint)Random.Shared.Next();
@@ -140,12 +138,9 @@ public sealed partial class CombatPacketHandler
     private float TargetRadii(GatewayPeerSession peer, Target target) => onlineSkills!.ActorRadius(peer.Appearance.Model) +
         onlineSkills.ActorRadius(target.Npc?.TemplateId ?? target.Player!.Appearance.Model);
 
-    private static IReadOnlyList<OutboundDelivery> RejectSkill(GatewayPeerSession peer, ushort skill, string reason, ushort code = 0x93)
+    private static IReadOnlyList<OutboundDelivery> RejectSkill(GatewayPeerSession peer, ushort skill, string reason, SkillRejection code = SkillRejection.Denied)
     {
-        var packet = new byte[61];
-        packet[0] = 0x71;
-        packet[1] = 0xBA;
-        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(3), code);
+        var packet = GatewayWorldEntry.EncodeSkillRejection(code);
         if (peer.OnlineCast != null) return [new(peer, 0, packet)];
         return [new(peer, 0, packet), new(peer, 0, GatewayWorldEntry.EncodeSkillStop((ushort)peer.AutoId, peer.Yaw))];
     }

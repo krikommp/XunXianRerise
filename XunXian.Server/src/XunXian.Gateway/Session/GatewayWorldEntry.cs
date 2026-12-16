@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using Server;
 using XunXian.Gameplay.Skills;
 
 namespace XunXian.Gateway.Session;
@@ -10,16 +11,26 @@ public static class GatewayWorldEntry
         ?? CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
     private static readonly Encoding Gb18030Encoding = CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
 
+    public static byte[] EncodeMoveMethod(ushort actor, byte method)
+    {
+        byte[] packet = [0x71, 0x84, 0, 0, method];
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(2), actor);
+        return packet;
+    }
+
+    public static byte[] EncodeSkillRejection(SkillRejection reason)
+    {
+        var packet = new byte[61];
+        packet[0] = 0x71;
+        packet[1] = 0xBA;
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(3), (ushort)reason);
+        return packet;
+    }
+
     public const int PlayerAttributeTable = 22;
 
-    public static byte[] EncodePlayerAttribute(ushort index, int value)
-    {
-        var buf = new byte[8];
-        buf[0] = 0x71; buf[1] = 0xB6;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), index);
-        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(4, 4), value);
-        return buf;
-    }
+    public static byte[] EncodePlayerAttribute(ushort index, int value) =>
+        RecoveryPackets.Attribute(index, value);
 
     public static byte[] EncodePlayerBitFlag(ushort index, bool enabled)
     {
@@ -263,15 +274,8 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeHealthRatio(ushort targetAutoId, ushort ratio)
-    {
-        var buf = new byte[19];
-        buf[0] = 0x71; buf[1] = 0x85;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), targetAutoId);
-        buf[4] = 8;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), ratio);
-        return buf;
-    }
+    public static byte[] EncodeHealthRatio(ushort targetAutoId, ushort ratio) =>
+        RecoveryPackets.Ratio(targetAutoId, 8, ratio);
 
     public static byte[] EncodeCharacterDeath(ushort targetAutoId)
     {
@@ -349,14 +353,8 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeItemMove(ushort source, ushort destination)
-    {
-        var buf = new byte[7];
-        buf[0] = 0x71; buf[1] = 0xCC; buf[2] = 3;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), source);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), destination);
-        return buf;
-    }
+    public static byte[] EncodeItemMove(ushort source, ushort destination) =>
+        InventoryRuntime.EncodeInventoryMove(source, destination);
 
     public static byte[] EncodeItemUnlock(ushort position, byte code = 0xFF)
     {
@@ -404,6 +402,8 @@ public static class GatewayWorldEntry
         return buf;
     }
 
+    public static byte[] EncodeQuestRemoved(ushort questId) => EncodeQuestAdded(questId, 0xFF);
+
     public static byte[] EncodeQuestAdded(ushort questId, byte timeout = 0)
     {
         var buf = new byte[6];
@@ -422,4 +422,12 @@ public static class GatewayWorldEntry
         BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(10, 4), value);
         return buf;
     }
+}
+
+public enum SkillRejection : ushort
+{
+    Busy = 0x29,
+    OutOfRange = 0x8A,
+    Denied = 0x93,
+    TargetUnavailable = 0x94
 }

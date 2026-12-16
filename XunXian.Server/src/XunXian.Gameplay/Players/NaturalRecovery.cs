@@ -2,7 +2,11 @@ namespace Server;
 
 public sealed record RecoveryRules(IReadOnlySet<int> Levels, Func<int,int,IReadOnlyList<string>?> Row,
     Func<int,int,int>? PrimaryStat = null);
-public sealed record RecoveryResult(byte[] Save, byte[][] Packets, IReadOnlyDictionary<int,int> Changes);
+public sealed record RecoveryNotice(byte[] Payload, bool OwnerOnly);
+public sealed record RecoveryResult(byte[] Save, RecoveryNotice[] Notices, IReadOnlyDictionary<int,int> Changes)
+{
+    public byte[][] Packets { get; } = Notices.Select(n => n.Payload).ToArray();
+}
 
 public static class NaturalRecovery
 {
@@ -12,7 +16,7 @@ public static class NaturalRecovery
         if (previous < 0 || second < previous) throw new ArgumentOutOfRangeException(nameof(second));
         var a = SaveDocument.Parse(save).Cells(10);
         Dictionary<int,int> changes = [];
-        List<byte[]> packets = [];
+        List<RecoveryNotice> packets = [];
         if (a.GetValueOrDefault(7) <= 0 || !a.TryGetValue(1,out int level) || !rules.Levels.Contains(level))
             return new(save,[],changes);
         void Restore(int index, long cap, long amount, byte flag=0)
@@ -21,8 +25,8 @@ public static class NaturalRecovery
             if (amount <= 0 || current >= cap) return;
             int value = checked((int)Math.Min(cap,current+amount));
             changes.Add(index,value);
-            packets.Add(RecoveryPackets.Attribute(index,value));
-            if (flag != 0) packets.Add(RecoveryPackets.Ratio(actor,flag,checked((ushort)(value*100L/cap))));
+            packets.Add(new(RecoveryPackets.Attribute(index,value), OwnerOnly: true));
+            if (flag != 0) packets.Add(new(RecoveryPackets.Ratio(actor,flag,checked((ushort)(value*100L/cap))), OwnerOnly: false));
         }
         int periods = second/3-previous/3, ticks = second/5-previous/5;
         bool passive = periods > 0 && !fighting;

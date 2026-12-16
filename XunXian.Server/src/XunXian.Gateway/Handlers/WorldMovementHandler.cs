@@ -19,27 +19,26 @@ public sealed class WorldMovementHandler
 
     public IReadOnlyList<OutboundDelivery> HandleMove(
         GatewayPeerSession session,
-        ReadOnlySpan<byte> body,
+        WorldTaskCommand task,
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
         var deliveries = new List<OutboundDelivery>();
-        var task = NativeAppCodecs.DecodeWorldTask(body);
         if (!session.InWorld || session.CombatHealth <= 0) return [];
         var previous = session.Position;
-        if (task.Task == 0 && session.Walk != null)
+        if (task.StopsMovement && session.Walk != null)
         {
             session.StopWalk();
             BroadcastStop(session, allPeers, deliveries);
             return deliveries;
         }
-        if (task.Task == 0 && session.SkillApproach != null)
+        if (task.StopsMovement && session.SkillApproach != null)
         {
             session.SkillApproach = null;
             deliveries.Add(new(session, 0, GatewayWorldEntry.EncodeGroundMove((ushort)session.AutoId,
                 8, session.Position, session.AreaId, .21f)));
         }
-        if (task.Task == 4)
+        if (task.StartsMovement)
         {
             if (session.SkillApproach is { } activeApproach)
             {
@@ -142,7 +141,7 @@ public sealed class WorldMovementHandler
     {
         if (!session.InWorld || !session.OriginalClient) return [];
         ushort actor = (ushort)session.AutoId;
-        byte[] packet = [0x71, 0x84, (byte)actor, (byte)(actor >> 8), method];
+        var packet = GatewayWorldEntry.EncodeMoveMethod(actor, method);
         if (method == 6) return [new(session, 0, packet)];
         session.MoveMethod = method;
         return allPeers.Where(peer => peer.InWorld && peer.SharesScene(session) &&

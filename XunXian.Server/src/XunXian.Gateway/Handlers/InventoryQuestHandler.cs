@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
@@ -24,33 +23,12 @@ public sealed class InventoryQuestHandler
         this.itemUseRuntime = itemUseRuntime;
     }
 
-    public IReadOnlyList<OutboundDelivery> HandleNativeCommand(
+    internal IReadOnlyList<OutboundDelivery> HandleMoveOrEquip(
         GatewayPeerSession session,
-        ReadOnlySpan<byte> body,
+        ushort source, ushort destination,
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
-        if (body.Length != 9 || body[0] != 0x29) return [];
-
-        return body[1] switch
-        {
-            0x0A => HandleMoveOrEquip(session, body, allPeers, sightRadius),
-            0x2C => HandleAvatarToggle(session, body, allPeers, sightRadius),
-            0x0B => HandleItemUse(session, body),
-            0x02 => HandleQuestAccept(session, body),
-            0x06 => HandleQuestComplete(session, body),
-            _ => []
-        };
-    }
-
-    private IReadOnlyList<OutboundDelivery> HandleMoveOrEquip(
-        GatewayPeerSession session,
-        ReadOnlySpan<byte> body,
-        IReadOnlyCollection<GatewayPeerSession> allPeers,
-        double sightRadius)
-    {
-        ushort source = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(2, 2));
-        ushort destination = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(4, 2));
         var save = ReadSave(session);
         if (save == null) return [];
 
@@ -66,13 +44,9 @@ public sealed class InventoryQuestHandler
             session.VisibleEquipment = EquipmentAppearance.PlayerEquipmentAppearance(
                 tableRowLookup, eqMove.Blob, session.Appearance.Model & 0xffff);
 
-            ushort actualDest = eqMove.Packets.Length > 0 && eqMove.Packets[0].Length >= 7
-                ? BinaryPrimitives.ReadUInt16LittleEndian(eqMove.Packets[0].AsSpan(5, 2))
-                : destination;
-
             var deliveries = new List<OutboundDelivery>
             {
-                new(session, 0, GatewayWorldEntry.EncodeItemMove(source, actualDest))
+                new(session, 0, GatewayWorldEntry.EncodeItemMove(source, eqMove.Destination))
             };
             BroadcastEquipmentChanges(session, prevEq, session.VisibleEquipment, allPeers, sightRadius, deliveries);
             return deliveries;
@@ -91,13 +65,12 @@ public sealed class InventoryQuestHandler
         return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeItemMove(source, destination))];
     }
 
-    private IReadOnlyList<OutboundDelivery> HandleAvatarToggle(
+    internal IReadOnlyList<OutboundDelivery> HandleAvatarToggle(
         GatewayPeerSession session,
-        ReadOnlySpan<byte> body,
+        ushort flagIndex,
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
-        ushort flagIndex = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(4, 2));
         var save = ReadSave(session);
         if (save == null) return [];
 
@@ -124,9 +97,8 @@ public sealed class InventoryQuestHandler
         return deliveries;
     }
 
-    private IReadOnlyList<OutboundDelivery> HandleItemUse(GatewayPeerSession session, ReadOnlySpan<byte> body)
+    internal IReadOnlyList<OutboundDelivery> HandleItemUse(GatewayPeerSession session, ushort position)
     {
-        ushort position = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(2, 2));
         var save = ReadSave(session);
         if (save == null) return [];
 
@@ -158,9 +130,8 @@ public sealed class InventoryQuestHandler
         return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeItemUnlock(position))];
     }
 
-    private IReadOnlyList<OutboundDelivery> HandleQuestAccept(GatewayPeerSession session, ReadOnlySpan<byte> body)
+    internal IReadOnlyList<OutboundDelivery> HandleQuestAccept(GatewayPeerSession session, ushort questId)
     {
-        ushort questId = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(2, 2));
         var save = ReadSave(session);
         if (save != null)
         {
@@ -181,14 +152,13 @@ public sealed class InventoryQuestHandler
 
         return
         [
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeQuestAdded(questId, 0)),
+            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeQuestAdded(questId)),
             new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeQuestStatus(questId, 2)),
         ];
     }
 
-    private IReadOnlyList<OutboundDelivery> HandleQuestComplete(GatewayPeerSession session, ReadOnlySpan<byte> body)
+    internal IReadOnlyList<OutboundDelivery> HandleQuestComplete(GatewayPeerSession session, ushort questId)
     {
-        ushort questId = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(2, 2));
         var save = ReadSave(session);
         if (save != null)
         {
@@ -203,7 +173,7 @@ public sealed class InventoryQuestHandler
 
         return
         [
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeQuestAdded(questId, 0xFF)),
+            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeQuestRemoved(questId)),
             new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeQuestStatus(questId, 1)),
         ];
     }

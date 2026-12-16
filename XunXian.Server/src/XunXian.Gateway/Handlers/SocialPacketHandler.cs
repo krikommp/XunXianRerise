@@ -7,10 +7,9 @@ public sealed class SocialPacketHandler
 {
     public IReadOnlyList<OutboundDelivery> HandlePrivateChat(
         GatewayPeerSession session,
-        ReadOnlySpan<byte> body,
+        PrivateChatMessage req,
         IReadOnlyCollection<GatewayPeerSession> allPeers)
     {
-        var req = NativeAppCodecs.DecodePrivateChatReq(body);
         var target = allPeers.FirstOrDefault(p =>
             p.InWorld && p.HandshakeState == PeerHandshakeState.Established &&
             string.Equals(p.CharacterName, req.PeerName, StringComparison.Ordinal));

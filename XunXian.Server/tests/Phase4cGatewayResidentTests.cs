@@ -63,13 +63,12 @@ static class Phase4cGatewayResidentTests
         const string account = "hero01";
         server.ControlPlane.WriteSave("9001", SaveWriter.EncodePlayerSave(9001, XunXian.Runtime.ControlPlane.OfflineCharacters.AccountId(account), "测试剑客",
             sceneId: 1, gzsIndex: 1, positionXyz: [10, 0, 10]));
-        var lobby = server.Handlers.Lobby;
-        lobby.HandleGmsMessage(session, NativeAppCodecs.EncodeGmsLoginReq(account, "pw"), server.Sessions.Values, 60);
-        var lineReplies = lobby.HandleGmsMessage(session, [0x07], server.Sessions.Values, 60).Select(d => d.Payload).ToList();
+        server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsLoginReq(account, "pw")), server.Sessions.Values, 60);
+        var lineReplies = server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, [0x07]), server.Sessions.Values, 60).Select(d => d.Payload).ToList();
         Check.Equal(1, lineReplies.Count);
         Check.Equal(GatewayLobby.LineList(1).Length, lineReplies[0].Length);
         Check.Equal((byte)7, lineReplies[0][1]);
-        var previewReplies = lobby.HandleGmsMessage(session, NativeAppCodecs.EncodeGmsCharInfoReq(), server.Sessions.Values, 60)
+        var previewReplies = server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsCharInfoReq()), server.Sessions.Values, 60)
             .Select(d => d.Payload).Where(packet => packet[2] == 0).ToList();
         Check.Equal(1, previewReplies.Count);
         Check.Equal((byte)0x70, previewReplies[0][0]);

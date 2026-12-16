@@ -44,19 +44,16 @@ public sealed class LobbyPacketHandler
 
     public IReadOnlyList<OutboundDelivery> HandleGmsMessage(
         GatewayPeerSession session,
-        ReadOnlySpan<byte> body,
+        ILobbyRequest request,
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
-        if (body.IsEmpty) return [];
-        byte op = body[0];
         var deliveries = new List<OutboundDelivery>();
 
-        if (op == 0x03)
+        if (request is GmsLoginRequest login)
         {
-            var req = NativeAppCodecs.DecodeGmsLoginReq(body);
-            if (session.LoggedIn || string.IsNullOrWhiteSpace(req.Account)) return [];
-            session.AccountId = OfflineCharacters.AccountId(req.Account);
+            if (session.LoggedIn || string.IsNullOrWhiteSpace(login.Account)) return [];
+            session.AccountId = OfflineCharacters.AccountId(login.Account);
             session.CharacterId = characters.Resolve(session.AccountId);
             if (characters.Read(session.AccountId, session.CharacterId) is {} owned)
                 session.GzsIndex = SaveDocument.Parse(owned).Scalar(36) is byte line ? line : 0;
@@ -73,97 +70,90 @@ public sealed class LobbyPacketHandler
         }
 
         if (!session.LoggedIn || session.InWorld) return [];
-        if (op == 0x07)
+        if (request is ListLines)
         {
             deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.LineList(session.GzsIndex)));
             return deliveries;
         }
 
-        if (op == 0x04 && body.Length >= 2)
+        if (request is CharacterInfo)
         {
-            byte sub = body[1];
-            if (sub == 0x01)
+            if (session.OriginalClient)
             {
-                if (session.OriginalClient)
+                var existing = characters.Read(session.AccountId, session.CharacterId);
+                if (existing != null)
                 {
-                    var existing = characters.Read(session.AccountId, session.CharacterId);
-                    if (existing != null)
-                    {
-                        session.Restore(existing, tableRowLookup);
-                        deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, existing, originalClient: true)));
-                        deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, session.CharacterId)));
-                    }
-                    else
-                    {
-                        deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, 0)));
-                    }
-                    return deliveries;
+                    session.Restore(existing, tableRowLookup);
+                    deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, existing, originalClient: true)));
+                    deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, session.CharacterId)));
                 }
-                var blob = characters.Read(session.AccountId, session.CharacterId);
-                if (blob == null) return [new(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, 0))];
-                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, session.CharacterId)));
-                deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, blob)));
+                else
+                {
+                    deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, 0)));
+                }
                 return deliveries;
             }
-            if (sub == 0x03)
+            var blob = characters.Read(session.AccountId, session.CharacterId);
+            if (blob == null) return [new(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, 0))];
+            deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, session.CharacterId)));
+            deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, blob)));
+            return deliveries;
+        }
+        if (request is GmsCreateCharRequest req)
+        {
+            if (session.SelectedCharacterId.HasValue || req.Line == 0 || req.Line != session.GzsIndex)
             {
-                var req = NativeAppCodecs.DecodeGmsCreateCharReq(body);
-                if (session.SelectedCharacterId.HasValue || req.Line == 0 || req.Line != session.GzsIndex)
-                {
-                    deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x01]));
-                    return deliveries;
-                }
-                if (CharacterSetup == null || controlPlane.ReadSave(session.CharacterId.ToString()) != null)
-                {
-                    deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x01]));
-                    return deliveries;
-                }
+                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeCreateCharacterResult(false)));
+                return deliveries;
+            }
+            if (CharacterSetup == null || controlPlane.ReadSave(session.CharacterId.ToString()) != null)
+            {
+                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeCreateCharacterResult(false)));
+                return deliveries;
+            }
 
-                byte[] blob;
-                try
-                {
-                    blob = CharacterSetup.Create(session.CharacterId, session.AccountId, req.Name, req.Line, req.Model, req.Career);
-                    controlPlane.WriteSave(session.CharacterId.ToString(), blob);
-                }
-                catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
-                {
-                    deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x01]));
-                    return deliveries;
-                }
-                session.Restore(blob, tableRowLookup);
-                deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x00]));
-                deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, blob, originalClient: session.OriginalClient)));
-                return deliveries;
-            }
-            if (sub == 0x04)
+            byte[] blob;
+            try
             {
-                var req = NativeAppCodecs.DecodeGmsSelectCharReq(body);
-                if ((ulong)req.CharacterId != session.CharacterId || characters.Read(session.AccountId, session.CharacterId) == null)
-                    return [new(session, 0, NativeAppCodecs.EncodeGmsSelectCharReply(1, req.CharacterId))];
-                session.SelectedCharacterId = session.CharacterId;
-                session.SelectedLineIndex = null;
-                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsSelectCharReply(0, req.CharacterId)));
+                blob = CharacterSetup.Create(session.CharacterId, session.AccountId, req.Name, req.Line, req.Model, req.Career);
+                controlPlane.WriteSave(session.CharacterId.ToString(), blob);
+            }
+            catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
+            {
+                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeCreateCharacterResult(false)));
                 return deliveries;
             }
+            session.Restore(blob, tableRowLookup);
+            deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeCreateCharacterResult(true)));
+            deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, blob, originalClient: session.OriginalClient)));
+            return deliveries;
+        }
+        if (request is GmsSelectCharRequest select)
+        {
+            if ((ulong)select.CharacterId != session.CharacterId || characters.Read(session.AccountId, session.CharacterId) == null)
+                return [new(session, 0, NativeAppCodecs.EncodeGmsSelectCharReply(1, select.CharacterId))];
+            session.SelectedCharacterId = session.CharacterId;
+            session.SelectedLineIndex = null;
+            deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsSelectCharReply(0, select.CharacterId)));
+            return deliveries;
         }
 
-        if (op == 0x08)
+        if (request is SelectLine(var requestedLine))
         {
-            byte requestedLine = body.Length >= 2 ? body[1] : (byte)0;
             byte expectedLine = (byte)session.GzsIndex;
             if (requestedLine == expectedLine && session.SelectedCharacterId.HasValue)
             {
                 session.SelectedLineIndex = requestedLine;
-                deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x08, 0x01]));
+                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeSelectLineResult(true)));
             }
             else
             {
-                deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x08, 0x00]));
+                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeSelectLineResult(false)));
             }
             return deliveries;
         }
 
-        if (op == 0x18)
+        if (request is StartGame)
         {
             int tid = Interlocked.Increment(ref nextTransactionId);
             session.PendingStartTransactionId = tid;
@@ -171,9 +161,9 @@ public sealed class LobbyPacketHandler
             return deliveries;
         }
 
-        if (op == 0x05)
+        if (request is ConfirmStart confirm)
         {
-            int tid = NativeAppCodecs.DecodeGmsConfirmStartReq(body);
+            int tid = confirm.TransactionId;
             var blob = characters.Read(session.AccountId, session.CharacterId);
             if (tid == 0 || tid != session.PendingStartTransactionId || blob == null ||
                 session.SelectedCharacterId != session.CharacterId ||
@@ -256,10 +246,8 @@ public sealed class LobbyPacketHandler
 
     public IReadOnlyList<OutboundDelivery> HandleReturnToSelection(
         GatewayPeerSession session,
-        ReadOnlySpan<byte> body,
         IReadOnlyCollection<GatewayPeerSession> allPeers)
     {
-        _ = NativeAppCodecs.DecodeWorldReturnToSelection(body);
         var deliveries = new List<OutboundDelivery>();
         PersistSessionSave(session);
         LeaveWorld(session, allPeers, deliveries);

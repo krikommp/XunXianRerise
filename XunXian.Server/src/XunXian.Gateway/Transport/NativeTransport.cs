@@ -6,7 +6,7 @@ namespace XunXian.Gateway.Transport;
 
 public sealed class WireException(string message) : InvalidOperationException(message);
 
-public sealed record HelloFrame(byte[] ClientPub128, uint ClientId, uint RoutePassword);
+public sealed record HelloFrame(byte[] ClientPub128, uint ClientId, uint RoutePassword, bool OriginalClient);
 
 public sealed record ChallengeFrame(
     ushort ServerSlot,
@@ -194,7 +194,7 @@ public static class NativeTransport
         return new HelloFrame(
             pub,
             BinaryPrimitives.ReadUInt32LittleEndian(raw.Slice(136, 4)),
-            BinaryPrimitives.ReadUInt32LittleEndian(raw.Slice(140, 4)));
+            BinaryPrimitives.ReadUInt32LittleEndian(raw.Slice(140, 4)), raw[1] == 0x81);
     }
 
     public static byte[] EncodeChallenge(

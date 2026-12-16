@@ -191,7 +191,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                     RemoteEndPoint = remote,
                     HandshakeState = PeerHandshakeState.AwaitProof,
                     SharedKey = shared,
-                    OriginalClient = raw[1] == 0x81,
+                    OriginalClient = hello.OriginalClient,
                     RecvCrypt0 = new NativeQuickCrypt(shared),
                     RecvCrypt1 = new NativeQuickCrypt(shared),
                     SendCrypt0 = new NativeQuickCrypt(shared),
@@ -240,15 +240,11 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                     return outbound;
                 }
 
+                GmsLoginRequest login;
                 try
                 {
-                    var (_, routeIdx, body) = NativeAppCodecs.UnwrapClientRoute(firstMessages[0]);
-                    if (routeIdx != NativeAppCodecs.RouteGms || body.Length == 0 || body[0] != 0x03)
-                    {
-                        outbound.Add((remote, NativeTransport.EncodeClose(0, 2)));
-                        DisconnectPeerLocked(remote, peer, outbound);
-                        return outbound;
-                    }
+                    login = NativeAppCodecs.DecodeClientRequest(0, firstMessages[0], peer.GzsIndex, false)
+                        as GmsLoginRequest ?? throw new WireException("expected initial login");
                 }
                 catch (WireException)
                 {
@@ -264,7 +260,8 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 })));
 
                 var peersSnapshot = Server.Sessions.Values.ToArray();
-                foreach (var msg in firstMessages)
+                EnqueueDeliveries(Server.Handlers.Dispatch(peer, login, peersSnapshot, SightRadius), outbound);
+                foreach (var msg in firstMessages.Skip(1))
                 {
                     var deliveries = Server.Handlers.DispatchChannel(peer, 0, msg, peersSnapshot, SightRadius);
                     EnqueueDeliveries(deliveries, outbound);
@@ -337,14 +334,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         {
             var crypt = d.Channel == 1 ? d.Target.SendCrypt1 : d.Target.SendCrypt0;
             if (d.Target.RemoteEndPoint == null || crypt == null) continue;
-            var payload = d.Payload;
-            if (d.Target.OriginalClient && d.Channel == 0 && payload.Length >= 2 && payload[0] == 0x71)
-            {
-                var rewritten = new byte[payload.Length];
-                payload.CopyTo(rewritten, 0);
-                rewritten[0] = 0x70;
-                payload = rewritten;
-            }
+            var payload = NativeAppCodecs.EncodeForClient(d.Payload, d.Channel, d.Target.OriginalClient);
             var sender = d.Channel == 1 ? d.Target.SendChannel1 : d.Target.SendChannel0;
             var datagrams = sender.Queue(payload, s => crypt.Transform(s, decrypt: false));
             foreach (var dg in datagrams)

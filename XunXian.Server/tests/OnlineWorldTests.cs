@@ -93,10 +93,10 @@ static class OnlineWorldTests
             var peer = new GatewayPeerSession(slot) { HandshakeState = PeerHandshakeState.Established };
             server.Sessions.Add(slot, peer);
             var peers = server.Sessions.Values;
-            handlers.Lobby.HandleGmsMessage(peer, NativeAppCodecs.EncodeGmsLoginReq(account, "pw"), peers, 20);
-            handlers.Lobby.HandleGmsMessage(peer, NativeAppCodecs.EncodeGmsSelectCharReq((long)id), peers, 20);
-            handlers.Lobby.HandleGmsMessage(peer, NativeAppCodecs.EncodeGmsStartGameReq(), peers, 20);
-            handlers.Lobby.HandleGmsMessage(peer, NativeAppCodecs.EncodeGmsConfirmStartReq(peer.PendingStartTransactionId), peers, 20);
+            handlers.DispatchChannel(peer, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsLoginReq(account, "pw")), peers, 20);
+            handlers.DispatchChannel(peer, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsSelectCharReq((long)id)), peers, 20);
+            handlers.DispatchChannel(peer, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsStartGameReq()), peers, 20);
+            handlers.DispatchChannel(peer, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsConfirmStartReq(peer.PendingStartTransactionId)), peers, 20);
             Check.True(peer.InWorld);
             return peer;
         }
@@ -115,7 +115,7 @@ static class OnlineWorldTests
         handlers.Lobby.TransferPlayerToScene(b, 1, new(3, 1, 0), server.Sessions.Values, 20);
         Check.True(server.SightSync.Sees(a.CharacterId, b.AutoId));
         var previous = b.AutoId;
-        handlers.Lobby.HandleReturnToSelection(b, NativeAppCodecs.EncodeWorldReturnToSelection(), server.Sessions.Values);
+        handlers.DispatchChannel(b, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldReturnToSelection()), server.Sessions.Values);
         server.DisconnectSession(2);
         var again = Login(2, "beta", 2);
         Check.True(again.AutoId != previous && !server.SightSync.Sees(a.CharacterId, previous));

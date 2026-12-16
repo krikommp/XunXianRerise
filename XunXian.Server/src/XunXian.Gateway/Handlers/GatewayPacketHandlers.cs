@@ -55,67 +55,42 @@ public sealed class GatewayPacketHandlers
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius = 60.0)
     {
-        if (session.InWorld && channel == 1 && message.Length >= 2 && message[0] == 0x01 && message[1] == 0x01)
-        {
-            return Social.HandlePrivateChat(session, message, allPeers);
-        }
-
-        if (channel == 0 && message.Length >= 3 &&
-            (message[0] == NativeAppCodecs.RouteChannelNormal || message[0] == NativeAppCodecs.RouteChannelHigh))
-        {
-            var (_, routeIdx, body) = NativeAppCodecs.UnwrapClientRoute(message);
-            if (routeIdx == NativeAppCodecs.RouteGms)
-            {
-                return lobby.HandleGmsMessage(session, body, allPeers, sightRadius);
-            }
-            if (routeIdx != NativeAppCodecs.RouteCurrentGzs && routeIdx != session.GzsIndex) return [];
-            return HandleWorldMessage(session, body, allPeers, sightRadius);
-        }
-
-        return [];
+        var request = NativeAppCodecs.DecodeClientRequest(channel, message, session.GzsIndex, session.InWorld);
+        return Dispatch(session, request, allPeers, sightRadius);
     }
 
-    private IReadOnlyList<OutboundDelivery> HandleWorldMessage(
-        GatewayPeerSession session,
-        ReadOnlySpan<byte> body,
-        IReadOnlyCollection<GatewayPeerSession> allPeers,
-        double sightRadius)
+    internal IReadOnlyList<OutboundDelivery> Dispatch(GatewayPeerSession session, IClientRequest? request,
+        IReadOnlyCollection<GatewayPeerSession> allPeers, double sightRadius)
     {
-        if (!session.InWorld || body.IsEmpty) return [];
-
-        if (body.Length == 3 && body[0] == 0x49)
+        return request switch
         {
-            return Combat.HandleTargetSelection(session, body, allPeers, sightRadius);
-        }
+            ILobbyRequest lobbyRequest => lobby.HandleGmsMessage(session, lobbyRequest, allPeers, sightRadius),
+            PrivateChatMessage chat => Social.HandlePrivateChat(session, chat, allPeers),
+            SelectTarget target => Combat.HandleTargetSelection(session, target.TargetId, allPeers, sightRadius),
+            ChangeMoveMethod move => movement.HandleMoveMethod(session, move.Method, allPeers, sightRadius),
+            WorldSkillTaskCommand skill => Combat.HandleSkillCast(session, skill, allPeers, sightRadius),
+            WorldTaskCommand task => Move(task),
+            OpenLoot loot => Combat.HandleLootInteract(session, loot.TargetId),
+            TakeAllLoot => Combat.HandleLootTakeAll(session),
+            ReviveAtPortal => Revive(),
+            CancelState cancel => Combat.HandleCancelState(session, cancel.Serial),
+            MoveItem item => InventoryQuest.HandleMoveOrEquip(session, item.Source, item.Destination, allPeers, sightRadius),
+            ToggleAvatar avatar => InventoryQuest.HandleAvatarToggle(session, avatar.FlagIndex, allPeers, sightRadius),
+            UseItem item => InventoryQuest.HandleItemUse(session, item.Position),
+            AcceptQuest quest => InventoryQuest.HandleQuestAccept(session, quest.QuestId),
+            CompleteQuest quest => InventoryQuest.HandleQuestComplete(session, quest.QuestId),
+            ReturnToSelection => lobby.HandleReturnToSelection(session, allPeers),
+            _ => []
+        };
 
-        if (body.Length == 2 && body[0] == 0x47 && body[1] <= 6)
+        IReadOnlyList<OutboundDelivery> Move(WorldTaskCommand task)
         {
-            return movement.HandleMoveMethod(session, body[1], allPeers, sightRadius);
-        }
-
-        if (body[0] == 0x4A && body.Length == 52 && body[1] == 0x02)
-        {
-            return Combat.HandleSkillCast(session, body, allPeers, sightRadius);
-        }
-
-        if (body[0] == 0x4A && body.Length == 28 && body[1] == 0x07)
-        {
-            return Combat.HandleLootInteract(session, body);
-        }
-
-        if (body[0] == 0x4A && body.Length == 28)
-        {
-            var moved = movement.HandleMove(session, body, allPeers, sightRadius).ToList();
+            var moved = movement.HandleMove(session, task, allPeers, sightRadius).ToList();
             Combat.SyncNpcSight(session, sightRadius, moved);
             return moved;
         }
 
-        if (body[0] == 0x29 && body.Length == 9 && body[1] == 0x0E)
-        {
-            return Combat.HandleLootTakeAll(session);
-        }
-
-        if (body[0] == 0x29 && body.Length == 9 && body[1] == 0x1B)
+        IReadOnlyList<OutboundDelivery> Revive()
         {
             var revived = Combat.HandleReviveAtPortal(session).ToList();
             if (revived.Count == 0) return [];
@@ -130,22 +105,5 @@ public sealed class GatewayPacketHandlers
             }
             return revived;
         }
-
-        if (body[0] == 0x29 && body.Length == 9 && body[1] == 0x23)
-        {
-            return Combat.HandleCancelState(session, body);
-        }
-
-        if (body[0] == 0x29 && body.Length == 9 && body[1] is 0x0A or 0x0B or 0x2C or 0x02 or 0x06)
-        {
-            return InventoryQuest.HandleNativeCommand(session, body, allPeers, sightRadius);
-        }
-
-        if (body.Length == 6 && body[0] == 0x2C && body[1] == 0x01)
-        {
-            return lobby.HandleReturnToSelection(session, body, allPeers);
-        }
-
-        return [];
     }
 }

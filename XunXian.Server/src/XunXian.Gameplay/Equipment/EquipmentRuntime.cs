@@ -86,7 +86,7 @@ public static class EquipmentRuntime
             updates[incoming] = updates[incoming].Bind();
             packets.Add([0x71, 0xcc, 6, (byte)slot, (byte)(slot >> 8), 5, 1, 0, 0, 0]);
         }
-        return new(SavedInventory.Update(save, updates), packets.ToArray());
+        return new(SavedInventory.Update(save, updates), packets.ToArray(), destination);
     }
 
     public static Dictionary<int, int> FlatEquipmentAttributes(Func<int, int, IReadOnlyList<string>?> row, byte[] save)

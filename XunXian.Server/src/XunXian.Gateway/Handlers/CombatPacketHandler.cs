@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using Server;
 using XunXian.Gameplay.Combat;
 using XunXian.Gameplay.Skills;
@@ -45,25 +44,21 @@ public sealed partial class CombatPacketHandler
 
     public IReadOnlyList<OutboundDelivery> HandleSkillCast(
         GatewayPeerSession session,
-        ReadOnlySpan<byte> body,
+        WorldSkillTaskCommand request,
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
-        return BeginOnlineCast(session, NativeAppCodecs.DecodeWorldSkillTask(body), allPeers, sightRadius);
+        return BeginOnlineCast(session, request, allPeers, sightRadius);
     }
 
-    public IReadOnlyList<OutboundDelivery> HandleCancelState(GatewayPeerSession session, ReadOnlySpan<byte> body)
+    public IReadOnlyList<OutboundDelivery> HandleCancelState(GatewayPeerSession session, ushort serial)
     {
-        if (body.Length < 4) return [];
-        ushort serial = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(2, 2));
         if (!session.ActiveStates.Remove(serial, out var state)) return [];
         return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeSwordState((ushort)session.AutoId, state.Group, serial, remove: true))];
     }
 
-    public IReadOnlyList<OutboundDelivery> HandleLootInteract(GatewayPeerSession session, ReadOnlySpan<byte> body)
+    public IReadOnlyList<OutboundDelivery> HandleLootInteract(GatewayPeerSession session, ushort targetId)
     {
-        if (body.Length < 4) return [];
-        ushort targetId = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(2, 2));
         if (session.CombatHealth <= 0 || ReadPlayerSave(session) is not {} save ||
             World.OpenLoot(session, targetId, save) == null) return [];
         session.OpenLootTargetId = targetId;
@@ -238,9 +233,9 @@ public sealed partial class CombatPacketHandler
             peer.CombatHealth = recovered.Changes.GetValueOrDefault(PlayerAttributeIds.Health, peer.CombatHealth);
             peer.CombatMana = recovered.Changes.GetValueOrDefault(PlayerAttributeIds.Mana, peer.CombatMana);
             peer.Stamina = recovered.Changes.GetValueOrDefault(10, peer.Stamina);
-            foreach (var packet in recovered.Packets)
+            foreach (var (packet, ownerOnly) in recovered.Notices)
             {
-                if (packet[1] == 0xB6) deliveries.Add(new(peer, 0, packet));
+                if (ownerOnly) deliveries.Add(new(peer, 0, packet));
                 else foreach (var viewer in Viewers(peer, peers, sight)) deliveries.Add(new(viewer, 0, packet));
             }
         }

@@ -11,21 +11,25 @@ public sealed record GmsLoginRequest(
     byte[] Extension,
     string CharacterPasswordMd5,
     string UserInfo,
-    bool NewVersion);
+    bool NewVersion) : ILobbyRequest;
 
 public sealed record GmsLoginReply(byte ResultCode, uint? ClientId, ulong? AccountId);
 
 public sealed record GmsCharInfoReply(byte ResultCode, ulong? CharacterId);
 
-public sealed record GmsCreateCharRequest(string Name, byte Career, ushort Model, ushort Reserved, byte Line);
+public sealed record GmsCreateCharRequest(string Name, byte Career, ushort Model, ushort Reserved, byte Line) : ILobbyRequest;
 
-public sealed record GmsSelectCharRequest(long CharacterId, string CharacterPasswordMd5);
+public sealed record GmsSelectCharRequest(long CharacterId, string CharacterPasswordMd5) : ILobbyRequest;
 
 public sealed record GmsSelectCharReply(byte ResultCode, long CharacterId);
 
 public sealed record GmsStartResult(byte ResultCode, ushort? QueueSize);
 
-public sealed record WorldTaskCommand(byte Task, ushort WPara, float X, float Y, float Z, ulong AreaId, bool Predicted = false);
+public sealed record WorldTaskCommand(byte Task, ushort WPara, float X, float Y, float Z, ulong AreaId, bool Predicted = false) : IClientRequest
+{
+    public bool StopsMovement => Task == 0;
+    public bool StartsMovement => Task == 4;
+}
 
 public sealed record WorldSkillTaskCommand(
     ushort SkillId,
@@ -34,9 +38,9 @@ public sealed record WorldSkillTaskCommand(
     ulong AreaId,
     (float X, float Y, float Z) AimXyz,
     ulong AimNavigation,
-    uint ClientTick);
+    uint ClientTick) : IClientRequest;
 
-public sealed record PrivateChatMessage(string PeerName, string Text, int Vip = 0);
+public sealed record PrivateChatMessage(string PeerName, string Text, int Vip = 0) : IClientRequest;
 
 public static partial class NativeAppCodecs
 {

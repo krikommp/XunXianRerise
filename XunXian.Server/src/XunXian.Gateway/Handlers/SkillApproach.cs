@@ -63,7 +63,7 @@ public sealed partial class CombatPacketHandler
         if (placement != null && targetPresent)
             deliveries.AddRange(BeginOnlineCast(peer, approach.Request, peers, approach.Sight));
         else
-            deliveries.AddRange(RejectSkill(peer, approach.Request.SkillId, "approach interrupted", 0x94));
+            deliveries.AddRange(RejectSkill(peer, approach.Request.SkillId, "approach interrupted", SkillRejection.TargetUnavailable));
     }
 
     private static Vec3F PositionOf(RefreshPlacement placement) =>
