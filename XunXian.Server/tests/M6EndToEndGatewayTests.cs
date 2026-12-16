@@ -351,11 +351,12 @@ static class M6EndToEndGatewayTests
             GatewayCharacters.Seed(plane, "field1", 101001, 2458, 1341);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene-1-1"), new SceneTemplate(1, 1, 60), 1);
             var server = new NativeGatewayServer(plane, scene, combatEngine: combatEngine, fieldEngine: fieldEngine);
-            var npc = server.Handlers.Combat.SpawnNpc(
-                1,
+            var npc = new OnlineNpc(new SentryActor(2,
                 new XunXian.Runtime.Combat.SentryProfile(25124, 3, 25, 15, 20f, [new XunXian.Runtime.Combat.AttackBand(0f, 30f, [6010])], [], new Dictionary<int, int>()),
-                new XunXian.Gameplay.Skills.Vec3F(2458f, 14f, 1341f),
-                "测试哨兵");
+                new XunXian.Gameplay.Skills.Vec3F(2458f, 14f, 1341f)), 1,
+                "测试哨兵") { Line = 1 };
+            npc.PendingDrops.Add((0, LootItem.Money, 10));
+            server.Handlers.Combat.World.Register(npc);
 
             await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0);
             host.Start();

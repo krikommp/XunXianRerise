@@ -9,10 +9,10 @@ public sealed partial class CombatPacketHandler
 {
     private sealed record NpcCast(TimedSkillCast Clock, GatewayPeerSession Target, ushort Yaw, int ObjectId, double End);
     private sealed record NpcProjectile(GatewayPeerSession Target, CastContact Hit, ushort Yaw, int ObjectId, double Due);
-    private readonly Dictionary<GatewayNpcEntity, NpcCast> npcCasts = [];
-    private readonly List<(GatewayNpcEntity Npc, NpcProjectile Projectile)> npcProjectiles = [];
+    private readonly Dictionary<OnlineNpc, NpcCast> npcCasts = [];
+    private readonly List<(OnlineNpc Npc, NpcProjectile Projectile)> npcProjectiles = [];
 
-    private void BeginNpcCast(GatewayNpcEntity npc, GatewayPeerSession target, int skillId, double now, double sight,
+    private void BeginNpcCast(OnlineNpc npc, GatewayPeerSession target, int skillId, double now, double sight,
         IReadOnlyCollection<GatewayPeerSession> peers, List<OutboundDelivery> deliveries)
     {
         CastProgram program;
@@ -39,11 +39,11 @@ public sealed partial class CombatPacketHandler
         if (TraceSkills) Console.WriteLine($"{DateTimeOffset.Now:O} NPC CAST actor={npc.ObjectId} skill={skillId} duration={duration:F2}");
     }
 
-    private void AdvanceNpcCast(GatewayNpcEntity npc, NpcCast cast, double now, double sight,
+    private void AdvanceNpcCast(OnlineNpc npc, NpcCast cast, double now, double sight,
         IReadOnlyCollection<GatewayPeerSession> peers, List<OutboundDelivery> deliveries)
     {
         var target = cast.Target;
-        if (npc.ObjectId != cast.ObjectId || !target.InWorld || target.SceneId != npc.SceneId || target.CombatHealth <= 0)
+        if (npc.ObjectId != cast.ObjectId || !target.InWorld || target.SceneId != npc.SceneId || target.GzsIndex != npc.Line || target.CombatHealth <= 0)
         {
             npcCasts.Remove(npc);
             return;
@@ -52,7 +52,7 @@ public sealed partial class CombatPacketHandler
         if (done && now >= cast.End) npcCasts.Remove(npc);
     }
 
-    private bool ApplyNpcEffect(GatewayNpcEntity npc, NpcCast cast, CastEffect effect, double now, double sight,
+    private bool ApplyNpcEffect(OnlineNpc npc, NpcCast cast, CastEffect effect, double now, double sight,
         IReadOnlyCollection<GatewayPeerSession> peers, List<OutboundDelivery> deliveries)
     {
         var target = cast.Target;
@@ -89,12 +89,12 @@ public sealed partial class CombatPacketHandler
         {
             npcProjectiles.Remove((npc, projectile));
             if (npc.ObjectId != projectile.ObjectId || !npc.Actor.IsAlive || !projectile.Target.InWorld ||
-                projectile.Target.SceneId != npc.SceneId || projectile.Target.CombatHealth <= 0) continue;
+                projectile.Target.SceneId != npc.SceneId || projectile.Target.GzsIndex != npc.Line || projectile.Target.CombatHealth <= 0) continue;
             ResolveNpcHit(npc, projectile.Target, projectile.Hit, projectile.Yaw, sight, peers, now, deliveries);
         }
     }
 
-    private void ResolveNpcHit(GatewayNpcEntity npc, GatewayPeerSession target, CastContact hit, ushort yaw,
+    private void ResolveNpcHit(OnlineNpc npc, GatewayPeerSession target, CastContact hit, ushort yaw,
         double sight, IReadOnlyCollection<GatewayPeerSession> peers, double now, List<OutboundDelivery> deliveries)
     {
         if (Vec3F.DistanceXZ(npc.Position, target.Position) > hit.Reach + onlineSkills!.ActorRadius(target.Appearance.Model) ||
@@ -114,7 +114,7 @@ public sealed partial class CombatPacketHandler
         var updated = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [PlayerAttributeIds.Health] = target.CombatHealth });
         if (target.CombatHealth == 0)
         {
-            target.DeadAreaId = (ushort)(target.SceneId == 133 ? 243 : 2);
+            target.DeadAreaId = checked((ushort)(npc.Spawn?.Source.Area ?? 0));
             updated = SaveDelta.Append(updated, SaveWriter.Scalars(new Dictionary<int, object> { [30] = target.DeadAreaId }));
             npc.Actor.ThreatTargets.Remove(target.AutoId);
             deliveries.Add(new(target, 0, GatewayWorldEntry.EncodeCharacterDeath((ushort)target.AutoId)));
@@ -126,7 +126,7 @@ public sealed partial class CombatPacketHandler
         if (TraceSkills) Console.WriteLine($"{DateTimeOffset.Now:O} NPC HIT actor={npc.ObjectId} target={target.AutoId} damage={damage} health={target.CombatHealth}");
     }
 
-    private static IEnumerable<GatewayPeerSession> NpcViewers(GatewayNpcEntity npc, IReadOnlyCollection<GatewayPeerSession> peers,
-        double sight) => peers.Where(peer => peer.SceneId == npc.SceneId && peer.VisibleNpcs.Contains(npc.ObjectId) &&
+    private static IEnumerable<GatewayPeerSession> NpcViewers(OnlineNpc npc, IReadOnlyCollection<GatewayPeerSession> peers,
+        double sight) => peers.Where(peer => peer.SceneId == npc.SceneId && peer.GzsIndex == npc.Line && peer.VisibleNpcs.Contains(npc.ObjectId) &&
         Vec3F.DistanceXZ(peer.Position, npc.Position) <= sight);
 }

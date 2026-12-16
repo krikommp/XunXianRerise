@@ -355,6 +355,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             var deliveries = new List<OutboundDelivery>();
             Server.Handlers.RemoveFromSight(peer, Server.Sessions.Values.ToArray(), deliveries);
             EnqueueDeliveries(deliveries, outbound);
+            Server.Handlers.Combat.World.Leave(peer.AutoId);
             peer.InWorld = false;
         }
         peer.HandshakeState = PeerHandshakeState.Closed;

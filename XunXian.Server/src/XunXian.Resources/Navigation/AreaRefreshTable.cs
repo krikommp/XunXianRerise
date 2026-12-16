@@ -37,7 +37,9 @@ public static class AreaRefreshTable
         var name = text.Trim();
         if (name.Length == 0 || name.IndexOfAny(['/', '\\', ':', '\0']) >= 0) return "invalid_area_name";
         var folder = still ? "still_refresh" : "area_refresh";
-        var data = catalog.ReadMember($"server/{folder}/{name}.txt");
+        var member = $"server/{folder}/{name}.txt";
+        if (catalog.MemberStatus(member) == "missing_file") return "missing_file";
+        var data = catalog.ReadMember(member);
         KeyIndex.Scan(data,0,1,null,null,readRow:visit);
         return "ok";
     }

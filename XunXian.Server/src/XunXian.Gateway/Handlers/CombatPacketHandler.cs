@@ -13,41 +13,16 @@ namespace XunXian.Gateway.Handlers;
 
 public sealed partial class CombatPacketHandler
 {
-    public const int MoneyTemplateId = 0xFFFF;
+    public const int MoneyTemplateId = LootItem.Money;
 
     private readonly SkillCatalog? skills;
     private readonly TrialCombatEngine? combatEngine;
     private readonly FieldCombatEngine? fieldEngine;
     private readonly OfflineControlPlane? controlPlane;
     private readonly Dictionary<(ulong CharacterId, int SkillId), long> cooldownUntilMs = [];
-    private readonly List<GatewayNpcEntity> npcs = [];
-    private readonly List<ActiveNpcDot> activeDots = [];
-    private int nextActorAutoId;
-
-    internal int AllocateActorId() => checked((ushort)Interlocked.Increment(ref nextActorAutoId));
+    public OnlineWorld World { get; } = new();
+    private IReadOnlyList<OnlineNpc> npcs => World.Npcs;
     private ulong nextDropItemId = 9000000000UL;
-    private int drawSeed = 1;
-
-    private sealed class ActiveNpcDot(
-        GatewayNpcEntity npc,
-        ushort group,
-        ushort serial,
-        int damagePerTick,
-        double nextTickAt,
-        int remainingTicks,
-        double intervalSec)
-    {
-        public GatewayNpcEntity Npc { get; } = npc;
-        public ushort Group { get; } = group;
-        public ushort Serial { get; } = serial;
-        public int DamagePerTick { get; } = damagePerTick;
-        public double NextTickAt { get; set; } = nextTickAt;
-        public int RemainingTicks { get; set; } = remainingTicks;
-        public double IntervalSec { get; } = intervalSec;
-    }
-
-    public IReadOnlyList<GatewayNpcEntity> Npcs => npcs;
-
     public CombatPacketHandler(
         SkillCatalog? skills,
         TrialCombatEngine? combatEngine = null,
@@ -60,39 +35,25 @@ public sealed partial class CombatPacketHandler
         this.controlPlane = controlPlane;
     }
 
-    public GatewayNpcEntity SpawnNpc(
-        int sceneId,
-        SentryProfile profile,
-        Vec3F position,
-        string name,
-        ulong navId = 1,
-        int? dropTableId = null,
-        double respawnSeconds = 5.0)
-    {
-        int objectId = AllocateActorId();
-        var actor = new SentryActor(objectId, profile, position);
-        var entity = new GatewayNpcEntity(actor, sceneId, name, navId, dropTableId, respawnSeconds);
-        npcs.Add(entity);
-        return entity;
-    }
-
-    public IReadOnlyList<GatewayNpcEntity> GetNpcsInScene(int sceneId) =>
-        npcs.Where(n => n.SceneId == sceneId).ToArray();
-
     internal void SyncNpcSight(GatewayPeerSession peer, double radius, List<OutboundDelivery> deliveries)
     {
-        if (!peer.InWorld || !peer.OriginalClient) return;
-        var visible = npcs.Where(npc => npc.SceneId == peer.SceneId && !npc.CorpseRemoved &&
-            (npc.Actor.IsAlive || peer.VisibleNpcs.Contains(npc.ObjectId)) &&
+        if (!peer.InWorld) return;
+        var visible = npcs.Where(npc => npc.SceneId == peer.SceneId && npc.Line == peer.GzsIndex && !npc.CorpseRemoved &&
+            (npc.Alive || peer.VisibleNpcs.Contains(npc.ObjectId)) &&
             Vec3F.DistanceXZ(peer.Position, npc.Position) <= radius).ToArray();
+        foreach (var npc in visible) npc.Observers.Add(peer.AutoId);
         var ids = visible.Select(npc => npc.ObjectId).ToHashSet();
         foreach (int removed in peer.VisibleNpcs.Except(ids))
+        {
+            npcs.FirstOrDefault(n => n.ObjectId == removed)?.Observers.Remove(peer.AutoId);
             deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCharacterOutOfSight((ushort)removed)));
+        }
         foreach (var npc in visible.Where(npc => !peer.VisibleNpcs.Contains(npc.ObjectId)))
         {
             var packet = GatewayWorldEntry.EncodeNpcCreate((ushort)npc.ObjectId,
                 (ushort)npc.TemplateId, (byte)npc.Level, (npc.Position.X, npc.Position.Y, npc.Position.Z), npc.NavId, npc.Name,
-                healthRatio: (int)Math.Ceiling(npc.Actor.Health * 100.0 / Math.Max(1, npc.Actor.MaxHealth)));
+                healthRatio: npc.Attackable ? (int)Math.Ceiling(npc.Actor.Health * 100.0 / npc.Actor.MaxHealth) : 100,
+                manaRatio: npc.Spawn?.Definition.ManaRatio ?? 0, yaw: (ushort)(npc.Spawn?.PortalYaw ?? 0));
             TraceNpcCreate(peer, npc, packet);
             deliveries.Add(new(peer, 0, packet));
             deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)npc.ObjectId)));
@@ -109,7 +70,7 @@ public sealed partial class CombatPacketHandler
     {
         var deliveries = new List<OutboundDelivery>();
         var skillCmd = NativeAppCodecs.DecodeWorldSkillTask(body);
-        if (session.OriginalClient && onlineSkills != null)
+        if (onlineSkills != null)
             return BeginOnlineCast(session, skillCmd, allPeers, sightRadius);
         SkillDefinition? skillDef = null;
         skills?.TryGetDefinition(196, skillCmd.SkillId, out skillDef);
@@ -240,7 +201,7 @@ public sealed partial class CombatPacketHandler
             }
             else
             {
-                var targetNpc = npcs.FirstOrDefault(n => n.SceneId == session.SceneId && n.ObjectId == skillCmd.TargetId && n.Actor.IsAlive);
+                var targetNpc = npcs.FirstOrDefault(n => n.SceneId == session.SceneId && n.Line == session.GzsIndex && n.ObjectId == skillCmd.TargetId && n.Actor.IsAlive);
                 if (targetNpc != null)
                 {
                     int targetHp = targetNpc.Actor.Health;
@@ -279,19 +240,6 @@ public sealed partial class CombatPacketHandler
                     {
                         HandleNpcDeath(targetNpc, nowSec, viewers, deliveries);
                     }
-                    else if (skillCmd.SkillId is 5009 or 4012)
-                    {
-                        ushort stateGroup = skillCmd.SkillId == 5009 ? (ushort)8110 : (ushort)18271;
-                        int durSec = skillCmd.SkillId == 5009 ? 3 : 3;
-                        ushort serial = session.NextStateSerial++;
-                        targetNpc.Actor.Effects[stateGroup] = (serial, nowSec + durSec);
-                        var statePkt = GatewayWorldEntry.EncodeSwordState((ushort)targetNpc.ObjectId, stateGroup, serial, remove: false, duration: durSec);
-                        foreach (var v in viewers) deliveries.Add(new OutboundDelivery(v, 0, statePkt));
-                        if (skillCmd.SkillId == 5009)
-                        {
-                            activeDots.Add(new ActiveNpcDot(targetNpc, stateGroup, serial, 10, nowSec + 1.0, 3, 1.0));
-                        }
-                    }
                 }
             }
         }
@@ -311,7 +259,7 @@ public sealed partial class CombatPacketHandler
     {
         if (body.Length < 4) return [];
         ushort targetId = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(2, 2));
-        var npc = npcs.FirstOrDefault(n => n.SceneId == session.SceneId && n.ObjectId == targetId && !n.Actor.IsAlive && !n.CorpseRemoved);
+        var npc = npcs.FirstOrDefault(n => n.SceneId == session.SceneId && n.Line == session.GzsIndex && n.ObjectId == targetId && !n.Actor.IsAlive && !n.CorpseRemoved);
         if (npc == null) return [];
 
         if (npc.PendingDrops.Count > 0)
@@ -331,7 +279,7 @@ public sealed partial class CombatPacketHandler
     {
         ushort targetId = session.OpenLootTargetId;
         if (targetId == 0) return [];
-        var npc = npcs.FirstOrDefault(n => n.SceneId == session.SceneId && n.ObjectId == targetId && !n.Actor.IsAlive && !n.CorpseRemoved);
+        var npc = npcs.FirstOrDefault(n => n.SceneId == session.SceneId && n.Line == session.GzsIndex && n.ObjectId == targetId && !n.Actor.IsAlive && !n.CorpseRemoved);
         if (npc == null) return [];
 
         var deliveries = new List<OutboundDelivery>();
@@ -412,11 +360,8 @@ public sealed partial class CombatPacketHandler
     {
         if (session.CombatHealth > 0 && session.DeadAreaId == 0) return [];
 
-        var portal = session.SceneId == 133
-            ? new Vec3F(660.33f, 348.608f, 463.841f)
-            : session.SceneId == 80
-                ? new Vec3F(2411.43f, 14.0f, 1292.02f)
-                : new Vec3F(0f, 0f, 0f);
+        if (World.Maps is not {} maps) return [];
+        var portal = maps.StartPosition(session.SceneId);
 
         ulong navigationId = 1;
         if (session.Navigation is { } navigation)
@@ -477,6 +422,8 @@ public sealed partial class CombatPacketHandler
             .Where(p => p.InWorld && p.HandshakeState == PeerHandshakeState.Established)
             .ToArray();
         var byAutoId = peersInWorld.ToDictionary(p => p.AutoId);
+        World.Tick(nowSec, (scene, line) => peersInWorld.Where(p => p.SceneId == scene && p.GzsIndex == line)
+            .Select(p => new NpcFreePosition(p.Position.X, p.Position.Z)));
         PollNpcProjectiles(nowSec, sightRadius, peersInWorld, deliveries);
 
         foreach (var npc in npcs.ToArray())
@@ -491,85 +438,18 @@ public sealed partial class CombatPacketHandler
                 if (fieldEngine == null || npc.Actor.ThreatTargets.Count == 0) continue;
                 var step = fieldEngine.StepAi(
                     npc.Actor,
-                    id => byAutoId.TryGetValue(id, out var p) && p.SceneId == npc.SceneId && p.CombatHealth > 0 ? p.Position : null,
+                    id => byAutoId.TryGetValue(id, out var p) && p.SceneId == npc.SceneId && p.GzsIndex == npc.Line && p.CombatHealth > 0 ? p.Position : null,
                     nowSec,
                     NextDraw);
 
                 if (step.State == "cast" && step.SelectedTargetId.HasValue && step.SelectedSkillId.HasValue &&
                     byAutoId.TryGetValue(step.SelectedTargetId.Value, out var targetPeer) && targetPeer.CombatHealth > 0)
                 {
-                    if (onlineSkills != null && targetPeer.OriginalClient)
+                    if (onlineSkills != null)
                     {
                         BeginNpcCast(npc, targetPeer, step.SelectedSkillId.Value, nowSec, sightRadius, peersInWorld, deliveries);
                         continue;
                     }
-                    int dmg = Math.Max(1, npc.Actor.Profile.BaseAttack);
-                    targetPeer.CombatHealth = Math.Max(0, targetPeer.CombatHealth - dmg);
-                    targetPeer.LastCombatMs = nowMs;
-
-                    var castPkt = GatewayWorldEntry.EncodeSkillStart(
-                        (ushort)npc.ObjectId,
-                        (ushort)step.SelectedSkillId.Value,
-                        (ushort)targetPeer.AutoId,
-                        0,
-                        (uint)(nowMs & 0xffffffff),
-                        0,
-                        targetPeer.Position.X,
-                        targetPeer.Position.Z,
-                        npc.NavId);
-                    var dmgPkt = GatewayWorldEntry.EncodeCombatValue((ushort)targetPeer.AutoId, (uint)dmg, 3);
-                    var hpPkt = GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, targetPeer.CombatHealth);
-
-                    deliveries.Add(new OutboundDelivery(targetPeer, 0, castPkt));
-                    deliveries.Add(new OutboundDelivery(targetPeer, 0, dmgPkt));
-                    deliveries.Add(new OutboundDelivery(targetPeer, 0, hpPkt));
-
-                    if (targetPeer.CombatHealth <= 0)
-                    {
-                        targetPeer.DeadAreaId = (ushort)(targetPeer.SceneId == 133 ? 243 : 2);
-                        var save = ReadPlayerSave(targetPeer);
-                        if (save != null)
-                        {
-                            var updated = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int>
-                            {
-                                [PlayerAttributeIds.Health] = 0,
-                            });
-                            updated = SaveDelta.Append(updated, SaveWriter.Scalars(new Dictionary<int, object>
-                            {
-                                [30] = targetPeer.DeadAreaId,
-                            }));
-                            WritePlayerSave(targetPeer, updated);
-                        }
-                        npc.Actor.ThreatTargets.Remove(targetPeer.AutoId);
-                        deliveries.Add(new OutboundDelivery(targetPeer, 0, GatewayWorldEntry.EncodeCharacterDeath((ushort)targetPeer.AutoId)));
-                    }
-                }
-            }
-            else if (fieldEngine != null && npc.Actor.DeadUntil.HasValue && nowSec >= npc.Actor.DeadUntil.Value)
-            {
-                npcCasts.Remove(npc);
-                int oldId = npc.ObjectId;
-                bool sendOldRemove = !npc.CorpseRemoved;
-                int newId = AllocateActorId();
-                npc.Actor = new SentryActor(newId, npc.Actor.Profile, npc.Actor.SpawnPosition, npc.Actor.Generation + 1);
-                npc.PendingDrops.Clear();
-                npc.CorpseRemoved = false;
-
-                var scenePeers = peersInWorld.Where(p => p.SceneId == npc.SceneId && !p.OriginalClient).ToArray();
-                byte[] removeOld = [0x71, 0x80, (byte)(oldId & 0xff), (byte)(oldId >> 8), 2];
-                var createPkt = GatewayWorldEntry.EncodeNpcCreate(
-                    (ushort)npc.ObjectId,
-                    (ushort)npc.TemplateId,
-                    (byte)npc.Level,
-                    (npc.Position.X, npc.Position.Y, npc.Position.Z),
-                    npc.NavId,
-                    npc.Name);
-                var followupPkt = GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)npc.ObjectId);
-                foreach (var p in scenePeers)
-                {
-                    if (sendOldRemove) deliveries.Add(new OutboundDelivery(p, 0, removeOld));
-                    deliveries.Add(new OutboundDelivery(p, 0, createPkt));
-                    deliveries.Add(new OutboundDelivery(p, 0, followupPkt));
                 }
             }
         }
@@ -581,7 +461,7 @@ public sealed partial class CombatPacketHandler
             if (onlineSkills != null && peer.OriginalClient)
             {
                 bool fighting = peer.CombatHealth > 0 && (nowMs - peer.LastCombatMs < 2000 || npcs.Any(npc =>
-                    npc.SceneId == peer.SceneId && npc.Actor.IsAlive && npc.Actor.ThreatTargets.ContainsKey(peer.AutoId)));
+                    npc.SceneId == peer.SceneId && npc.Line == peer.GzsIndex && npc.Actor.IsAlive && npc.Actor.ThreatTargets.ContainsKey(peer.AutoId)));
                 if (fighting != peer.InFight)
                 {
                     peer.InFight = fighting;
@@ -591,33 +471,6 @@ public sealed partial class CombatPacketHandler
                 PollNaturalRecovery(peer, peersInWorld, nowSec, sightRadius, deliveries);
             }
             PollRage(peer, peersInWorld, nowSec, nowMs, deliveries);
-        }
-
-        // Out-of-combat HP/MP recovery for OriginalClient peers
-        foreach (var peer in peersInWorld)
-        {
-            if (onlineSkills != null || !peer.OriginalClient || peer.CombatHealth <= 0 || peer.DeadAreaId != 0) continue;
-            if (nowMs - peer.LastCombatMs < 2000 || nowMs - peer.LastRecoveryMs < 2000) continue;
-            if (peer.CombatHealth >= peer.MaxHealth && peer.CombatMana >= peer.MaxMana) continue;
-
-            peer.LastRecoveryMs = nowMs;
-            var updates = new Dictionary<int, int>();
-            if (peer.CombatHealth < peer.MaxHealth)
-            {
-                peer.CombatHealth = Math.Min(peer.MaxHealth, peer.CombatHealth + 12);
-                updates[PlayerAttributeIds.Health] = peer.CombatHealth;
-                deliveries.Add(new OutboundDelivery(peer, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, peer.CombatHealth)));
-            }
-            if (peer.CombatMana < peer.MaxMana)
-            {
-                peer.CombatMana = Math.Min(peer.MaxMana, peer.CombatMana + 13);
-                updates[PlayerAttributeIds.Mana] = peer.CombatMana;
-                deliveries.Add(new OutboundDelivery(peer, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Mana, peer.CombatMana)));
-            }
-            if (updates.Count > 0)
-            {
-                PersistPlayerAttributes(peer, updates);
-            }
         }
 
         // Expire self-buff states
@@ -633,58 +486,20 @@ public sealed partial class CombatPacketHandler
             }
         }
 
-        // Step periodic DoT ticks on NPCs
-        for (int i = activeDots.Count - 1; i >= 0; i--)
-        {
-            var dot = activeDots[i];
-            if (!dot.Npc.Actor.IsAlive)
-            {
-                activeDots.RemoveAt(i);
-                continue;
-            }
-            if (nowSec < dot.NextTickAt) continue;
-
-            dot.NextTickAt += dot.IntervalSec;
-            dot.RemainingTicks--;
-            dot.Npc.Actor.Health = Math.Max(0, dot.Npc.Actor.Health - dot.DamagePerTick);
-
-            var scenePeers = peersInWorld.Where(p => p.SceneId == dot.Npc.SceneId).ToList();
-            int ratio = dot.Npc.Actor.Health <= 0
-                ? 0
-                : Math.Clamp((int)Math.Ceiling(dot.Npc.Actor.Health * 100.0 / Math.Max(1, dot.Npc.Actor.MaxHealth)), 1, 100);
-            var ratioPkt = GatewayWorldEntry.EncodeHealthRatio((ushort)dot.Npc.ObjectId, (ushort)ratio);
-            var dmgPkt = GatewayWorldEntry.EncodeCombatValue((ushort)dot.Npc.ObjectId, (uint)dot.DamagePerTick, 6);
-            foreach (var p in scenePeers)
-            {
-                deliveries.Add(new OutboundDelivery(p, 0, ratioPkt));
-                deliveries.Add(new OutboundDelivery(p, 0, dmgPkt));
-            }
-
-            if (dot.Npc.Actor.Health <= 0)
-            {
-                HandleNpcDeath(dot.Npc, nowSec, scenePeers, deliveries);
-                activeDots.RemoveAt(i);
-            }
-            else if (dot.RemainingTicks <= 0)
-            {
-                dot.Npc.Actor.Effects.Remove(dot.Group);
-                var removePkt = GatewayWorldEntry.EncodeSwordState((ushort)dot.Npc.ObjectId, dot.Group, dot.Serial, remove: true);
-                foreach (var p in scenePeers) deliveries.Add(new OutboundDelivery(p, 0, removePkt));
-                activeDots.RemoveAt(i);
-            }
-        }
-
         return deliveries;
     }
 
     private void HandleNpcDeath(
-        GatewayNpcEntity npc,
+        OnlineNpc npc,
         double nowSec,
         List<GatewayPeerSession> viewers,
         List<OutboundDelivery> deliveries)
     {
         IReadOnlyList<(int TemplateId, int Quantity)> drops = [];
-        if (fieldEngine != null)
+        npcCasts.Remove(npc);
+        npcProjectiles.RemoveAll(p => p.Npc == npc);
+        if (npc.Spawn != null) World.Defeat(npc, nowSec);
+        else if (fieldEngine != null)
         {
             var death = fieldEngine.OnDeath(npc.Actor, nowSec, npc.RespawnSeconds, NextDraw, npc.DropTableId);
             drops = death.Drops;
@@ -696,12 +511,6 @@ public sealed partial class CombatPacketHandler
             npc.Actor.ThreatTargets.Clear();
         }
 
-        if (drops.Count == 0 && !npc.DropTableId.HasValue)
-        {
-            drops = [(MoneyTemplateId, 10)];
-        }
-
-        npc.PendingDrops.Clear();
         npc.CorpseRemoved = false;
         byte slot = 0;
         foreach (var (tpl, qty) in drops)
@@ -745,12 +554,7 @@ public sealed partial class CombatPacketHandler
         return lost;
     }
 
-    private int NextDraw(int maxExclusive)
-    {
-        if (maxExclusive <= 1) return 0;
-        drawSeed = unchecked(drawSeed * 1103515245 + 12345);
-        return (int)((uint)(drawSeed >> 16) % (uint)maxExclusive);
-    }
+    private static int NextDraw(int maxExclusive) => Random.Shared.Next(maxExclusive);
 
     private void PollNaturalRecovery(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers,
         double now, double sight, List<OutboundDelivery> deliveries)
@@ -784,7 +588,7 @@ public sealed partial class CombatPacketHandler
     {
         if (!peer.OriginalClient || peer.CombatHealth <= 0 || peer.Appearance.Career is not (1 or 2)) return;
         ushort actor = (ushort)peer.AutoId;
-        bool fighting = onlineSkills != null ? peer.InFight : nowMs - peer.LastCombatMs < 2000 || npcs.Any(npc => npc.SceneId == peer.SceneId &&
+        bool fighting = onlineSkills != null ? peer.InFight : nowMs - peer.LastCombatMs < 2000 || npcs.Any(npc => npc.SceneId == peer.SceneId && npc.Line == peer.GzsIndex &&
             npc.Actor.IsAlive && npc.Actor.ThreatTargets.ContainsKey(peer.AutoId));
         peer.RageClock.Poll(now, actor, peer.Appearance.Career, fighting, double.NegativeInfinity, amount =>
         {

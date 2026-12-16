@@ -10,13 +10,13 @@ namespace XunXian.Gateway.Handlers;
 public sealed partial class CombatPacketHandler
 {
     private static readonly bool TraceSkills = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_WORLD") == "1";
-    internal sealed record Target(GatewayPeerSession? Player, GatewayNpcEntity? Npc)
+    internal sealed record Target(GatewayPeerSession? Player, OnlineNpc? Npc)
     {
         private readonly int? npcObjectId = Npc?.ObjectId;
         public Vec3F Position => Player?.Position ?? Npc!.Position;
         public bool Present(GatewayPeerSession source) => Player is { InWorld: true, CombatHealth: > 0 }
             ? Player.SceneId == source.SceneId
-            : Npc is { Actor.IsAlive: true } && Npc.ObjectId == npcObjectId && Npc.SceneId == source.SceneId;
+            : Npc is { Actor.IsAlive: true } && Npc.ObjectId == npcObjectId && Npc.SceneId == source.SceneId && Npc.Line == source.GzsIndex;
     }
 
     internal sealed record OnlineCast(TimedSkillCast Clock, int Scene, ushort Skill, double Sight, Target? Target, uint Seed);
@@ -30,7 +30,7 @@ public sealed partial class CombatPacketHandler
 
     public void ConfigureSkills(OnlineSkillRules rules) => onlineSkills = rules;
 
-    private static void TraceNpcCreate(GatewayPeerSession peer, GatewayNpcEntity npc, byte[] packet)
+    private static void TraceNpcCreate(GatewayPeerSession peer, OnlineNpc npc, byte[] packet)
     {
         if (TraceSkills)
             Console.WriteLine($"{DateTimeOffset.Now:O} NPC visible peer={peer.PeerSlot} actor={npc.ObjectId} template={npc.TemplateId} level={npc.Level} wireLevel={packet[9]} nav=0x{npc.NavId:X16}");
@@ -47,8 +47,8 @@ public sealed partial class CombatPacketHandler
         return visible ? [new(peer, 0, GatewayWorldEntry.EncodeUntarget((ushort)peer.AutoId, targetId))] : [];
     }
 
-    private GatewayNpcEntity? FindVisibleNpc(GatewayPeerSession peer, ushort targetId, double sight) =>
-        npcs.FirstOrDefault(npc => npc.ObjectId == targetId && npc.SceneId == peer.SceneId && npc.Actor.IsAlive &&
+    private OnlineNpc? FindVisibleNpc(GatewayPeerSession peer, ushort targetId, double sight) =>
+        npcs.FirstOrDefault(npc => npc.ObjectId == targetId && npc.SceneId == peer.SceneId && npc.Line == peer.GzsIndex && npc.Alive &&
             peer.VisibleNpcs.Contains(targetId) && Vec3F.DistanceXZ(peer.Position, npc.Position) <= sight);
 
     private IReadOnlyList<OutboundDelivery> BeginOnlineCast(GatewayPeerSession peer, WorldSkillTaskCommand request,
@@ -66,6 +66,7 @@ public sealed partial class CombatPacketHandler
         var targetPeer = peers.FirstOrDefault(p => p.AutoId == request.TargetId && p != peer && p.InWorld &&
             p.SceneId == peer.SceneId && p.CombatHealth > 0);
         var npc = FindVisibleNpc(peer, request.TargetId, sight);
+        if (npc is { Attackable: false }) return RejectSkill(peer, request.SkillId, "non-combat target");
         Target? target = targetPeer != null || npc != null ? new(targetPeer, npc) : null;
         if (peer.SkillApproach?.Request is { } walking && walking.SkillId == request.SkillId && walking.TargetId == request.TargetId)
             return [];
@@ -333,6 +334,6 @@ public sealed partial class CombatPacketHandler
             deliveries.Add(new(viewer, 0, health));
             deliveries.Add(new(viewer, 0, hit));
         }
-        if (!npc.Actor.IsAlive) HandleNpcDeath(npc, now, viewers.ToList(), deliveries);
+        if (!npc.Actor.IsAlive) HandleNpcDeath(npc, now, viewers.Where(v => v.VisibleNpcs.Contains(npc.ObjectId)).ToList(), deliveries);
     }
 }

@@ -26,7 +26,7 @@ public sealed class LobbyPacketHandler
     private static readonly bool TraceEntry = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_ENTRY") == "1";
     private int nextTransactionId = 1000;
 
-    public (ushort SceneId, SceneNavigation Navigation)? EntryNavigation { private get; set; }
+
     public NewCharacterSetup? CharacterSetup { private get; set; }
 
     private static void LogEntry(GatewayPeerSession session, FormattableString detail)
@@ -202,10 +202,6 @@ public sealed class LobbyPacketHandler
                 return deliveries;
             }
             session.PendingStartTransactionId = 0;
-            if (session.SceneId == 0) session.SceneId = 1;
-            if (session.GzsIndex == 0) session.GzsIndex = 1;
-            if (session.AutoId == 0) session.AutoId = combat?.AllocateActorId() ?? session.PeerSlot + 1;
-
             bool initialized = false;
             if (session.OriginalClient && CharacterSetup != null)
             {
@@ -224,10 +220,11 @@ public sealed class LobbyPacketHandler
             }
             HydrateSessionFromSave(session, blob);
             LogEntry(session, $"start scene={session.SceneId} line={session.GzsIndex} position=({session.Position.X},{session.Position.Y},{session.Position.Z})");
-            session.Navigation = EntryNavigation is { } navigation && navigation.SceneId == session.SceneId
-                ? navigation.Navigation : null;
+            if (combat?.World.Maps is {} maps && !maps.Available(session.SceneId))
+                return [new(session, 0, NativeAppCodecs.EncodeGmsStartResult(2, 0))];
+            session.Navigation = combat?.World.Enter(session.SceneId, session.GzsIndex);
             session.MoveMethod = 1;
-            if (session.OriginalClient && session.Navigation is { } entryNavigation)
+            if (session.Navigation is { } entryNavigation)
             {
                 var position = session.Position;
                 var marker = new RefreshMarker("player entry", position.X, position.Y, position.Z, "0");
@@ -255,6 +252,7 @@ public sealed class LobbyPacketHandler
                 var inventory = SavedInventory.Read(blob);
                 LogEntry(session, $"initialized starter save level={session.Appearance.Level} items={inventory.Units.Count} boxes={inventory.Capacities.Count}");
             }
+            session.AutoId = combat!.World.Allocate();
             session.InWorld = true;
             var activeScene = ResolveScene((ushort)session.SceneId, (byte)session.GzsIndex);
             session.ActiveScene = activeScene;
@@ -305,6 +303,7 @@ public sealed class LobbyPacketHandler
             deliveries.Add(new OutboundDelivery(session, 0, WorldMovementHandler.BuildPlayerCreatePacket(session)));
 
             movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
+            combat.SyncNpcSight(session, sightRadius, deliveries);
             return deliveries;
         }
 
@@ -320,6 +319,8 @@ public sealed class LobbyPacketHandler
         var deliveries = new List<OutboundDelivery>();
         PersistSessionSave(session);
         movement.RemoveFromSight(session, allPeers, deliveries);
+        combat!.World.Leave(session.AutoId);
+        session.AutoId = 0;
         session.InWorld = false;
         session.VisibleNpcs.Clear();
         session.Navigation = null;
@@ -343,16 +344,28 @@ public sealed class LobbyPacketHandler
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
+        if (!session.InWorld || (combat?.World.Maps is {} maps && !maps.Available(targetSceneId))) return [];
+        var nextNavigation = combat!.World.Enter(targetSceneId, session.GzsIndex);
+        ulong area = 0;
+        if (nextNavigation != null)
+        {
+            var placement = nextNavigation.ResolveEntry(new RefreshMarker("transfer", targetPos.X, targetPos.Y, targetPos.Z, "0"));
+            if (placement == null) return [];
+            targetPos = new((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
+            area = placement.NavigationId;
+        }
         var deliveries = new List<OutboundDelivery>();
         PersistSessionSave(session);
         movement.RemoveFromSight(session, allPeers, deliveries);
-
+        combat.World.Leave(session.AutoId);
+        session.AutoId = combat.World.Allocate();
         session.SceneId = targetSceneId;
         session.OnlineCast = null;
         session.SkillApproach = null;
         session.SkillProjectiles.Clear();
-        session.Navigation = EntryNavigation is { } navigation && navigation.SceneId == targetSceneId
-            ? navigation.Navigation : null;
+        session.Navigation = nextNavigation;
+        session.AreaId = area;
+        session.OpenLootTargetId = 0;
         session.Position = targetPos;
         byte gzs = (byte)(session.GzsIndex == 0 ? 1 : session.GzsIndex);
         session.GzsIndex = gzs;
@@ -385,27 +398,8 @@ public sealed class LobbyPacketHandler
         }
         movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
 
-        if (session.OriginalClient)
-        {
-            session.VisibleNpcs.Clear();
-            combat?.SyncNpcSight(session, sightRadius, deliveries);
-        }
-        else if (combat != null)
-        {
-            foreach (var npc in combat.GetNpcsInScene(session.SceneId))
-            {
-                if (!npc.Actor.IsAlive) continue;
-                if (Vec3F.DistanceXZ(session.Position, npc.Position) > sightRadius) continue;
-                deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeNpcCreate(
-                    (ushort)npc.ObjectId,
-                    (ushort)npc.TemplateId,
-                    (byte)npc.Level,
-                    (npc.Position.X, npc.Position.Y, npc.Position.Z),
-                    npc.NavId,
-                    npc.Name)));
-            }
-        }
-
+        session.VisibleNpcs.Clear();
+        combat.SyncNpcSight(session, sightRadius, deliveries);
         return deliveries;
     }
 
