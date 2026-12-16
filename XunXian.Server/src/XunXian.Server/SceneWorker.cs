@@ -85,7 +85,7 @@ internal sealed class SceneWorker(SavedScene scene, SceneRules rules, SceneComma
                 return scene.Move(member,Id(revision),Id(operation),Coordinate(x),Coordinate(y),Coordinate(z));
             case ["recover",_,_,var rev,var op,var actor,var before,var after]:
                 var receipt = scene.Recover(member,Id(rev),Id(op),ushort.Parse(actor),int.Parse(before),int.Parse(after),rules.Recovery);
-                return receipt.Result.StartsWith("OK ",StringComparison.Ordinal) ? $"{receipt.Result} {receipt.Packets.Length}" : receipt.Result;
+                return receipt.Result.StartsWith("OK ",StringComparison.Ordinal) ? $"{receipt.Result} {receipt.Messages.Length}" : receipt.Result;
             case ["revive",_,_,var version,var request]:
                 return scene.ReviveAtPortal(member,Id(version),Id(request),rules.Portal);
             default: return SceneGameplay.Dispatch(scene, rules, member, words);

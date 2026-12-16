@@ -23,9 +23,9 @@ static class RecoveryClockTests
             Check.Equal("ERR recovery_capacity",Poll(b,73,3).Result);
             Check.Equal(0UL,scene.Revision(b));
             Check.True(scene.Snapshot(b).SequenceEqual(Seed(2)));
-            Check.Equal(4,Poll(b,73,4).Packets.Length);
+            Check.Equal(4,Poll(b,73,4).Messages.Length);
             Check.Equal("OK waiting",Poll(b,74,4).Result);
-            Check.Equal(4,Poll(a,74,4).Packets.Length);
+            Check.Equal(4,Poll(a,74,4).Messages.Length);
             Check.Equal(1UL,scene.Revision(b));
             Check.Equal(1UL,scene.Revision(a));
         }

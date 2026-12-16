@@ -1,6 +1,6 @@
 using XunXian.Gameplay.Skills;
 
-namespace XunXian.Gateway.Sight;
+namespace Server;
 
 public sealed record SightSnapshotPeer(ulong CharacterId, int AutoId, Vec3F Position);
 
@@ -11,7 +11,7 @@ public sealed record SightQueryResult(
     Dictionary<int, SightSnapshotPeer> NearbyPlayers,
     Dictionary<int, SightSnapshotObject> NearbyObjects);
 
-public static class GatewaySight
+public static class SceneSight
 {
     public static IEnumerable<SightQueryResult> Nearby(
         IEnumerable<SightSnapshotPeer> onlinePeers,

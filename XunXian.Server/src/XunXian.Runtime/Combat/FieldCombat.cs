@@ -160,7 +160,7 @@ public sealed class FieldCombatEngine
         Effects = new CombatEffectContext(manager);
     }
 
-    public void OnDamaged(SentryActor sentry, int attackerId, int damage, long threatDelta, bool percentageThreat)
+    public static void OnDamaged(SentryActor sentry, int attackerId, int damage, long threatDelta, bool percentageThreat)
     {
         if (!sentry.IsAlive || damage <= 0) return;
         sentry.FirstAttackerId ??= attackerId;
@@ -221,7 +221,6 @@ public sealed class FieldCombatEngine
                 if (hpRatio <= slot.ThresholdRatio && IsReady(sentry, slot.SkillId, now))
                 {
                     sentry.CooldownReadyAt[slot.SkillId] = now + slot.CooldownSeconds;
-                    sentry.BusyUntil = sentry.CooldownReadyAt[slot.SkillId];
                     return new SentryAiStepResult("self_heal", sentry.ObjectId, slot.SkillId, newPhase);
                 }
             }
@@ -241,7 +240,6 @@ public sealed class FieldCombatEngine
         {
             int cd = sentry.Profile.CooldownsSeconds.GetValueOrDefault(chosenSkill.Value, 1);
             sentry.CooldownReadyAt[chosenSkill.Value] = now + cd;
-            sentry.BusyUntil = sentry.CooldownReadyAt[chosenSkill.Value];
             return new SentryAiStepResult("cast", targetId, chosenSkill.Value, newPhase);
         }
 

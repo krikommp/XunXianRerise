@@ -1,8 +1,9 @@
+using XunXian.Protocol;
 using System.Buffers.Binary;
 
 namespace Server;
 
-public sealed record SavedInventoryMove(byte[] Blob, byte[][] Packets);
+public sealed record SavedInventoryMove(byte[] Blob, ServerMessage[] Messages, ushort Destination);
 
 public static class SavedInventory
 {
@@ -89,6 +90,6 @@ public static class SavedInventory
         var updates = move.Units.Values.Where(unit => unit.Position == destination || unit.Position == source)
             .OrderByDescending(unit => unit.Position == destination);
         var removed = units.Keys.Where(id => !move.Units.ContainsKey(id));
-        return new(Update(blob, updates, removed: removed), move.Packets);
+        return new(Update(blob, updates, removed: removed), move.Messages, destination);
     }
 }

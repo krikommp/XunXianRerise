@@ -1,19 +1,19 @@
 # 离线世界服务 · C# 14 / .NET 10
 
-从仓库根目录执行 `Set-Location .\XunXian.Server` 后运行下列命令。服务与测试均只依赖 .NET 基础库，无 Rust、Cargo、原生插件和外部 NuGet 包。仅供可信进程通过标准输入输出调用，不是对外登录服务器。可单独复制整个工程目录。测试使用临时日志、UDP 本机回环和 `tests/fixtures` 中的最小配置样本。可选设 `XX_TEST_RESOURCE_ROOT` 为完整注册表目录的绝对路径复测。
+从仓库根目录执行 `Set-Location .\XunXian.Server` 后运行下列命令。服务与测试均只依赖 .NET 基础库，无 Rust、Cargo、原生插件和外部 NuGet 包。支持可信进程通过标准输入输出调用，也可在本机启动 UDP 网关。可单独复制整个工程目录。测试使用临时日志、UDP 本机回环和 `tests/fixtures` 中的最小配置样本。可选设 `XX_TEST_RESOURCE_ROOT` 为完整注册表目录的绝对路径复测。
 
 打开 `XunXian.Server.slnx` 可同时加载 `src` 中的服务与 `tests` 中的回归程序。`tools` 存放离线构建脚本，`docs` 保存迁移和验证记录。
 
 ## 构建和回归
 
-已安装 .NET 10 SDK 时（本机未验证 SDK 路径）：
+使用 .NET 10 SDK 构建和测试。
 
 ```powershell
 dotnet restore XunXian.Server.slnx --configfile NuGet.Config
 dotnet build XunXian.Server.slnx -c Release --no-restore
 dotnet tests/bin/Release/net10.0/Tests.dll
 $hostExe = 'dotnet'
-$app = 'src/bin/Release/net10.0/Server.dll'
+$app = 'src/XunXian.Server/bin/Release/net10.0/Server.dll'
 ```
 
 没有 SDK 时，Windows 可用 VS 18 Roslyn 5 的 `csc.exe` 和 .NET 10 运行时直接编译。脚本显式指定 C# 14，引用运行时托管程序集，不还原包。本机验证使用：
@@ -52,4 +52,12 @@ $world = Join-Path $env:TEMP (New-Guid).ToString()
 
 旧 `XX80LOG1` 须另行转换：`& $hostExe $app import <旧文件> <全新目标路径>`。源文件只读，检查 60 字节记录、CRC32 和状态顺序，全部成功才发布目标；拒绝残尾和已存在目标。转换后用新路径启动。支持原型的 32 个事件标签；回归使用独立生成的 7 条记录样本，不等同于全量历史数据验收。不是旧 v11 或数据库导入器。
 
-网关范围与中断时的 `gateway/src/lib.rs` 相同：明文 DATA 通道 2/3、场景文本、校验、顺序及 ACK 提示。没有连接协商、完整客户端收发或常驻网关监听。未部署到运行中的服务。
+## 本机 UDP 网关
+
+使用上面构建后的可执行文件。将环境变量分别指向主表 DPK、解包后的 scn 目录和本地存档目录。
+
+```powershell
+& $hostExe $app gateway --host 127.0.0.1 --port 7000 --dpk $env:XX_MAIN_ROOT --scenes $env:XX_SCENES --saves $env:XX_SAVES
+```
+
+可重复指定 `--line-port` 提供本机选线入口。单图可用 `--scene-id <场景号> --scene-navigation <area目录>`。新角色需要对应服类型的出生地图。缺图诊断、自动化证据和实机清单见 [迁移验收](docs/migration-checks.md)。仅在可信环境使用离线账号。

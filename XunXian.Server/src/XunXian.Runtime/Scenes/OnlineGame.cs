@@ -1,0 +1,208 @@
+using Server;
+using XunXian.Gameplay.Skills;
+using XunXian.Protocol;
+using XunXian.Runtime.Combat;
+using XunXian.Runtime.ControlPlane;
+
+namespace XunXian.Runtime.Scenes;
+
+public sealed record WorldDelivery(OnlinePlayer Target, ServerMessage Message);
+public readonly record struct CastIntent(ushort SkillId, ushort TargetId);
+public readonly record struct MovementIntent(bool StartsMovement, bool StopsMovement, Vec3F Position, ulong AreaId,
+    bool Predicted = false);
+public sealed record OnlineEntry(byte[] Save, IReadOnlyList<WorldDelivery> Deliveries);
+
+public sealed class OnlineGame
+{
+    private readonly Dictionary<ulong, OnlinePlayer> online = [];
+    private readonly OnlineMovement movement;
+    private readonly Func<ushort, byte, SavedScene?>? scenes;
+    private readonly Func<int, int, IReadOnlyList<string>?>? tables;
+    private readonly Func<double> now;
+    private long lastFrame = long.MinValue;
+
+    public OnlineCombat Combat { get; }
+    public SceneSightSync Sight { get; }
+    public IReadOnlyCollection<OnlinePlayer> Players => online.Values;
+
+    public OnlineGame(OfflineControlPlane storage, SceneSightSync? sight = null, FieldCombatEngine? field = null,
+        Func<ushort, byte, SavedScene?>? scenes = null, Func<int, int, IReadOnlyList<string>?>? tables = null,
+        Func<double>? now = null, Func<int, int>? draw = null)
+    {
+        Sight = sight ?? new SceneSightSync();
+        this.scenes = scenes;
+        this.tables = tables;
+        this.now = now ?? (() => Environment.TickCount64 / 1000d);
+        Combat = new(field, storage, this.now, draw ?? Random.Shared.Next);
+        movement = new(Sight, Combat);
+    }
+
+    public OnlineEntry? Enter(OnlinePlayer player, byte[] save, double sight)
+    {
+        if (online.ContainsKey(player.CharacterId) || Players.Any(onlinePlayer => onlinePlayer.AccountId == player.AccountId) ||
+            !OfflineCharacters.IsOwnedSave(save, player.AccountId, player.CharacterId))
+            return null;
+        player.Restore(save, tables);
+        var world = Combat.World;
+        if (world.Maps is { } maps && !maps.Available(player.SceneId)) return null;
+        var navigation = world.Enter(player.SceneId, player.GzsIndex);
+        player.Navigation = navigation;
+        player.MoveMethod = 1;
+        if (navigation != null)
+        {
+            var point = player.Position;
+            if (navigation.ResolveEntry(new RefreshMarker("player entry", point.X, point.Y, point.Z, "0")) is not { } placement)
+                return null;
+            player.AreaId = placement.NavigationId;
+            player.Position = WorldMaps.Position(placement);
+            if (player.Position != point) save = player.LocatedSave(save);
+        }
+
+        var scene = scenes?.Invoke(checked((ushort)player.SceneId), checked((byte)player.GzsIndex));
+        int actor = world.Allocate();
+        try { player.Join(scene, save); }
+        catch
+        {
+            world.Release(actor);
+            throw;
+        }
+        player.AutoId = actor;
+        player.InWorld = true;
+        online.Add(player.CharacterId, player);
+
+        var deliveries = new List<WorldDelivery>();
+        UpdateSight(player, sight, deliveries);
+        return new(save, deliveries);
+    }
+
+    public IReadOnlyList<WorldDelivery> Leave(OnlinePlayer player)
+    {
+        if (!Registered(player)) return [];
+        var deliveries = new List<WorldDelivery>();
+        movement.RemoveFromSight(player, Players, deliveries);
+        Combat.World.Leave(player);
+        online.Remove(player.CharacterId);
+        player.Detach();
+        player.AutoId = 0;
+        player.InWorld = false;
+        player.Navigation = null;
+        player.RageClock = new();
+        player.InFight = false;
+        player.RecoverySecond = null;
+        player.Yaw = 0;
+        player.OnlineCast = null;
+        player.SkillApproach = null;
+        player.SkillProjectiles.Clear();
+        player.SkillRageStates.Clear();
+        player.ActiveStates.Clear();
+        return deliveries;
+    }
+
+    public IReadOnlyList<WorldDelivery> Transfer(OnlinePlayer player, ushort scene, Vec3F point,
+        byte[] currentSave, Action<byte[]> persist, double sight)
+    {
+        if (!Registered(player) || (Combat.World.Maps is { } maps && !maps.Available(scene))) return [];
+        var navigation = Combat.World.Enter(scene, player.GzsIndex);
+        ulong area = 0;
+        if (navigation != null)
+        {
+            if (navigation.ResolveEntry(new RefreshMarker("transfer", point.X, point.Y, point.Z, "0")) is not { } placement)
+                return [];
+            point = WorldMaps.Position(placement);
+            area = placement.NavigationId;
+        }
+        var destination = scenes?.Invoke(scene, checked((byte)player.GzsIndex));
+        int actor = Combat.World.Allocate();
+        try { player.Transfer(destination, scene, point, currentSave, persist); }
+        catch
+        {
+            Combat.World.Release(actor);
+            throw;
+        }
+        var deliveries = new List<WorldDelivery>();
+        movement.RemoveFromSight(player, Players, deliveries);
+        Combat.World.Leave(player);
+        player.AutoId = actor;
+        player.Yaw = 0;
+        player.OnlineCast = null;
+        player.SkillApproach = null;
+        player.SkillProjectiles.Clear();
+        player.Navigation = navigation;
+        player.AreaId = area;
+        deliveries.Add(new(player, new SceneInit(scene, 1, (ushort)actor, point.X, point.Z, 0)));
+        deliveries.Add(new(player, OnlineMovement.BuildPlayerCreate(player)));
+        if (player.UsesNativeWorldFeatures) deliveries.Add(new(player, new CharacterCreateFollowup((ushort)actor)));
+        UpdateSight(player, sight, deliveries);
+        return deliveries;
+    }
+
+    public IReadOnlyList<WorldDelivery> Step(double time, double sight, GameplayRuntime? gameplay = null)
+    {
+        long frame = checked((long)Math.Floor(time * 1000 / WorldClock.StepMs));
+        if (frame <= lastFrame) return [];
+        lastFrame = frame;
+        var deliveries = new List<WorldDelivery>();
+        if (gameplay != null)
+        {
+            gameplay.Tick(time);
+            foreach (var notice in gameplay.DrainNotices())
+                foreach (var player in Players)
+                    deliveries.Add(new(player, new SceneText(notice.EventId)));
+        }
+        movement.Advance(Players, time, sight, deliveries);
+        var approaches = Players.Where(p => p.SkillApproach != null).ToArray();
+        deliveries.AddRange(Combat.TickWorldCombat(Players, time, sight));
+        foreach (var player in approaches) movement.SyncSightForMove(player, Players, sight, deliveries);
+        return deliveries;
+    }
+
+    public IReadOnlyList<WorldDelivery> Move(OnlinePlayer player, MovementIntent intent, double sight)
+    {
+        if (!Registered(player)) return [];
+        var deliveries = movement.HandleMove(player, intent, Players, sight, now()).ToList();
+        Combat.SyncNpcSight(player, sight, deliveries);
+        return deliveries;
+    }
+
+    public IReadOnlyList<WorldDelivery> Cast(OnlinePlayer player, CastIntent intent, double sight) =>
+        Registered(player) ? Combat.HandleSkillCast(player, intent, Players, sight) : [];
+
+    public IReadOnlyList<WorldDelivery> SelectTarget(OnlinePlayer player, ushort target, double sight) =>
+        Registered(player) ? Combat.HandleTargetSelection(player, target, Players, sight) : [];
+
+    public IReadOnlyList<WorldDelivery> ChangeMoveMethod(OnlinePlayer player, byte method, double sight) =>
+        Registered(player) ? movement.HandleMoveMethod(player, method, Players, sight) : [];
+
+    public IReadOnlyList<WorldDelivery> CancelState(OnlinePlayer player, ushort serial) =>
+        Registered(player) ? Combat.HandleCancelState(player, serial) : [];
+
+    public IReadOnlyList<WorldDelivery> OpenLoot(OnlinePlayer player, ushort target) =>
+        Registered(player) ? Combat.HandleLootInteract(player, target) : [];
+
+    public IReadOnlyList<WorldDelivery> TakeLoot(OnlinePlayer player) =>
+        Registered(player) ? Combat.HandleLootTakeAll(player) : [];
+
+    public IReadOnlyList<WorldDelivery> Revive(OnlinePlayer player, double sight)
+    {
+        if (!Registered(player)) return [];
+        var deliveries = Combat.HandleReviveAtPortal(player).ToList();
+        if (deliveries.Count == 0) return deliveries;
+        UpdateSight(player, sight, deliveries);
+        foreach (var viewer in Players.Where(p => p != player && p.SharesScene(player) &&
+            Vec3F.DistanceXZ(p.Position, player.Position) <= sight))
+        {
+            deliveries.Add(new(viewer, new RevivalMove((ushort)player.AutoId,
+                player.Position.X, player.Position.Y, player.Position.Z, player.AreaId)));
+            deliveries.Add(new(viewer, new RevivalClear((ushort)player.AutoId)));
+        }
+        return deliveries;
+    }
+
+    private bool Registered(OnlinePlayer player) => online.GetValueOrDefault(player.CharacterId) == player;
+
+    private void UpdateSight(OnlinePlayer player, double sight, List<WorldDelivery> deliveries)
+    {
+        movement.SyncSightForMove(player, Players, sight, deliveries);
+        Combat.SyncNpcSight(player, sight, deliveries);
+    }
+}

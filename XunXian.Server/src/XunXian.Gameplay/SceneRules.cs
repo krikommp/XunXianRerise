@@ -36,14 +36,7 @@ internal sealed class SceneRules
         return (Factor(8,11),Factor(9,3));
     }
 
-    internal int StackLimit(ushort template)
-    {
-        string? raw = Row(EquipmentRuntime.ItemTable,template)?.ElementAtOrDefault(ItemColumns.StackLimit)?.Trim();
-        if (raw == "") return 0;
-        if (KeyIndex.Decimal(raw ?? "") is not int value || value > ushort.MaxValue)
-            throw new InvalidDataException("invalid stack limit");
-        return value;
-    }
+    internal int StackLimit(ushort template) => InventoryRuntime.StackLimit(Row(EquipmentRuntime.ItemTable, template));
 
     internal IReadOnlyList<string>? Row(int table, int key) => Table(table)[key].SingleOrDefault()?.Cells;
 }

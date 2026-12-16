@@ -1,8 +1,10 @@
+using XunXian.Protocol;
+
 namespace Server;
 
 public sealed partial class SavedScene
 {
-    public byte[][] ExpireCooldowns(SceneMember member,double now,int available)
+    public SkillCooldown[] ExpireCooldowns(SceneMember member,double now,int available)
     {
         Check(member);
         return member.Cooldowns.Expire(now,available);
@@ -21,7 +23,7 @@ public sealed class SceneFury
     private readonly double announceAt;
     private bool announced;
 
-    public bool Announce(double now,int available,out byte[]? packet)
+    public bool Announce(double now,int available,out SkillCooldown? packet)
     {
         member.Owner.Revision(member);
         packet=null;

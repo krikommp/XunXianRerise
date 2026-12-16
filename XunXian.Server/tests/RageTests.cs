@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 namespace Server;
 
 static class RageTests
@@ -27,8 +28,8 @@ static class RageTests
         var save = Seed(1,2);
         Check.True(RageChange.Apply(save,9,-5,1)==null);
         var change = RageChange.Apply(save,9,-5,2)!;
-        Check.Equal("71B609000F000000",Convert.ToHexString(change.Attribute!));
-        Check.Equal("718509000A1900"+new string('0',24),Convert.ToHexString(change.Broadcast!));
+        Check.Equal("71B609000F000000",Convert.ToHexString(WorldNoticeCodec.Encode(change.Attribute!)));
+        Check.Equal("718509000A1900"+new string('0',24),Convert.ToHexString(WorldNoticeCodec.Encode(change.Broadcast!)));
         Check.Equal(15,SaveDocument.Parse(change.Save).Cells(10)[9]);
         foreach(var other in new[]{Seed(0,2),Seed(1,1)}) Check.True(RageChange.Apply(other,9,5,0)!.Save==other);
         var full = RageChange.Apply(save,9,long.MaxValue,2)!.Save;

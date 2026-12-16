@@ -6,6 +6,8 @@ public sealed partial class SceneRefreshObjects
     private readonly Dictionary<int,(double Deadline,SceneNpc Previous)> pending = [];
     private readonly HashSet<int> dead = [];
 
+    internal bool Contains(int id) => present.ContainsKey(id);
+
     public bool ScheduleRespawn(int id,double deathTime,bool summon=false)
     {
         if (!double.IsFinite(deathTime)) throw new ArgumentOutOfRangeException(nameof(deathTime));

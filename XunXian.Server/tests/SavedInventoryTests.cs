@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using System.Security.Cryptography;
 
 namespace Server;
@@ -38,7 +39,7 @@ static class SavedInventoryTests
         {
             var result = SavedInventory.Move(Fixture(), source, destination, 0, _ => limit)!;
             Check.Equal(hash, Convert.ToHexStringLower(SHA256.HashData(result.Blob)));
-            Check.True(result.Packets.Select(p => Convert.ToHexStringLower(p)).SequenceEqual(packets));
+            Check.True(result.Messages.Select(p => Convert.ToHexStringLower(WorldNoticeCodec.Encode(p))).SequenceEqual(packets));
         }
         Verify(200, 201, 6, "725edd3e13c94008bca24b158c1e5c7d339ce39ad132b16019f41c17c2f018ea", "71cc02c9000600", "71cc02c8000300");
         Verify(200, 201, 10, "013384a6e495a5dc0496656c1c9175332e540b910e390a1832f8835a603ee52b", "71cc02c9000900", "71cc01c800");

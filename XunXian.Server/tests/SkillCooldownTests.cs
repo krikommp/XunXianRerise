@@ -1,3 +1,5 @@
+using XunXian.Protocol;
+
 namespace Server;
 
 static class SkillCooldownTests
@@ -17,7 +19,7 @@ static class SkillCooldownTests
                 Check.True(groups.Announce(group,20,1,1,3,out _));
             Check.Equal(0,scene.ExpireCooldowns(m,21-1e-6,3).Length);
             var due = scene.ExpireCooldowns(m,21-1e-9,2);
-            Check.True(due.Select(p=>(int)p[3]).SequenceEqual([33,7]));
+            Check.True(due.Select(p=>(int)WorldNoticeCodec.Encode(p)[3]).SequenceEqual([33,7]));
             Check.True(groups.Contains(22));
             scene.Leave(m);
             Check.True(!scene.Enter(1,7).Cooldowns.Contains(22));

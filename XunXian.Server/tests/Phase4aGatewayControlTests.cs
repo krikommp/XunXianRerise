@@ -52,6 +52,7 @@ static class Phase4aGatewayControlTests
 
         var reply = LineProtocol.ExchangeReply(pub);
         Check.Equal(149, reply.Length);
+        Check.Equal("CA020000000002FFFFFF7FA0860100A086010080000000", Convert.ToHexString(reply.AsSpan(0, 23)));
         Check.Equal(LineProtocol.Checksum(reply.AsSpan(1)), reply[0]);
 
         var proof = LineProtocol.ProofFrame(pub, 7);
@@ -60,10 +61,15 @@ static class Phase4aGatewayControlTests
 
         var ack = LineProtocol.ProofAck([0x04, 0x00], 7, new byte[16]);
         Check.Equal(23, ack.Length);
+        Check.Equal("AA08040002070000000000000000000000000000000000", Convert.ToHexString(ack));
 
         var ticket = LineProtocol.TicketPlain(1001, "127.0.0.1", 3100);
         Check.Equal(16, ticket.Length);
         Check.Equal((byte)0x5d, ticket[0]);
+        Check.Equal("5D1C0C7F00000100000000E903000000", Convert.ToHexString(ticket));
+        Check.Equal("5B06332E352E323000000000000000000000000000000000000000000000000000" +
+            "00420000000000424F322043414146533200000000000000000000000000000000000000000000",
+            Convert.ToHexString(LineProtocol.EncodeVersionProbe(LineProtocol.LocalVersion)));
 
         var df = LineProtocol.DataFrame(new byte[16], [0x04, 0x00], 1);
         Check.Equal(23, df.Length);

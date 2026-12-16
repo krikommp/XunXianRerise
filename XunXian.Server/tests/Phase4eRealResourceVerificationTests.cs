@@ -57,28 +57,33 @@ static class Phase4eRealResourceVerificationTests
     static void real_dpk_skill_cast_over_udp_gateway_with_saved_scene()
     {
         var root = Environment.GetEnvironmentVariable("XX_MAIN_ROOT")!;
-        var manager = ResourceCatalog.Read(root).OpenTableManager([196, 197, 198]);
-        var skillCatalog = new SkillCatalog(manager);
-        var methodTable = manager.Table(197);
-        var eventTable = manager.Table(198);
-        int validSkillKey = manager.Table(196).ByKey.Keys.OrderBy(k => k).First(k =>
+        var catalog = ResourceCatalog.Read(root);
+        var manager = catalog.OpenTableManager([196, 197, 198, 204, 205, 206, 209, .. MethodUnitIndex.MethodUnitInputs]);
+        var rules = new OnlineSkillRules(catalog, manager);
+        var skillId = manager.Table(196).ByKey.Keys.Order().First(id =>
         {
-            var mIds = SkillGroupRow.Read(manager, 196, k).MethodIds;
-            return mIds.Length > 0 && mIds.All(m => methodTable.ByKey.ContainsKey(m)
-                && TableReader.ParseIntArray(methodTable.Row(m).Cells[2]).All(e => eventTable.ByKey.ContainsKey(e)));
+            try
+            {
+                var program = rules.Compile(id, 1, new HashSet<int>(), false, _ => 0);
+                return !program.RequiresTarget && program.WeaponFlags == 0 && program.Effects.All(e => e is CastState);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException) { return false; }
         });
-
-        RunCastTestAsync(skillCatalog, (ushort)validSkillKey).GetAwaiter().GetResult();
+        RunCastTestAsync(rules, (ushort)skillId).GetAwaiter().GetResult();
     }
 
-    static async Task RunCastTestAsync(SkillCatalog skillCatalog, ushort skillId)
+    static async Task RunCastTestAsync(OnlineSkillRules rules, ushort skillId)
     {
         var saveDir = Directory.CreateTempSubdirectory("xx-phase4e-dpk-");
         try
         {
             var plane = new OfflineControlPlane(saveDir.FullName);
+            GatewayCharacters.Seed(plane, "cast01", 201001);
+            GatewayCharacters.Seed(plane, "cast02", 201002);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene"), new SceneTemplate(1, 1, 60), 1);
-            var server = new NativeGatewayServer(plane, scene, skillCatalog);
+            GatewayCharacters.Learn(plane, 201001, skillId);
+            var server = new NativeGatewayServer(plane, scene);
+            server.Handlers.Combat.ConfigureSkills(rules);
             await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0)
             {
                 SightRadius = 60.0,

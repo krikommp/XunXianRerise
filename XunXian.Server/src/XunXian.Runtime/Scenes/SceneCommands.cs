@@ -90,7 +90,7 @@ internal sealed class SceneCommands
         double now=Time(timestamp);
         var receipt=scene.CollectLoot(member,revision,operation,target,now,unix,null,slots,catalog);
         clock=now;
-        return receipt.Result.StartsWith("OK ",StringComparison.Ordinal) ? $"{receipt.Result} {receipt.Packets.Length}" : receipt.Result;
+        return receipt.Result.StartsWith("OK ",StringComparison.Ordinal) ? $"{receipt.Result} {receipt.Messages.Length}" : receipt.Result;
     }
 
     internal string Run(string[] words)

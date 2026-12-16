@@ -36,6 +36,7 @@ Set-Location XunXianRerise
 
 ## 继续开发
 
+- [服务端目标架构、玩法约定与迁移计划](XunXian.Server/docs/server-design.md)
 - [迁移进度与待办](XunXian.Server/docs/migration-checks.md)
 - [场景命令](XunXian.Server/docs/scene-worker.md)
 - [Python 对照源码](reference/python/README.md)

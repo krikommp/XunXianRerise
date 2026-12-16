@@ -1,0 +1,91 @@
+namespace Server;
+
+public sealed record GatewayOptions(
+    string Host,
+    int Port,
+    string? SaveDir,
+    string? WorldRoot,
+    string? DpkPath,
+    ushort? SceneId,
+    double SightRadius,
+    bool ShowHelp, int[]? LinePorts = null, string? SceneNavigationPath = null, int ServerType = 0, string? SceneRoot = null);
+
+public static partial class GatewayRunner
+{
+    public const string Usage =
+        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--scene-navigation <area-dir>] [--server-type <type>] [--sight-radius 60] [--scenes <scn-dir>]";
+
+    public static GatewayOptions ParseOptions(string[] args)
+    {
+        string host = "127.0.0.1";
+        int port = 7000;
+        var lines = new HashSet<int>();
+        string? saveDir = null;
+        string? worldRoot = null;
+        string? dpkPath = null;
+        ushort? sceneId = null;
+        string? sceneNavigationPath = null;
+        int serverType = 0;
+        string? sceneRoot = null;
+        double sightRadius = 60.0;
+        bool showHelp = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--help" or "-h":
+                    showHelp = true;
+                    break;
+                case "--host" when i + 1 < args.Length:
+                    host = args[++i];
+                    break;
+                case "--line-port" when i + 1 < args.Length:
+                    if (!int.TryParse(args[++i],out var line) || line is < 1 or > 65535 || line % 4 != 0 || !lines.Add(line))
+                        throw new ArgumentException("invalid --line-port");
+                    break;
+                case "--port" when i + 1 < args.Length:
+                    if (!int.TryParse(args[++i], out port) || port is < 0 or > 65535)
+                        throw new ArgumentException("invalid --port");
+                    break;
+                case "--saves" when i + 1 < args.Length:
+                    saveDir = args[++i];
+                    break;
+                case "--world" when i + 1 < args.Length:
+                    worldRoot = args[++i];
+                    break;
+                case "--dpk" when i + 1 < args.Length:
+                    dpkPath = args[++i];
+                    break;
+                case "--scene-id" when i + 1 < args.Length:
+                    if (!ushort.TryParse(args[++i], out ushort parsedScene) || parsedScene == 0)
+                        throw new ArgumentException("invalid --scene-id");
+                    sceneId = parsedScene;
+                    break;
+                case "--scene-navigation" when i + 1 < args.Length:
+                    sceneNavigationPath = args[++i];
+                    break;
+                case "--server-type" when i + 1 < args.Length:
+                    if (!int.TryParse(args[++i], out serverType) || serverType < 0)
+                        throw new ArgumentException("invalid --server-type");
+                    break;
+                case "--scenes" when i + 1 < args.Length:
+                    sceneRoot = args[++i];
+                    break;
+                case "--sight-radius" when i + 1 < args.Length:
+                    if (!double.TryParse(args[++i], out sightRadius) || !double.IsFinite(sightRadius) || sightRadius <= 0)
+                        throw new ArgumentException("invalid --sight-radius");
+                    break;
+                default:
+                    throw new ArgumentException($"unknown gateway option: {args[i]} | {Usage}");
+            }
+        }
+        if (lines.Count > 0 && (host != "127.0.0.1" || lines.Contains(port)))
+            throw new ArgumentException("line entry requires a separate loopback gateway");
+        if (sceneNavigationPath != null && !sceneId.HasValue)
+            throw new ArgumentException("--scene-navigation requires --scene-id");
+        return new GatewayOptions(host, port, saveDir, worldRoot, dpkPath, sceneId, sightRadius, showHelp,
+            lines.ToArray(), sceneNavigationPath, serverType, sceneRoot);
+    }
+
+}

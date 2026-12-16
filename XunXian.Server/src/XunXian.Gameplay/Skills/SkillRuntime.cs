@@ -369,9 +369,20 @@ public class GroundMotion
         if (due <= LastUpdate) return null;
         Travelled += (due - LastUpdate) * Speed * 5f;
         LastUpdate = due;
+        return PointAt(Travelled);
+    }
+
+    public Vec3F Predict(double now, int actor)
+    {
+        long steps = Math.Max(0, UpdateCount(now, actor) - LastUpdate);
+        return PointAt(Travelled + steps * Speed * 5f);
+    }
+
+    private Vec3F PointAt(float travelled)
+    {
         double length = double.Hypot(Destination.X - Origin.X, Destination.Z - Origin.Z);
-        if (Travelled >= length || length == 0) return Destination;
-        float r = (float)(Travelled / length);
+        if (travelled >= length || length == 0) return Destination;
+        float r = (float)(travelled / length);
         return new Vec3F(
             Origin.X + (Destination.X - Origin.X) * r,
             Origin.Y + (Destination.Y - Origin.Y) * r,

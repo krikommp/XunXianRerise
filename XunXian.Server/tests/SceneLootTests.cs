@@ -1,3 +1,5 @@
+using XunXian.Protocol;
+
 namespace Server;
 
 static class SceneLootTests
@@ -43,13 +45,22 @@ static class SceneLootTests
                 Check.True(scene.Snapshot(member).SequenceEqual(seed));
                 var receipt=Take(target);
                 Check.Equal("OK 1",receipt.Result);
-                Check.Equal(7,receipt.Packets.Length);
-                Check.Equal("718D0300010000000000",Convert.ToHexString(receipt.Packets.Last()));
+                Check.Equal(7,receipt.Messages.Length);
+                Check.True(receipt.Messages is
+                [
+                    PlayerAttribute { Index: 35, Value: 25 }, LootSlot { Slot: 0, Quantity: 0, Template: 0 },
+                    InventoryAdd { Unit.Quantity: 6 }, InventoryAdd { Unit.Quantity: 2 },
+                    InventoryReceived { Template: 40, Count: 8, Reason: 3 },
+                    LootReceived { Template: 40, Count: 8 }, LootSlot { Slot: 1, Quantity: 0, Template: 0 }
+                ]);
+                Check.Equal("71FF060401F50300000302C4FA01280000000108000000",
+                    Convert.ToHexString(WorldNoticeCodec.Encode(receipt.Messages[5])));
+                Check.Equal("718D0300010000000000",Convert.ToHexString(WorldNoticeCodec.Encode(receipt.Messages.Last())));
                 saved=scene.Snapshot(member);
                 Check.Equal(25,SaveDocument.Parse(saved).Cells(10)[35]);
                 var units=SavedInventory.Read(saved).Units.Values.OrderBy(u=>u.Position).ToArray();
                 Check.True(units is [{Quantity:6,Bound:true},{Quantity:2,Bound:true}]);
-                Check.Equal(0,Take(target).Packets.Length);
+                Check.Equal(0,Take(target).Messages.Length);
                 Check.Equal("ERR loot_unavailable",scene.CollectLoot(member,1,12,target,12,101,range,20,catalog).Result);
                 Check.Equal(1,scene.Refresh.RemoveDue(16));
                 var draws=new Queue<int>([500000,1,500000,1,99]);
@@ -69,7 +80,7 @@ static class SceneLootTests
             var player=reopened.Enter(1,7);
             var retry=reopened.CollectLoot(player,0,11,3,20,200,range,0,ResourceCatalog.Read(root));
             Check.Equal("OK 1",retry.Result);
-            Check.Equal(0,retry.Packets.Length);
+            Check.Equal(0,retry.Messages.Length);
             Check.True(saved.SequenceEqual(reopened.Snapshot(player)));
         }
         finally {dir.Delete(true);}

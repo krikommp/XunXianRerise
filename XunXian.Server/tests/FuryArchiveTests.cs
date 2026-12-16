@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 namespace Server;
 
 static class FuryArchiveTests
@@ -38,7 +39,7 @@ static class FuryArchiveTests
             var cast=new SceneFury(m,9,1,skill,eligibility,0);
             Check.True(!cast.Announce(0,2,out _));
             Check.True(cast.Announce(.1,3,out var start));
-            Check.Equal("71BF0121001400000014000000",Convert.ToHexString(start!));
+            Check.Equal("71BF0121001400000014000000",Convert.ToHexString(WorldNoticeCodec.Encode(start!)));
             Check.True(cast.Announce(.2,3,out var duplicate) && duplicate==null);
             var result=cast.Advance(.25,2,_=>true,new HashSet<int>());
             Check.Equal("released",result.Status);
@@ -46,7 +47,7 @@ static class FuryArchiveTests
             Check.True(scene.PollRage(m,9,1,11,true,result.Seal!.Until,()=>++op,_=>2,_=>{}));
             Check.Equal(0,scene.ExpireCooldowns(m,20,1).Length);
             Check.Equal(0,scene.ExpireCooldowns(m,20.1,0).Length);
-            Check.Equal("71BF0021000000000000000000",Convert.ToHexString(scene.ExpireCooldowns(m,20.1,1).Single()));
+            Check.Equal("71BF0021000000000000000000",Convert.ToHexString(WorldNoticeCodec.Encode(scene.ExpireCooldowns(m,20.1,1).Single())));
             var saved = scene.Snapshot(m);
             Check.Equal(40,SaveDocument.Parse(saved).Cells(10)[9]);
             Check.Equal(11UL,scene.Revision(m));

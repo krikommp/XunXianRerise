@@ -1,3 +1,4 @@
+using Server;
 using XunXian.Resources.Mount;
 using XunXian.Resources.Tables;
 using XunXian.Resources.Text;
@@ -51,14 +52,17 @@ public sealed class TableSet
     public static TableSet Load(WorldResources resources, string ns, IEnumerable<int>? ids = null)
     {
         ArgumentNullException.ThrowIfNull(resources);
+        return Load(path => ResourceCatalog.ReadMounted(resources, ns, path), ids);
+    }
+
+    internal static TableSet Load(Func<string, ResourceBlob> read, IEnumerable<int>? ids = null)
+    {
         var cache = new Dictionary<string, ResourceBlob>(StringComparer.Ordinal);
         ResourceBlob Read(string path)
         {
             if (!cache.TryGetValue(path, out var blob))
             {
-                var mounted = resources.Read(ns, path);
-                blob = new ResourceBlob(path, mounted.Source, mounted.Origin, mounted.Data, mounted.RootBlock);
-                cache[path] = blob;
+                cache[path] = blob = read(path);
             }
             return blob;
         }
@@ -242,10 +246,11 @@ public sealed class WorldResourceSnapshot
     public static WorldResourceSnapshot Load(
         WorldResources resources,
         IEnumerable<int>? mainIds = null,
-        IEnumerable<int>? dynamicIds = null)
+        IEnumerable<int>? dynamicIds = null,
+        ResourceCatalog? mainCatalog = null)
     {
         ArgumentNullException.ThrowIfNull(resources);
-        var main = TableSet.Load(resources, "mb", mainIds);
+        var main = mainCatalog == null ? TableSet.Load(resources, "mb", mainIds) : TableSet.Load(mainCatalog.ReadBlob, mainIds);
         var dynamic = TableSet.Load(resources, "dynamicmb", dynamicIds);
 
         SceneAreaIndex? sceneAreas = null;
@@ -263,16 +268,16 @@ public sealed class WorldResourceSnapshot
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         var refreshSources = new Dictionary<string, ResourceProvenance>(StringComparer.Ordinal);
 
-        foreach (var path in resources.Names("mb")
+        foreach (var path in (mainCatalog?.Names() ?? resources.Names("mb"))
             .Where(p => p.StartsWith("server/area_refresh/", StringComparison.Ordinal) ||
                         p.StartsWith("server/still_refresh/", StringComparison.Ordinal)))
         {
             try
             {
-                var member = resources.Read("mb", path);
+                var member = mainCatalog?.ReadBlob(path) ?? ResourceCatalog.ReadMounted(resources, "mb", path);
                 var table = TextResources.LoadTsv(member.Data);
                 var named = TextResources.AsRefresh(path, table);
-                refreshSources[path] = member.Describe();
+                refreshSources[path] = member.Provenance();
                 if (named == null)
                 {
                     otherNamed[path] = table;

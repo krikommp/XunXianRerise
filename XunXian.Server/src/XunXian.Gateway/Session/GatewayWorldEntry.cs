@@ -1,27 +1,80 @@
+using XunXian.Protocol;
 using System.Buffers.Binary;
 using System.Text;
+using Server;
 using XunXian.Gameplay.Skills;
 
 namespace XunXian.Gateway.Session;
 
 public static class GatewayWorldEntry
 {
+    internal static byte[] Encode(ServerMessage message) => message switch
+    {
+        MoveMethod(var actor, var method) => EncodeMoveMethod(actor, method),
+        SkillRejected(var reason) => EncodeSkillRejection(reason),
+        PlayerBitFlag(var index, var enabled) => EncodePlayerBitFlag(index, enabled),
+        EquipmentAppearanceChanged(var objectAutoId, var slot, var model) => EncodeEquipmentAppearance(objectAutoId, slot, model),
+        FightStatus(var objectAutoId, var active) => EncodeFightStatus(objectAutoId, active),
+        SwordState(var objectAutoId, var group, var serial, var remove, var duration, var tip) =>
+            EncodeSwordState(objectAutoId, group, serial, remove, duration, tip),
+        SkillStart(var actor, var skill, var target, var method, var seed, var yaw, var x, var z, var navigation) =>
+            EncodeSkillStart(actor, skill, target, method, seed, yaw, x, z, navigation),
+        Facing(var actor, var yaw) => EncodeFacing(actor, yaw),
+        SkillStop(var actor, var yaw, var seed) => EncodeSkillStop(actor, yaw, seed),
+        SceneInit(var sceneId, var sceneAutoId, var objectAutoId, var x, var z, var gameTime) =>
+            EncodeSceneInit(sceneId, sceneAutoId, objectAutoId, x, z, gameTime),
+        PlayerCreate(var objectAutoId, var model, var level, var career, var xyz, var navId, var onlyId, var name, var equipment, var moveMethod, var yaw) =>
+            EncodePlayerCreate(objectAutoId, model, level, career, xyz, navId, onlyId, name, equipment, moveMethod, yaw),
+        CharacterOutOfSight(var objectAutoId) => EncodeCharacterOutOfSight(objectAutoId),
+        CharacterCreateFollowup(var objectAutoId) => EncodeCharacterCreateFollowup(objectAutoId),
+        NpcCreate(var objectAutoId, var templateId, var level, var xyz, var navId, var name, var healthRatio, var manaRatio, var yaw) =>
+            EncodeNpcCreate(objectAutoId, templateId, level, xyz, navId, name, healthRatio, manaRatio, yaw),
+        CombatValue(var targetAutoId, var amount, var kind) => EncodeCombatValue(targetAutoId, amount, kind),
+        CharacterDeath(var targetAutoId) => EncodeCharacterDeath(targetAutoId),
+        TargetSelection(var actorAutoId, var targetAutoId) => EncodeUntarget(actorAutoId, targetAutoId),
+        LootDialog(var corpseAutoId) => EncodeLootDialog(corpseAutoId),
+        GroundMovement(var actor, var mode, var point, var navigation, var speed) =>
+            EncodeGroundMove(actor, mode, point, navigation, speed),
+        RevivalMove(var actorAutoId, var x, var y, var z, var navId) => EncodeRevivalMove(actorAutoId, x, y, z, navId),
+        RevivalClear(var actorAutoId) => EncodeRevivalClear(actorAutoId),
+        QuestStatus(var questId, var status) => EncodeQuestStatus(questId, status),
+        QuestEntry(var questId, var timeout) => EncodeQuestAdded(questId, timeout),
+        SceneText(var talkId, var value, var messageType) => EncodeSceneText(talkId, value, messageType),
+        WorldLoad load => EncodeLoadData(load),
+        _ => WorldNoticeCodec.Encode(message)
+    };
+
     private static readonly Encoding GbkEncoding = CodePagesEncodingProvider.Instance.GetEncoding(936)
         ?? CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
     private static readonly Encoding Gb18030Encoding = CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
 
-    public const int PlayerAttributeTable = 22;
-
-    public static byte[] EncodePlayerAttribute(ushort index, int value)
+    private static byte[] EncodeMoveMethod(ushort actor, byte method)
     {
-        var buf = new byte[8];
-        buf[0] = 0x71; buf[1] = 0xB6;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), index);
-        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(4, 4), value);
-        return buf;
+        byte[] packet = [0x71, 0x84, 0, 0, method];
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(2), actor);
+        return packet;
     }
 
-    public static byte[] EncodePlayerBitFlag(ushort index, bool enabled)
+    private static byte[] EncodeSkillRejection(SkillRejection reason)
+    {
+        var packet = new byte[61];
+        packet[0] = 0x71;
+        packet[1] = 0xBA;
+        ushort code = reason switch
+        {
+            SkillRejection.Busy => 0x29,
+            SkillRejection.OutOfRange => 0x8A,
+            SkillRejection.Denied => 0x93,
+            SkillRejection.TargetUnavailable => 0x94,
+            _ => throw new ArgumentOutOfRangeException(nameof(reason))
+        };
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(3), code);
+        return packet;
+    }
+
+    public const int PlayerAttributeTable = 22;
+
+    private static byte[] EncodePlayerBitFlag(ushort index, bool enabled)
     {
         var buf = new byte[6];
         buf[0] = 0x71; buf[1] = 0xB7; buf[2] = 5;
@@ -30,7 +83,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeEquipmentAppearance(ushort objectAutoId, byte slot, ushort model)
+    private static byte[] EncodeEquipmentAppearance(ushort objectAutoId, byte slot, ushort model)
     {
         var buf = new byte[7];
         buf[0] = 0x71; buf[1] = 0x89;
@@ -40,7 +93,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeFightStatus(ushort objectAutoId, bool active)
+    private static byte[] EncodeFightStatus(ushort objectAutoId, bool active)
     {
         var buf = new byte[19];
         buf[0] = 0x71; buf[1] = 0x85;
@@ -50,7 +103,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeSwordState(ushort objectAutoId, ushort group, ushort serial, bool remove, int duration = -1, int tip = 0)
+    private static byte[] EncodeSwordState(ushort objectAutoId, ushort group, ushort serial, bool remove, int duration = -1, int tip = 0)
     {
         if (remove)
         {
@@ -73,7 +126,7 @@ public static class GatewayWorldEntry
         return add;
     }
 
-    public static byte[] EncodeSkillStart(ushort actor, ushort skill, ushort target, byte method, uint seed, ushort yaw, float x, float z, ulong navigation)
+    private static byte[] EncodeSkillStart(ushort actor, ushort skill, ushort target, byte method, uint seed, ushort yaw, float x, float z, ulong navigation)
     {
         var buf = new byte[32];
         buf[0] = 0x71; buf[1] = 0x88;
@@ -89,7 +142,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeFacing(ushort actor, ushort yaw)
+    private static byte[] EncodeFacing(ushort actor, ushort yaw)
     {
         var packet = new byte[6];
         packet[0] = 0x71;
@@ -99,7 +152,7 @@ public static class GatewayWorldEntry
         return packet;
     }
 
-    public static byte[] EncodeSkillStop(ushort actor, ushort yaw, uint seed = 0)
+    private static byte[] EncodeSkillStop(ushort actor, ushort yaw, uint seed = 0)
     {
         var packet = new byte[15];
         packet[0] = 0x71;
@@ -110,16 +163,20 @@ public static class GatewayWorldEntry
         return packet;
     }
 
-    public static byte[] EncodeLoadData(ReadOnlySpan<byte> playerData, byte mode, byte flag, int value)
+    private static byte[] EncodeLoadData(WorldLoad message)
     {
+        var snapshot = message.Snapshot.Data;
+        ReadOnlySpan<byte> playerData = message.Mode == WorldLoadMode.ClientSnapshot
+            ? CharacterPreview.EncodeWorldLoad(snapshot)
+            : snapshot;
         var buf = new byte[9 + playerData.Length];
-        buf[0] = 0x71; buf[1] = 0xC9; buf[2] = 0; buf[3] = mode; buf[4] = flag;
-        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(5, 4), value);
+        buf[0] = 0x71; buf[1] = 0xC9; buf[2] = 0; buf[3] = (byte)message.Mode; buf[4] = message.Flag;
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(5, 4), message.Value);
         playerData.CopyTo(buf.AsSpan(9));
         return buf;
     }
 
-    public static byte[] EncodeSceneInit(ushort sceneId, ushort sceneAutoId, ushort objectAutoId, float x, float z, uint gameTime)
+    private static byte[] EncodeSceneInit(ushort sceneId, ushort sceneAutoId, ushort objectAutoId, float x, float z, uint gameTime)
     {
         if (!float.IsFinite(x) || !float.IsFinite(z))
             throw new ArgumentException("scene init coordinates must be finite");
@@ -134,7 +191,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodePlayerCreate(
+    private static byte[] EncodePlayerCreate(
         ushort objectAutoId,
         ushort model,
         byte level,
@@ -144,7 +201,7 @@ public static class GatewayWorldEntry
         ulong onlyId,
         string name,
         ushort[]? equipment = null,
-        byte moveMethod = 1)
+        byte moveMethod = 1, ushort yaw = 0)
     {
         var rawName = GbkEncoding.GetBytes(name);
         if (rawName.Length is < 1 or > 31 || rawName.Contains((byte)0))
@@ -155,7 +212,7 @@ public static class GatewayWorldEntry
         frame[1] = 0xB4;
         BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(2, 2), objectAutoId);
         BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(4, 2), model);
-        frame[6] = 1;
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(6), (ushort)(1 | yaw << 1));
         frame[8] = moveMethod;
         frame[9] = level;
         int ratios = 100 | (100 << 7) | (100 << 14);
@@ -180,7 +237,7 @@ public static class GatewayWorldEntry
         return frame;
     }
 
-    public static byte[] EncodeCharacterOutOfSight(ushort objectAutoId)
+    private static byte[] EncodeCharacterOutOfSight(ushort objectAutoId)
     {
         var buf = new byte[5];
         buf[0] = 0x71; buf[1] = 0x80;
@@ -189,7 +246,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeCharacterCreateFollowup(ushort objectAutoId)
+    private static byte[] EncodeCharacterCreateFollowup(ushort objectAutoId)
     {
         var buf = new byte[19];
         buf[0] = 0x71; buf[1] = 0x85;
@@ -198,16 +255,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeStillOutOfSight(ushort objectAutoId)
-    {
-        var buf = new byte[6];
-        buf[0] = 0x71; buf[1] = 0xD0; buf[2] = 0;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), objectAutoId);
-        buf[5] = 2;
-        return buf;
-    }
-
-    public static byte[] EncodeNpcCreate(
+    private static byte[] EncodeNpcCreate(
         ushort objectAutoId,
         ushort templateId,
         byte level,
@@ -242,18 +290,7 @@ public static class GatewayWorldEntry
         return frame;
     }
 
-    public static byte[] EncodeCooldown(bool active, ushort group, uint duration = 1, uint remaining = 1)
-    {
-        var buf = new byte[13];
-        buf[0] = 0x71; buf[1] = 0xBF;
-        buf[2] = active ? (byte)1 : (byte)0;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), group);
-        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(5, 4), active ? duration : 0u);
-        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(9, 4), active ? remaining : 0u);
-        return buf;
-    }
-
-    public static byte[] EncodeCombatValue(ushort targetAutoId, uint amount, byte kind)
+    private static byte[] EncodeCombatValue(ushort targetAutoId, uint amount, byte kind)
     {
         var buf = new byte[9];
         buf[0] = 0x71; buf[1] = 0x91;
@@ -263,17 +300,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeHealthRatio(ushort targetAutoId, ushort ratio)
-    {
-        var buf = new byte[19];
-        buf[0] = 0x71; buf[1] = 0x85;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), targetAutoId);
-        buf[4] = 8;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), ratio);
-        return buf;
-    }
-
-    public static byte[] EncodeCharacterDeath(ushort targetAutoId)
+    private static byte[] EncodeCharacterDeath(ushort targetAutoId)
     {
         var buf = new byte[5];
         buf[0] = 0x71; buf[1] = 0x80;
@@ -282,7 +309,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeUntarget(ushort actorAutoId, ushort targetAutoId = 0)
+    private static byte[] EncodeUntarget(ushort actorAutoId, ushort targetAutoId = 0)
     {
         var buf = new byte[6];
         buf[0] = 0x71; buf[1] = 0x86;
@@ -291,20 +318,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeDropSlot(ushort corpseAutoId, byte slot, uint quantity, ushort templateId)
-    {
-        var buf = new byte[10];
-        buf[0] = 0x71; buf[1] = 0x8D;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), corpseAutoId);
-        buf[4] = slot;
-        buf[5] = (byte)(quantity & 0xff);
-        buf[6] = (byte)((quantity >> 8) & 0xff);
-        buf[7] = (byte)((quantity >> 16) & 0xff);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(8, 2), templateId);
-        return buf;
-    }
-
-    public static byte[] EncodeLootDialog(ushort corpseAutoId)
+    private static byte[] EncodeLootDialog(ushort corpseAutoId)
     {
         var buf = new byte[61];
         buf[0] = 0x71; buf[1] = 0xBA; buf[2] = 7;
@@ -312,7 +326,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeGroundMove(ushort actor, byte mode, Vec3F point, ulong navigation, float speed)
+    private static byte[] EncodeGroundMove(ushort actor, byte mode, Vec3F point, ulong navigation, float speed)
     {
         var packet = new byte[29];
         packet[0] = 0x71;
@@ -327,7 +341,7 @@ public static class GatewayWorldEntry
         return packet;
     }
 
-    public static byte[] EncodeRevivalMove(ushort actorAutoId, float x, float y, float z, ulong navId)
+    private static byte[] EncodeRevivalMove(ushort actorAutoId, float x, float y, float z, ulong navId)
     {
         var buf = new byte[25];
         buf[0] = 0x71; buf[1] = 0x81;
@@ -340,7 +354,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeRevivalClear(ushort actorAutoId)
+    private static byte[] EncodeRevivalClear(ushort actorAutoId)
     {
         var buf = new byte[19];
         buf[0] = 0x71; buf[1] = 0x85;
@@ -349,53 +363,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeItemMove(ushort source, ushort destination)
-    {
-        var buf = new byte[7];
-        buf[0] = 0x71; buf[1] = 0xCC; buf[2] = 3;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), source);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), destination);
-        return buf;
-    }
-
-    public static byte[] EncodeItemUnlock(ushort position, byte code = 0xFF)
-    {
-        var buf = new byte[6];
-        buf[0] = 0x71; buf[1] = 0xCC; buf[2] = 11;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), position);
-        buf[5] = code;
-        return buf;
-    }
-
-    public static byte[] EncodeItemRemove(ushort position)
-    {
-        var buf = new byte[5];
-        buf[0] = 0x71; buf[1] = 0xCC; buf[2] = 1;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), position);
-        return buf;
-    }
-
-    public static byte[] EncodeItemNotice(ushort templateId, ushort count, byte reason = 1)
-    {
-        var buf = new byte[8];
-        buf[0] = 0x71; buf[1] = 0xCC; buf[2] = 4;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), templateId);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), count);
-        buf[7] = reason;
-        return buf;
-    }
-
-    public static byte[] EncodeItemConsumeNotice(ushort templateId, ushort count, byte reason = 7)
-    {
-        var buf = new byte[8];
-        buf[0] = 0x71; buf[1] = 0xCC; buf[2] = 5;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), templateId);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), count);
-        buf[7] = reason;
-        return buf;
-    }
-
-    public static byte[] EncodeQuestStatus(ushort questId, byte status)
+    private static byte[] EncodeQuestStatus(ushort questId, byte status)
     {
         var buf = new byte[6];
         buf[0] = 0x71; buf[1] = 0xB7; buf[2] = 4;
@@ -404,7 +372,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeQuestAdded(ushort questId, byte timeout = 0)
+    private static byte[] EncodeQuestAdded(ushort questId, byte timeout = 0)
     {
         var buf = new byte[6];
         buf[0] = 0x71; buf[1] = 0xCB; buf[2] = 7;
@@ -413,7 +381,7 @@ public static class GatewayWorldEntry
         return buf;
     }
 
-    public static byte[] EncodeSceneText(int talkId, int value = 0, byte messageType = 9)
+    private static byte[] EncodeSceneText(int talkId, int value = 0, byte messageType = 9)
     {
         var buf = new byte[14];
         buf[0] = 0x71; buf[1] = 0xFF; buf[2] = messageType; buf[3] = 2; buf[4] = 1;

@@ -30,6 +30,9 @@ public static class SavedPlayerState
         return delta.Count == 0 ? blob : SaveDelta.Append(blob, SaveWriter.Array(15, delta, 'B'));
     }
 
+    public static byte[] SetDeathArea(byte[] blob, ushort area) =>
+        SaveDelta.Append(blob, SaveWriter.Scalars(new Dictionary<int, object> { [30] = area }));
+
     public static byte[] UpdateAttributes(byte[] blob, IReadOnlyDictionary<int,int> updates) =>
         UpdateWords(blob, 10, updates, 96, "ATB_CAPACITY");
 

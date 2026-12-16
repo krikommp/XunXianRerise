@@ -1,4 +1,4 @@
-namespace XunXian.Gateway.Sight;
+namespace Server;
 
 public sealed record SightDiff(
     IReadOnlyList<int> EnteredPlayers,
@@ -6,7 +6,7 @@ public sealed record SightDiff(
     IReadOnlyList<int> EnteredObjects,
     IReadOnlyList<int> LeftObjects);
 
-public sealed class GatewaySightSync
+public sealed class SceneSightSync
 {
     private readonly Dictionary<ulong, HashSet<int>> visiblePlayers = [];
     private readonly Dictionary<ulong, HashSet<int>> visibleObjects = [];
@@ -38,6 +38,12 @@ public sealed class GatewaySightSync
 
         return new SightDiff(enteredPlayers, leftPlayers, enteredObjects, leftObjects);
     }
+
+    public bool Forget(ulong observer, int actor) =>
+        visiblePlayers.TryGetValue(observer, out var known) && known.Remove(actor);
+
+    public bool Sees(ulong observer, int actor) =>
+        visiblePlayers.TryGetValue(observer, out var known) && known.Contains(actor);
 
     public void RemoveObserver(ulong characterId)
     {

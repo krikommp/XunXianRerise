@@ -3,7 +3,7 @@ using System.Text;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Session;
-using XunXian.Gateway.Sight;
+using XunXian.Protocol;
 using XunXian.Gateway.Transport;
 using XunXian.Resources.Mount;
 using XunXian.Resources.World;
@@ -59,26 +59,24 @@ static class Phase4cGatewayResidentTests
     static void gateway_sight_lobby_world_entry_and_server_session()
     {
         var server = new NativeGatewayServer();
-        server.LineRouter.RegisterLine(new LineServerEntry(1, "Line-1", 10, 1));
-        server.SceneRegistry.Register(new GatewaySceneBinding(1, 1, 1, new Vec3F(10, 0, 10)));
-
-        var session = server.AdmitSession(peerSlot: 2, clientId: 100, accountId: 500, characterId: 9001, characterName: "测试剑客");
-        session.SceneId = 1;
-        session.GzsIndex = 1;
-        session.Position = new Vec3F(10f, 0f, 10f);
-        session.AutoId = 1;
-
-        var lineReplies = server.Handlers.Dispatch(session, [0x70, 0x01]);
+        var session = new GatewayPeerSession(2) { ClientId = 100, OriginalClient = true };
+        server.Sessions.Add(2, session);
+        const string account = "hero01";
+        server.ControlPlane.WriteSave("9001", SaveWriter.EncodePlayerSave(9001, XunXian.Runtime.ControlPlane.OfflineCharacters.AccountId(account), "测试剑客",
+            sceneId: 1, gzsIndex: 1, positionXyz: [10, 0, 10]));
+        server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsLoginReq(account, "pw")), server.Sessions.Values, 60);
+        var lineReplies = server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, [0x07]), server.Sessions.Values, 60).Select(d => NativeAppCodecs.EncodeServerMessage(d.Message)).ToList();
         Check.Equal(1, lineReplies.Count);
-        Check.Equal(GatewayLobby.CapturedLineList.Length, lineReplies[0].Length);
-
-        var previewReplies = server.Handlers.Dispatch(session, [0x70, 0x03]);
+        Check.Equal(NativeAppCodecs.EncodeServerMessage(new GmsLineList(1)).Length, lineReplies[0].Length);
+        Check.Equal((byte)7, lineReplies[0][1]);
+        var previewReplies = server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsCharInfoReq()), server.Sessions.Values, 60)
+            .Select(d => NativeAppCodecs.EncodeServerMessage(d.Message)).Where(packet => packet[2] == 0).ToList();
         Check.Equal(1, previewReplies.Count);
         Check.Equal((byte)0x70, previewReplies[0][0]);
         Check.Equal((byte)0x04, previewReplies[0][1]);
 
-        var create = GatewayWorldEntry.EncodePlayerCreate(
-            1, 4, 1, 3, (10f, 0f, 10f), 1UL, 9001UL, "测试剑客");
+        var create = NativeAppCodecs.EncodeServerMessage(new PlayerCreate(
+            1, 4, 1, 3, (10f, 0f, 10f), 1UL, 9001UL, "测试剑客"));
         Check.Equal(112, create.Length);
         Check.Equal((byte)0x71, create[0]);
         Check.Equal((byte)0xB4, create[1]);
@@ -90,7 +88,7 @@ static class Phase4cGatewayResidentTests
             new SightSnapshotPeer(9003, 3, new Vec3F(200f, 0f, 200f)),
         };
         var objs = new[] { new SightSnapshotObject(50, 11f, 11f) };
-        var query = GatewaySight.Nearby(peers, objs, radius: 10.0, singleObserver: peers[0]).Single();
+        var query = SceneSight.Nearby(peers, objs, radius: 10.0, singleObserver: peers[0]).Single();
         Check.True(query.NearbyPlayers.ContainsKey(2));
         Check.True(!query.NearbyPlayers.ContainsKey(3));
         Check.True(query.NearbyObjects.ContainsKey(50));

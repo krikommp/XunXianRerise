@@ -15,7 +15,8 @@ public sealed record SafeAck(ushort DecodedNext, ushort ConsumedNext, int[] Runs
     }
 }
 
-public sealed record NoopFrame(int Slot, uint SentAt, uint EchoedAt, byte Stage);
+public sealed record SafeAckFrame(int PeerSlot, IReadOnlyDictionary<int, SafeAck> Channels);
+public readonly record struct NoopFrame(int Slot, uint SentAt, uint EchoedAt, byte Stage);
 
 public static class NativeTransportChannels
 {
@@ -47,7 +48,7 @@ public static class NativeTransportChannels
         return NativeTransport.SealFrame(ms.ToArray());
     }
 
-    public static (int PeerSlot, Dictionary<int, SafeAck> Channels) DecodeAck5(ReadOnlySpan<byte> raw)
+    public static SafeAckFrame DecodeAck5(ReadOnlySpan<byte> raw)
     {
         var (kind, slot, _) = NativeTransport.OpenFrame(raw);
         if (kind != NativeTransport.FrameAck5 || raw.Length < 5 || raw[4] == 0 || (raw[4] & ~3) != 0)
@@ -76,7 +77,7 @@ public static class NativeTransportChannels
             records[ch] = ack;
         }
         if (pos != raw.Length) throw new WireException("trailing bytes in ACK5 frame");
-        return (slot, records);
+        return new(slot, records);
     }
 
     public static byte[] EncodeNoop(int peerSlot, uint sentAt, uint echoedAt, byte stage)
@@ -144,13 +145,15 @@ public sealed class SafeReceiver
         MaxMessage = maxMessage;
     }
 
-    public List<byte[]> Feed(ReadOnlySpan<byte> raw, Func<ReadOnlySpan<byte>, byte[]> decrypt)
+    public List<byte[]> Feed(ReadOnlySpan<byte> raw, Func<ReadOnlySpan<byte>, byte[]> decrypt) =>
+        Feed(NativeTransport.DecodeData(NativeTransport.OpenFrame(raw), raw), decrypt);
+
+    internal List<byte[]> Feed(NativeDataFrame frame, Func<ReadOnlySpan<byte>, byte[]> decrypt)
     {
-        var (kind, slot, channel) = NativeTransport.OpenFrame(raw);
-        if (kind != NativeTransport.FrameData || slot != LocalSlot || channel != Channel || raw.Length <= 7)
+        if (frame.Header.PeerSlot != LocalSlot || frame.Header.Channel != Channel)
             throw new WireException("unexpected DATA direction/slot/channel");
 
-        ushort seq = BinaryPrimitives.ReadUInt16LittleEndian(raw.Slice(4, 2));
+        ushort seq = frame.Sequence;
         int delta = NativeTransport.SeqDistance(seq, NextSequence);
         if (delta >= 32768)
         {
@@ -159,17 +162,16 @@ public sealed class SafeReceiver
         }
         if (delta >= Window) throw new WireException("DATA beyond receive window");
 
-        byte flags = raw[6];
-        byte[] payload = raw[7..].ToArray();
+        byte flags = frame.Flags;
         if (pending.TryGetValue(seq, out var existing))
         {
-            if (existing.Flags != flags || !existing.Payload.AsSpan().SequenceEqual(payload))
+            if (existing.Flags != flags || !frame.Payload.SequenceEqual(existing.Payload))
                 throw new WireException("conflicting duplicate DATA for buffered sequence");
             AckNeeded = true;
             return [];
         }
 
-        pending[seq] = (flags, payload);
+        pending[seq] = (flags, frame.Payload.ToArray());
         AckNeeded = true;
         var messages = new List<byte[]>();
 
@@ -271,7 +273,7 @@ public sealed class SafeSender
         if (plaintext.IsEmpty) throw new WireException("empty application payload");
         int count = (plaintext.Length + NativeTransport.MaxFragmentPayload - 1) / NativeTransport.MaxFragmentPayload;
         if (count + NativeTransport.SeqDistance(NextSequence, Base) > Window)
-            throw new WireException("send window full");
+            throw new SafeSendWindowFullException();
 
         var result = new byte[count][];
         for (int index = 0; index < count; index++)
@@ -285,14 +287,8 @@ public sealed class SafeSender
             int fragment = count == 1 ? 0 : (index == 0 ? 1 : (index == count - 1 ? 2 : 0));
             byte meta = (byte)(fragment | (packed ? 4 : 0));
             ushort seq = NextSequence;
-            var hdr = NativeTransport.PackHeader(NativeTransport.FrameData, PeerSlot, Channel);
-            var body = new byte[6 + ciphertext.Length];
-            hdr.CopyTo(body, 0);
-            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(3, 2), seq);
-            body[5] = meta;
-            ciphertext.CopyTo(body, 6);
-
-            var raw = NativeTransport.SealFrame(body);
+            var header = new NativeFrameHeader(NativeTransport.FrameData, PeerSlot, Channel);
+            var raw = NativeTransport.EncodeData(new(header, seq, meta, ciphertext));
             pending[seq] = raw;
             NextSequence = unchecked((ushort)(seq + 1));
             result[index] = raw;
@@ -379,18 +375,20 @@ public sealed class PlainReceiver
         MaxMessage = maxMessage;
     }
 
-    public IReadOnlyList<byte[]> Feed(ReadOnlySpan<byte> raw)
+    public IReadOnlyList<byte[]> Feed(ReadOnlySpan<byte> raw) =>
+        Feed(NativeTransport.DecodeData(NativeTransport.OpenFrame(raw), raw));
+
+    internal IReadOnlyList<byte[]> Feed(NativeDataFrame frame)
     {
-        var (kind, slot, channel) = NativeTransport.OpenFrame(raw);
-        if (kind != NativeTransport.FrameData || slot != LocalSlot || channel != Channel || raw.Length <= 7)
+        if (frame.Header.PeerSlot != LocalSlot || frame.Header.Channel != Channel)
             throw new WireException("invalid plain DATA direction/channel");
-        if (raw[6] != 0 || raw.Length - 7 > MaxMessage)
+        if (frame.Flags != 0 || frame.Payload.Length > MaxMessage)
             throw new WireException("plain DATA must be unfragmented/unpacked and bounded");
 
         AckDue = false;
         if (Channel == 2)
         {
-            ushort seq = BinaryPrimitives.ReadUInt16LittleEndian(raw.Slice(4, 2));
+            ushort seq = frame.Sequence;
             int delta = NativeTransport.SeqDistance(seq, NextSequence);
             if (delta == 65535)
             {
@@ -401,6 +399,6 @@ public sealed class PlainReceiver
             NextSequence = unchecked((ushort)(seq + 1));
             AckDue = true;
         }
-        return [raw[7..].ToArray()];
+        return [frame.Payload.ToArray()];
     }
 }

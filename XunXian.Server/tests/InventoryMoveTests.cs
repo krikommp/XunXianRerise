@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using System.Buffers.Binary;
 using static Server.InventoryRuntime;
 
@@ -32,9 +33,9 @@ static class InventoryMoveTests
             Check.True(MoveSavedInventory(units, Capacities, source, destination, quantity, UnexpectedLimit) == null);
 
         var move = MoveSavedInventory(units, Capacities, 200, 800, 0, UnexpectedLimit)!;
-        Check.Equal("71CC03C8002003", Convert.ToHexString(move.Packets.Single()));
+        Check.Equal("71CC03C8002003", Convert.ToHexString(WorldNoticeCodec.Encode(move.Messages.Single())));
         var swap = MoveSavedInventory(move.Units, Capacities, 201, 800, 3, UnexpectedLimit)!;
-        Check.Equal("71CC03C9002003", Convert.ToHexString(swap.Packets.Single()));
+        Check.Equal("71CC03C9002003", Convert.ToHexString(WorldNoticeCodec.Encode(swap.Messages.Single())));
         Check.True(swap.Units[1].Raw.SequenceEqual(Item(1, 40, 201, 2).Raw));
         Check.True(swap.Units[2].Raw.SequenceEqual(Item(2, 41, 800, 3).Raw));
         Check.True(units[1].Position == 200 && units[2].Position == 201);
@@ -45,16 +46,16 @@ static class InventoryMoveTests
     {
         var units = new[] { Item(1, 40, 200, 5), Item(2, 40, 201, 4) }.ToDictionary(x => x.Id);
         var partial = MoveSavedInventory(units, Capacities, 200, 201, 0, t => t == 40 ? 6 : UnexpectedLimit(t))!;
-        Check.Equal(2, partial.Packets.Length);
-        Check.Equal("71CC02C9000600", Convert.ToHexString(partial.Packets[0]));
-        Check.Equal("71CC02C8000300", Convert.ToHexString(partial.Packets[1]));
+        Check.Equal(2, partial.Messages.Length);
+        Check.Equal("71CC02C9000600", Convert.ToHexString(WorldNoticeCodec.Encode(partial.Messages[0])));
+        Check.Equal("71CC02C8000300", Convert.ToHexString(WorldNoticeCodec.Encode(partial.Messages[1])));
         Check.True(partial.Units[1].Raw.SequenceEqual(Item(1, 40, 200, 3).Raw));
         Check.True(partial.Units[2].Raw.SequenceEqual(Item(2, 40, 201, 6).Raw));
 
         var merged = MoveSavedInventory(partial.Units, Capacities, 200, 201, 0, _ => 10)!;
-        Check.Equal(2, merged.Packets.Length);
-        Check.Equal("71CC02C9000900", Convert.ToHexString(merged.Packets[0]));
-        Check.Equal("71CC01C800", Convert.ToHexString(merged.Packets[1]));
+        Check.Equal(2, merged.Messages.Length);
+        Check.Equal("71CC02C9000900", Convert.ToHexString(WorldNoticeCodec.Encode(merged.Messages[0])));
+        Check.Equal("71CC01C800", Convert.ToHexString(WorldNoticeCodec.Encode(merged.Messages[1])));
         Check.True(merged.Units.Single().Value.Raw.SequenceEqual(Item(2, 40, 201, 9).Raw));
     }
 
@@ -68,7 +69,7 @@ static class InventoryMoveTests
         units[3] = units[3].At(202);
         Check.True(MoveSavedInventory(units, Capacities, 202, 200, 0, UnexpectedLimit) == null);
         var swap = MoveSavedInventory(units, Capacities, 200, 201, 99, _ => 6)!;
-        Check.Equal("71CC03C800C900", Convert.ToHexString(swap.Packets.Single()));
+        Check.Equal("71CC03C800C900", Convert.ToHexString(WorldNoticeCodec.Encode(swap.Messages.Single())));
         Check.True(swap.Units[1].Position == 201 && swap.Units[2].Position == 200);
     }
 }

@@ -1,6 +1,8 @@
+using XunXian.Protocol;
+
 namespace Server;
 
-public sealed record RageReceipt(string Result, byte[]? Attribute, byte[]? Ratio, ulong[] Viewers);
+public sealed record RageReceipt(string Result, PlayerAttribute? Attribute, ActorRatio? Ratio, ulong[] Viewers);
 
 public sealed partial class SavedScene
 {

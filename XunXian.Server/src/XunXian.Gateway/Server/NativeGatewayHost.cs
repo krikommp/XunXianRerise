@@ -59,10 +59,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             {
                 var result = await udp.ReceiveAsync(ct);
                 var replies = ProcessDatagram(result.RemoteEndPoint, result.Buffer);
-                foreach (var (ep, datagram) in replies)
-                {
-                    await udp.SendAsync(datagram, ep, ct);
-                }
+                await SendBatchAsync(udp, replies, ct);
             }
             catch (OperationCanceledException)
             {
@@ -75,6 +72,10 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             catch (SocketException) when (ct.IsCancellationRequested)
             {
                 break;
+            }
+            catch (Exception error) when (error is WireException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+            {
+                Console.Error.WriteLine($"GATEWAY rejected packet: {error.Message}");
             }
             catch (Exception error)
             {
@@ -98,31 +99,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 long nowMs = Environment.TickCount64;
                 lock (gate)
                 {
-                    if (Gameplay != null)
-                    {
-                        Gameplay.Tick(nowMs / 1000.0);
-                        var notices = Gameplay.DrainNotices();
-                        if (notices.Count > 0)
-                        {
-                            var noticeDeliveries = new List<OutboundDelivery>();
-                            foreach (var notice in notices)
-                            {
-                                var pkt = GatewayWorldEntry.EncodeSceneText(notice.EventId);
-                                foreach (var peer in Server.Sessions.Values)
-                                {
-                                    if (peer.InWorld && peer.HandshakeState == PeerHandshakeState.Established)
-                                    {
-                                        noticeDeliveries.Add(new OutboundDelivery(peer, 0, pkt));
-                                    }
-                                }
-                            }
-                            EnqueueDeliveries(noticeDeliveries, toSend);
-                        }
-                    }
-                    var combatDeliveries = Server.Handlers.Combat.TickWorldCombat(
-                        Server.Sessions.Values.ToArray(),
-                        nowMs / 1000.0, SightRadius);
-                    EnqueueDeliveries(combatDeliveries, toSend);
+                    EnqueueDeliveries(Server.Handlers.Tick(nowMs / 1000d, SightRadius, Gameplay), toSend);
                     if (nowMs >= nextResend)
                     {
                         nextResend = nowMs + resendIntervalMs;
@@ -139,10 +116,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                         }
                     }
                 }
-                foreach (var (ep, dg) in toSend)
-                {
-                    await udp.SendAsync(dg, ep, ct);
-                }
+                if (udp is { } socket) await SendBatchAsync(socket, toSend, ct);
             }
             catch (OperationCanceledException)
             {
@@ -159,6 +133,22 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         }
     }
 
+    private static async Task SendBatchAsync(UdpClient socket,
+        IReadOnlyList<(IPEndPoint Endpoint, byte[] Datagram)> batch, CancellationToken ct)
+    {
+        var unavailable = new HashSet<IPEndPoint>();
+        foreach (var (endpoint, datagram) in batch)
+        {
+            if (unavailable.Contains(endpoint)) continue;
+            try { await socket.SendAsync(datagram, endpoint, ct); }
+            catch (SocketException error) when (!ct.IsCancellationRequested)
+            {
+                unavailable.Add(endpoint);
+                Console.Error.WriteLine($"GATEWAY send failed for {endpoint}: {error.SocketErrorCode}");
+            }
+        }
+    }
+
     public IReadOnlyList<(IPEndPoint Endpoint, byte[] Datagram)> ProcessDatagram(IPEndPoint remote, ReadOnlySpan<byte> raw)
     {
         var outbound = new List<(IPEndPoint, byte[])>();
@@ -167,13 +157,18 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         lock (gate)
         {
             long nowMs = Environment.TickCount64;
-            var (kind, slot, channel) = NativeTransport.OpenFrame(raw);
+            var header = NativeTransport.OpenFrame(raw);
+            var (kind, _, channel) = header;
 
             if (kind == NativeTransport.FrameHello)
             {
                 var hello = NativeTransport.DecodeHello(raw);
-                int assignedSlot = nextSlot++;
-                if (assignedSlot >= 8192) assignedSlot = 1;
+                if (sessionsByEndpoint.TryGetValue(remote, out var previous))
+                    DisconnectPeerLocked(remote, previous, outbound);
+                if (Server.Sessions.Count >= 8191) return outbound;
+                while (Server.Sessions.ContainsKey(nextSlot)) nextSlot = nextSlot % 8191 + 1;
+                int assignedSlot = nextSlot;
+                nextSlot = nextSlot % 8191 + 1;
                 var (sPriv, sPub) = NativeTransport.GenerateDhKeyPair();
                 var shared = NativeTransport.DeriveSharedKey(sPriv, hello.ClientPub128);
 
@@ -182,9 +177,8 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                     ClientId = (int)hello.ClientId,
                     RemoteEndPoint = remote,
                     HandshakeState = PeerHandshakeState.AwaitProof,
-                    ServerDhPrivate = sPriv,
                     SharedKey = shared,
-                    OriginalClient = raw[1] == 0x81,
+                    OriginalClient = hello.OriginalClient,
                     RecvCrypt0 = new NativeQuickCrypt(shared),
                     RecvCrypt1 = new NativeQuickCrypt(shared),
                     SendCrypt0 = new NativeQuickCrypt(shared),
@@ -227,21 +221,17 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 kind == NativeTransport.FrameData &&
                 channel == 0)
             {
-                var firstMessages = peer.Channel0.Feed(raw, s => peer.RecvCrypt0!.Transform(s, decrypt: true));
+                var firstMessages = peer.Channel0.Feed(NativeTransport.DecodeData(header, raw), s => peer.RecvCrypt0!.Transform(s, decrypt: true));
                 if (firstMessages.Count == 0)
                 {
                     return outbound;
                 }
 
+                GmsLoginRequest login;
                 try
                 {
-                    var (_, routeIdx, body) = NativeAppCodecs.UnwrapClientRoute(firstMessages[0]);
-                    if (routeIdx != NativeAppCodecs.RouteGms || body.Length == 0 || body[0] != 0x03)
-                    {
-                        outbound.Add((remote, NativeTransport.EncodeClose(0, 2)));
-                        DisconnectPeerLocked(remote, peer, outbound);
-                        return outbound;
-                    }
+                    login = NativeAppCodecs.DecodeClientRequest(0, firstMessages[0], peer.GzsIndex, false)
+                        as GmsLoginRequest ?? throw new WireException("expected initial login");
                 }
                 catch (WireException)
                 {
@@ -257,11 +247,8 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 })));
 
                 var peersSnapshot = Server.Sessions.Values.ToArray();
-                foreach (var msg in firstMessages)
-                {
-                    var deliveries = Server.Handlers.DispatchChannel(peer, 0, msg, peersSnapshot, SightRadius);
-                    EnqueueDeliveries(deliveries, outbound);
-                }
+                EnqueueDeliveries(Server.Handlers.Dispatch(peer, login, peersSnapshot, SightRadius), outbound);
+                DispatchMessages(peer, 0, firstMessages.Skip(1), outbound);
                 return outbound;
             }
 
@@ -296,12 +283,13 @@ public sealed class NativeGatewayHost : IAsyncDisposable
 
             if (kind == NativeTransport.FrameData)
             {
+                var frame = channel <= 3 ? NativeTransport.DecodeData(header, raw) : default;
                 IReadOnlyList<byte[]> messages = channel switch
                 {
-                    0 => peer.Channel0.Feed(raw, s => peer.RecvCrypt0!.Transform(s, decrypt: true)),
-                    1 => peer.Channel1.Feed(raw, s => peer.RecvCrypt1!.Transform(s, decrypt: true)),
-                    2 => peer.Channel2.Feed(raw),
-                    3 => peer.Channel3.Feed(raw),
+                    0 => peer.Channel0.Feed(frame, s => peer.RecvCrypt0!.Transform(s, decrypt: true)),
+                    1 => peer.Channel1.Feed(frame, s => peer.RecvCrypt1!.Transform(s, decrypt: true)),
+                    2 => peer.Channel2.Feed(frame),
+                    3 => peer.Channel3.Feed(frame),
                     _ => []
                 };
 
@@ -313,53 +301,79 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                     outbound.Add((remote, NativeTransportChannels.EncodeAck5(0, ackChannels)));
                 }
 
-                var allPeers = Server.Sessions.Values.ToArray();
-                foreach (var msg in messages)
-                {
-                    var deliveries = Server.Handlers.DispatchChannel(peer, channel, msg, allPeers, SightRadius);
-                    EnqueueDeliveries(deliveries, outbound);
-                }
+                DispatchMessages(peer, channel, messages, outbound);
             }
         }
         return outbound;
     }
 
+    private void DispatchMessages(GatewayPeerSession peer, int channel, IEnumerable<byte[]> messages,
+        List<(IPEndPoint, byte[])> outbound)
+    {
+        foreach (var message in messages)
+        {
+            if (peer.HandshakeState != PeerHandshakeState.Established) return;
+            try
+            {
+                var deliveries = Server.Handlers.DispatchChannel(peer, channel, message, Server.Sessions.Values.ToArray(), SightRadius);
+                EnqueueDeliveries(deliveries, outbound);
+            }
+            catch (WireException error)
+            {
+                Console.Error.WriteLine($"GATEWAY rejected request for slot {peer.PeerSlot}: {error.Message}");
+            }
+        }
+    }
+
     private void EnqueueDeliveries(IReadOnlyList<OutboundDelivery> deliveries, List<(IPEndPoint, byte[])> outbound)
     {
-        foreach (var d in deliveries)
+        if (deliveries.Count == 0) return;
+        var pending = new Queue<IReadOnlyList<OutboundDelivery>>();
+        pending.Enqueue(deliveries);
+        while (pending.TryDequeue(out var batch))
+        foreach (var d in batch)
         {
             var crypt = d.Channel == 1 ? d.Target.SendCrypt1 : d.Target.SendCrypt0;
-            if (d.Target.RemoteEndPoint == null || crypt == null) continue;
-            var payload = d.Payload;
-            if (d.Target.OriginalClient && d.Channel == 0 && payload.Length >= 2 && payload[0] == 0x71)
-            {
-                var rewritten = new byte[payload.Length];
-                payload.CopyTo(rewritten, 0);
-                rewritten[0] = 0x70;
-                payload = rewritten;
-            }
+            if (d.Target.HandshakeState != PeerHandshakeState.Established ||
+                d.Target.RemoteEndPoint is not { } endpoint || crypt == null) continue;
+            var payload = NativeAppCodecs.EncodeForClient(d.Message, d.Channel, d.Target.OriginalClient);
             var sender = d.Channel == 1 ? d.Target.SendChannel1 : d.Target.SendChannel0;
-            var datagrams = sender.Queue(payload, s => crypt.Transform(s, decrypt: false));
-            foreach (var dg in datagrams)
+            try
             {
-                outbound.Add((d.Target.RemoteEndPoint, dg));
+                foreach (var dg in sender.Queue(payload, s => crypt.Transform(s, decrypt: false)))
+                    outbound.Add((endpoint, dg));
+            }
+            catch (SafeSendWindowFullException)
+            {
+                Console.Error.WriteLine($"GATEWAY send window full for slot {d.Target.PeerSlot}, channel {d.Channel}");
+                outbound.RemoveAll(item => item.Item1.Equals(endpoint));
+                outbound.Add((endpoint, NativeTransport.EncodeClose(0, 2)));
+                pending.Enqueue(RemovePeerLocked(endpoint, d.Target));
             }
         }
     }
 
     private void DisconnectPeerLocked(IPEndPoint remote, GatewayPeerSession peer, List<(IPEndPoint, byte[])> outbound)
+        => EnqueueDeliveries(RemovePeerLocked(remote, peer), outbound);
+
+    private List<OutboundDelivery> RemovePeerLocked(IPEndPoint remote, GatewayPeerSession peer)
     {
-        if (peer.InWorld)
-        {
-            Server.Handlers.PersistSessionSave(peer);
-            var deliveries = new List<OutboundDelivery>();
-            Server.Handlers.RemoveFromSight(peer, Server.Sessions.Values.ToArray(), deliveries);
-            EnqueueDeliveries(deliveries, outbound);
-            peer.InWorld = false;
-        }
+        var deliveries = new List<OutboundDelivery>();
+        if (!sessionsByEndpoint.TryGetValue(remote, out var current) || current != peer) return deliveries;
         peer.HandshakeState = PeerHandshakeState.Closed;
         sessionsByEndpoint.Remove(remote);
+        if (peer.InWorld)
+        {
+            try { Server.Handlers.Lobby.PersistSessionSave(peer); }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                peer.Detach();
+                Console.Error.WriteLine($"Disconnect save failed for slot {peer.PeerSlot}: {error.Message}");
+            }
+            Server.Handlers.Lobby.LeaveWorld(peer, Server.Sessions.Values.ToArray(), deliveries);
+        }
         Server.DisconnectSession(peer.PeerSlot);
+        return deliveries;
     }
 
     public async Task StopAsync()
@@ -373,7 +387,11 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         }
         if (maintenanceTask != null)
         {
-            try { await maintenanceTask; } catch { }
+            try { await maintenanceTask; } catch (OperationCanceledException) { }
+        }
+        foreach (var (address, peer) in sessionsByEndpoint.ToArray())
+        {
+            DisconnectPeerLocked(address, peer, []);
         }
     }
 

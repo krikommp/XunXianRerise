@@ -268,6 +268,9 @@ public sealed class OfflineControlPlane
         return Convert.ToHexStringLower(SHA256.HashData(blob));
     }
 
+    internal IEnumerable<string> CharacterKeys() => saveDir == null ? memorySaves.Keys :
+        Directory.EnumerateFiles(saveDir, "*.v11.bin").Select(path => Path.GetFileName(path)[..^8]);
+
     public byte[]? ReadSave(string onlyId)
     {
         if (saveDir != null)
