@@ -38,6 +38,7 @@ public class OnlinePlayer
 
     public ulong AccountId { get; set; }
     public ulong CharacterId { get; set; }
+    public long SessionEpoch { get; internal set; }
     public int SceneId { get; set; }
     public int GzsIndex { get; set; }
     public int AutoId { get; set; }
@@ -102,11 +103,12 @@ public class OnlinePlayer
         SceneMember = member;
     }
 
-    public void Transfer(SavedScene? destination, ushort sceneId, Vec3F point, byte[] current, Action<byte[]> persist)
+    public void Transfer(SavedScene? destination, ushort sceneId, Vec3F point, byte[] current, Action<byte[]> persist,
+        byte? targetLine = null)
     {
         var next = new OnlinePlayer
         {
-            SceneId = sceneId, GzsIndex = GzsIndex, CharacterId = CharacterId, AccountId = AccountId, Position = point
+            SceneId = sceneId, GzsIndex = targetLine ?? GzsIndex, CharacterId = CharacterId, AccountId = AccountId, Position = point
         };
         var blob = next.LocatedSave(current);
         if (destination != ActiveScene)
@@ -130,6 +132,7 @@ public class OnlinePlayer
         StopWalk();
         Position = point;
         SceneId = sceneId;
+        GzsIndex = next.GzsIndex;
     }
 
     public int TakeDamage(int damage, ushort area, byte[] save, Action<byte[]> persist)

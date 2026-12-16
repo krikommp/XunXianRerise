@@ -9,11 +9,13 @@ using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
 using XunXian.Runtime.Inventory;
 using XunXian.Runtime.Scenes;
+using System.Text.Json;
 
 namespace Server;
 
 public sealed class GatewayApplication : IDisposable
 {
+    private sealed record LineConfiguration(byte Default, WorldLine[] Lines, TravelRule[]? Travel);
     private WorldResources? resources;
     private ResidentSceneService? service;
     private OnlineScenes? scenes;
@@ -38,6 +40,13 @@ public sealed class GatewayApplication : IDisposable
             }
             scenes = new(opts.SaveDir, (ushort)Math.Clamp(opts.SightRadius, 1, 65535), service);
             Server = CreateServer(opts, scenes, items, catalog);
+            if (opts.WorldLinesPath != null)
+            {
+                var topology = JsonSerializer.Deserialize<LineConfiguration>(File.ReadAllBytes(opts.WorldLinesPath),
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                    ?? throw new InvalidDataException("missing world line configuration");
+                Server.Handlers.Game.Lines = new WorldLines(topology.Lines, topology.Default, topology.Travel);
+            }
         }
         catch
         {

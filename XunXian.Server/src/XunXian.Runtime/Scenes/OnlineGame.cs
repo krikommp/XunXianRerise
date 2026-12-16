@@ -10,39 +10,52 @@ public sealed record WorldDelivery(OnlinePlayer Target, ServerMessage Message);
 public readonly record struct CastIntent(ushort SkillId, ushort TargetId);
 public readonly record struct MovementIntent(bool StartsMovement, bool StopsMovement, Vec3F Position, ulong AreaId,
     bool Predicted = false);
-public sealed record OnlineEntry(byte[] Save, IReadOnlyList<WorldDelivery> Deliveries);
+public sealed record OnlineEntry(OnlinePlayer Player, byte[] Save, IReadOnlyList<WorldDelivery> Deliveries);
 
 public sealed class OnlineGame
 {
     private readonly Dictionary<ulong, OnlinePlayer> online = [];
+    private readonly Dictionary<OnlinePlayer, double> disconnectDeadlines = [];
+    private readonly Dictionary<ulong, (byte HomeLine, ulong? Guild)> residence = [];
     private readonly OnlineMovement movement;
     private readonly Func<ushort, byte, SavedScene?>? scenes;
     private readonly Func<int, int, IReadOnlyList<string>?>? tables;
     private readonly Func<double> now;
+    private readonly OfflineControlPlane storage;
     private long lastFrame = long.MinValue;
+    private long nextSessionEpoch;
 
     public OnlineCombat Combat { get; }
     public SceneSightSync Sight { get; }
+    public WorldLines? Lines { get; set; }
     public IReadOnlyCollection<OnlinePlayer> Players => online.Values;
 
     public OnlineGame(OfflineControlPlane storage, SceneSightSync? sight = null, FieldCombatEngine? field = null,
         Func<ushort, byte, SavedScene?>? scenes = null, Func<int, int, IReadOnlyList<string>?>? tables = null,
         Func<double>? now = null, Func<int, int>? draw = null)
     {
+        this.storage = storage;
         Sight = sight ?? new SceneSightSync();
         this.scenes = scenes;
         this.tables = tables;
         this.now = now ?? (() => Environment.TickCount64 / 1000d);
         Combat = new(field, storage, this.now, draw ?? Random.Shared.Next);
+        Combat.Hostile = (a, b) => Home(a) is not { } first || Home(b) is not { } second ||
+            first.Faction != second.Faction;
         movement = new(Sight, Combat);
     }
 
-    public OnlineEntry? Enter(OnlinePlayer player, byte[] save, double sight)
+    public OnlineEntry? Enter(OnlinePlayer player, byte[] save, double sight, byte? selectedLine = null)
     {
         if (online.ContainsKey(player.CharacterId) || Players.Any(onlinePlayer => onlinePlayer.AccountId == player.AccountId) ||
             !OfflineCharacters.IsOwnedSave(save, player.AccountId, player.CharacterId))
             return null;
         player.Restore(save, tables);
+        byte storedLine = checked((byte)player.GzsIndex);
+        byte line = selectedLine ?? storedLine;
+        if (!MaySelect(line, checked((ushort)player.SceneId), storedLine)) return null;
+        player.GzsIndex = line;
+        if (line != storedLine) save = player.LocatedSave(save);
         var world = Combat.World;
         if (world.Maps is { } maps && !maps.Available(player.SceneId)) return null;
         var navigation = world.Enter(player.SceneId, player.GzsIndex);
@@ -60,19 +73,75 @@ public sealed class OnlineGame
 
         var scene = scenes?.Invoke(checked((ushort)player.SceneId), checked((byte)player.GzsIndex));
         int actor = world.Allocate();
-        try { player.Join(scene, save); }
+        try
+        {
+            player.Join(scene, save);
+            if (line != storedLine) storage.WriteSave(player.CharacterId.ToString(), save);
+        }
         catch
         {
+            player.Detach();
             world.Release(actor);
             throw;
         }
         player.AutoId = actor;
+        player.SessionEpoch = checked(++nextSessionEpoch);
         player.InWorld = true;
         online.Add(player.CharacterId, player);
+        residence.TryAdd(player.CharacterId, (storedLine, null));
 
         var deliveries = new List<WorldDelivery>();
         UpdateSight(player, sight, deliveries);
-        return new(save, deliveries);
+        return new(player, save, deliveries);
+    }
+
+    public OnlineEntry? Resume(ulong account, ulong character, byte[] save, double sight, byte? selectedLine = null)
+    {
+        if (!online.TryGetValue(character, out var player) || player.AccountId != account ||
+            !OfflineCharacters.IsOwnedSave(save, account, character) || (selectedLine != null && selectedLine != player.GzsIndex))
+            return null;
+        var snapshot = player.LocatedSave(save);
+        player.SessionEpoch = checked(++nextSessionEpoch);
+        disconnectDeadlines.Remove(player);
+        Sight.RemoveObserver(character);
+        Combat.World.ResetObserver(player);
+        var deliveries = new List<WorldDelivery>();
+        UpdateSight(player, sight, deliveries);
+        return new(player, snapshot, deliveries);
+    }
+
+    public bool Hold(OnlinePlayer player, long epoch, double seconds)
+    {
+        if (!Registered(player) || player.SessionEpoch != epoch) return false;
+        disconnectDeadlines.TryAdd(player, now() + seconds);
+        return true;
+    }
+
+    public void SaveSession(OnlinePlayer player)
+    {
+        if (!Registered(player)) return;
+        string key = player.CharacterId.ToString();
+        byte[] current = new OfflineCharacters(storage).Read(player.AccountId, player.CharacterId)
+            ?? throw new InvalidDataException("missing owned character on leave");
+        storage.WriteSave(key, player.LocatedSave(current));
+    }
+
+    public IReadOnlyList<WorldDelivery> ExpireDisconnected(double time)
+    {
+        var deliveries = new List<WorldDelivery>();
+        foreach (var (player, expiry) in disconnectDeadlines.ToArray())
+        {
+            if (expiry > time) continue;
+            try { SaveSession(player); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                disconnectDeadlines[player] = time + 1;
+                Console.Error.WriteLine($"Disconnect save failed for character {player.CharacterId}: {error.Message}");
+                continue;
+            }
+            deliveries.AddRange(Leave(player));
+        }
+        return deliveries;
     }
 
     public IReadOnlyList<WorldDelivery> Leave(OnlinePlayer player)
@@ -81,6 +150,7 @@ public sealed class OnlineGame
         var deliveries = new List<WorldDelivery>();
         movement.RemoveFromSight(player, Players, deliveries);
         Combat.World.Leave(player);
+        disconnectDeadlines.Remove(player);
         online.Remove(player.CharacterId);
         player.Detach();
         player.AutoId = 0;
@@ -99,10 +169,13 @@ public sealed class OnlineGame
     }
 
     public IReadOnlyList<WorldDelivery> Transfer(OnlinePlayer player, ushort scene, Vec3F point,
-        byte[] currentSave, Action<byte[]> persist, double sight)
+        byte[] currentSave, Action<byte[]> persist, double sight, byte? targetLine = null)
     {
-        if (!Registered(player) || (Combat.World.Maps is { } maps && !maps.Available(scene))) return [];
-        var navigation = Combat.World.Enter(scene, player.GzsIndex);
+        byte line = targetLine ?? checked((byte)player.GzsIndex);
+        if (!Registered(player) || !MaySelect(line, scene, checked((byte)player.GzsIndex)) ||
+            !float.IsFinite(point.X) || !float.IsFinite(point.Y) || !float.IsFinite(point.Z) ||
+            (Combat.World.Maps is { } maps && !maps.Available(scene))) return [];
+        var navigation = Combat.World.Enter(scene, line);
         ulong area = 0;
         if (navigation != null)
         {
@@ -111,9 +184,9 @@ public sealed class OnlineGame
             point = WorldMaps.Position(placement);
             area = placement.NavigationId;
         }
-        var destination = scenes?.Invoke(scene, checked((byte)player.GzsIndex));
+        var destination = scenes?.Invoke(scene, line);
         int actor = Combat.World.Allocate();
-        try { player.Transfer(destination, scene, point, currentSave, persist); }
+        try { player.Transfer(destination, scene, point, currentSave, persist, line); }
         catch
         {
             Combat.World.Release(actor);
@@ -136,12 +209,42 @@ public sealed class OnlineGame
         return deliveries;
     }
 
+    public bool MaySelect(byte line, ushort map, byte storedLine) =>
+        Lines?.Allows(line, map) ?? (line != 0 && line == storedLine);
+
+    public LineKey? Home(OnlinePlayer player) => residence.TryGetValue(player.CharacterId, out var binding)
+        ? Lines?.Key(binding.HomeLine) : null;
+
+    public bool SetGuild(OnlinePlayer player, ulong? guild, LineKey? line = null)
+    {
+        if (!Registered(player) || !residence.TryGetValue(player.CharacterId, out var binding) ||
+            (guild != null && (guild == 0 || line == null || Home(player) != line))) return false;
+        residence[player.CharacterId] = (binding.HomeLine, guild);
+        return true;
+    }
+
+    public IReadOnlyList<WorldDelivery> Travel(OnlinePlayer player, int ruleId, double sight, bool changeHome = false)
+    {
+        if (!Registered(player) || Lines?.Route(ruleId) is not { } rule || player.CombatHealth <= 0 ||
+            rule.SourceLine != player.GzsIndex || rule.SourceMap != player.SceneId ||
+            Vec3F.DistanceXZ(player.Position, rule.Entrance) > rule.Radius ||
+            !residence.TryGetValue(player.CharacterId, out var binding) || (changeHome && binding.Guild != null))
+            return [];
+        string key = player.CharacterId.ToString();
+        byte[] current = storage.ReadSave(key) ?? throw new InvalidDataException("missing owned character");
+        var deliveries = Transfer(player, rule.TargetMap, rule.Landing, current,
+            updated => storage.WriteSave(key, updated), sight, rule.TargetLine);
+        if (changeHome && deliveries.Count != 0) residence[player.CharacterId] = (rule.TargetLine, null);
+        return deliveries;
+    }
+
     public IReadOnlyList<WorldDelivery> Step(double time, double sight, GameplayRuntime? gameplay = null)
     {
         long frame = checked((long)Math.Floor(time * 1000 / WorldClock.StepMs));
         if (frame <= lastFrame) return [];
         lastFrame = frame;
         var deliveries = new List<WorldDelivery>();
+        deliveries.AddRange(ExpireDisconnected(time));
         if (gameplay != null)
         {
             gameplay.Tick(time);

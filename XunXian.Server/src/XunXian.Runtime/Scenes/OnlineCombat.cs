@@ -17,6 +17,7 @@ public sealed partial class OnlineCombat
     private readonly Func<int, int> draw;
     private readonly Dictionary<(ulong CharacterId, int SkillId), long> cooldownUntilMs = [];
     public OnlineWorld World { get; } = new();
+    internal Func<OnlinePlayer, OnlinePlayer, bool>? Hostile { get; set; }
     private IReadOnlyList<OnlineNpc> npcs => World.Npcs;
     public OnlineCombat(
         FieldCombatEngine? fieldEngine,

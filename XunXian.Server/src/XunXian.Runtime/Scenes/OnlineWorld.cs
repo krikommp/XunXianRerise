@@ -50,6 +50,13 @@ public sealed class OnlineWorld
         Release(player.AutoId);
     }
 
+    internal void ResetObserver(OnlinePlayer player)
+    {
+        foreach (var npc in npcs) npc.Observers.Remove(player.AutoId);
+        player.KnownNpcs.Clear();
+        player.OpenLootTargetId = 0;
+    }
+
     public void Release(int id)
     {
         if (!allocated.Remove(id)) return;

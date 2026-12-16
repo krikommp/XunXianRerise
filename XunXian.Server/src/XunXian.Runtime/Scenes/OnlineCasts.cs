@@ -56,6 +56,8 @@ public sealed partial class OnlineCombat
 
         var targetPeer = peers.FirstOrDefault(p => p.AutoId == request.TargetId && p != peer && p.InWorld &&
             p.SharesScene(peer) && p.CombatHealth > 0 && Vec3F.DistanceXZ(peer.Position, p.Position) <= sight);
+        if (targetPeer != null && Hostile?.Invoke(peer, targetPeer) == false)
+            return RejectSkill(peer, request.SkillId, "friendly target");
         var npc = FindVisibleNpc(peer, request.TargetId, sight);
         if (npc is { Attackable: false }) return RejectSkill(peer, request.SkillId, "non-combat target");
         Target? target = targetPeer != null || npc != null ? new(targetPeer, npc) : null;

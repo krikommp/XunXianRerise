@@ -39,12 +39,16 @@ public sealed class GatewayPacketHandlers
         Social = new SocialPacketHandler();
     }
 
-    public IReadOnlyList<OutboundDelivery> Tick(double now, double sight, GameplayRuntime? gameplay = null) =>
-        Deliver(Game.Step(now, sight, gameplay));
+    public IReadOnlyList<OutboundDelivery> Tick(IReadOnlyCollection<GatewayPeerSession> peers, double now, double sight,
+        GameplayRuntime? gameplay = null) => Deliver(Game.Step(now, sight, gameplay), peers);
 
-    internal static OutboundDelivery[] Deliver(IEnumerable<WorldDelivery> deliveries) =>
-        deliveries.Where(d => d.Target is GatewayPeerSession)
-            .Select(d => new OutboundDelivery((GatewayPeerSession)d.Target, 0, d.Message)).ToArray();
+    internal static OutboundDelivery[] Deliver(IEnumerable<WorldDelivery> deliveries, IReadOnlyCollection<GatewayPeerSession> peers)
+    {
+        var connections = peers.Where(p => !p.Replaced && (!p.Player.InWorld || p.InWorld))
+            .GroupBy(p => p.Player).ToDictionary(g => g.Key, g => g.First());
+        return deliveries.Where(d => connections.ContainsKey(d.Target))
+            .Select(d => new OutboundDelivery(connections[d.Target], 0, d.Message)).ToArray();
+    }
 
     public IReadOnlyList<OutboundDelivery> DispatchChannel(
         GatewayPeerSession session,
@@ -60,21 +64,22 @@ public sealed class GatewayPacketHandlers
     internal IReadOnlyList<OutboundDelivery> Dispatch(GatewayPeerSession session, IClientRequest? request,
         IReadOnlyCollection<GatewayPeerSession> allPeers, double sightRadius)
     {
+        if (session.Replaced || (request is not ILobbyRequest && !session.InWorld)) return [];
         try
         {
             return request switch
             {
                 ILobbyRequest lobbyRequest => lobby.HandleGmsMessage(session, lobbyRequest, allPeers, sightRadius),
                 PrivateChatMessage chat => Social.HandlePrivateChat(session, chat, allPeers),
-                SelectTarget target => Deliver(Game.SelectTarget(session, target.TargetId, sightRadius)),
-                ChangeMoveMethod move => Deliver(Game.ChangeMoveMethod(session, move.Method, sightRadius)),
-                WorldSkillTaskCommand skill => Deliver(Game.Cast(session, new(skill.SkillId, skill.TargetId), sightRadius)),
-                WorldTaskCommand task => Deliver(Game.Move(session, new(task.StartsMovement, task.StopsMovement,
-                    new(task.X, task.Y, task.Z), task.AreaId, task.Predicted), sightRadius)),
-                OpenLoot loot => Deliver(Game.OpenLoot(session, loot.TargetId)),
-                TakeAllLoot => Deliver(Game.TakeLoot(session)),
-                ReviveAtPortal => Deliver(Game.Revive(session, sightRadius)),
-                CancelState cancel => Deliver(Game.CancelState(session, cancel.Serial)),
+                SelectTarget target => Deliver(Game.SelectTarget(session.Player, target.TargetId, sightRadius), allPeers),
+                ChangeMoveMethod move => Deliver(Game.ChangeMoveMethod(session.Player, move.Method, sightRadius), allPeers),
+                WorldSkillTaskCommand skill => Deliver(Game.Cast(session.Player, new(skill.SkillId, skill.TargetId), sightRadius), allPeers),
+                WorldTaskCommand task => Deliver(Game.Move(session.Player, new(task.StartsMovement, task.StopsMovement,
+                    new(task.X, task.Y, task.Z), task.AreaId, task.Predicted), sightRadius), allPeers),
+                OpenLoot loot => Deliver(Game.OpenLoot(session.Player, loot.TargetId), allPeers),
+                TakeAllLoot => Deliver(Game.TakeLoot(session.Player), allPeers),
+                ReviveAtPortal => Deliver(Game.Revive(session.Player, sightRadius), allPeers),
+                CancelState cancel => Deliver(Game.CancelState(session.Player, cancel.Serial), allPeers),
                 MoveItem item => InventoryQuest.HandleMoveOrEquip(session, item.Source, item.Destination, allPeers, sightRadius),
                 ToggleAvatar avatar => InventoryQuest.HandleAvatarToggle(session, avatar.FlagIndex, allPeers, sightRadius),
                 UseItem item => InventoryQuest.HandleItemUse(session, item.Position),

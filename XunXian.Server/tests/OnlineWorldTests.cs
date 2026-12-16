@@ -1,6 +1,7 @@
 using XunXian.Gameplay.Inventory;
 using XunXian.Resources.Tables;
 using XunXian.Gateway.Server;
+using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Session;
 using XunXian.Protocol;
 using XunXian.Gateway.Transport;
@@ -259,29 +260,30 @@ static class OnlineWorldTests
         {
             GatewayCharacters.Seed(server.ControlPlane, $"hero{peer.AccountId}", peer.CharacterId, 10, 10);
             peer.AccountId = OfflineCharacters.AccountId($"hero{peer.AccountId}");
-            Check.True(server.Handlers.Game.Enter(peer, server.ControlPlane.ReadSave(peer.CharacterId.ToString())!, 5) != null);
+            peer.Player.UsesNativeWorldFeatures = peer.OriginalClient;
+            Check.True(server.Handlers.Game.Enter(peer.Player, server.ControlPlane.ReadSave(peer.CharacterId.ToString())!, 5) != null);
         }
-        server.Handlers.Tick(now, 5);
+        server.Handlers.Tick(peers, now, 5);
         var a = peers[0];
         var b = peers[1];
         var route = NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs,
             NativeAppCodecs.EncodeWorldMove(20, 0, 10, npc.NavId));
         var move = server.Handlers.DispatchChannel(a, 0, route, peers, 5);
         Check.True(move.Any(d => d.Target == a && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x81));
-        server.Handlers.Tick(++now, 5);
+        server.Handlers.Tick(peers, ++now, 5);
         Check.True(a.Position.X > 10 && a.Position.X < 20);
         now += 2;
-        server.Handlers.Tick(now, 5);
+        server.Handlers.Tick(peers, now, 5);
         Check.Equal(new Vec3F(20, 70, 10), a.Position);
         Check.True(!npc.Observers.Contains(a.AutoId) && npc.Observers.Contains(b.AutoId));
         var back = NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs,
             NativeAppCodecs.EncodeWorldMove(10, 0, 10, npc.NavId));
         server.Handlers.DispatchChannel(a, 0, back, peers, 5);
-        var entered = server.Handlers.Tick(++now, 5);
+        var entered = server.Handlers.Tick(peers, ++now, 5);
         Check.True(entered.Any(d => d.Target == b && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0xB4));
         Check.True(server.SightSync.Sees(a.CharacterId, b.AutoId) && server.SightSync.Sees(b.CharacterId, a.AutoId));
         Check.Equal(2, npc.Observers.Count);
-        server.Handlers.Tick(++now, 5);
+        server.Handlers.Tick(peers, ++now, 5);
         Check.True(a.Walk == null);
     }
 
@@ -329,15 +331,15 @@ static class OnlineWorldTests
             var createdSave = new OfflineCharacters(server.ControlPlane).Read(OfflineCharacters.AccountId(account), id);
             Check.True(createdSave != null);
             Check.Equal(account, peer.CharacterName);
-            Check.Equal(4, peer.Appearance.Model);
-            Check.Equal(3, peer.Appearance.Career);
+            Check.Equal(4, peer.Player.Appearance.Model);
+            Check.Equal(3, peer.Player.Appearance.Career);
             Send(NativeAppCodecs.EncodeGmsSelectCharReq((long)id));
             Send([0x08, 1]);
             Send(NativeAppCodecs.EncodeGmsStartGameReq());
             Send(NativeAppCodecs.EncodeGmsConfirmStartReq(peer.PendingStartTransactionId));
             Check.True(peer.InWorld);
             Check.Equal(300, peer.SceneId);
-            Check.True(peer.Navigation != null && peer.AreaId != 0);
+            Check.True(peer.Player.Navigation != null && peer.AreaId != 0);
         }
         Check.True(server.SightSync.Sees(clients[0].CharacterId, clients[1].AutoId) &&
             server.SightSync.Sees(clients[1].CharacterId, clients[0].AutoId));
@@ -353,22 +355,23 @@ static class OnlineWorldTests
             Check.Equal(target.Level, (int)create[9]);
             Check.True(target.Observers.Contains(client.AutoId));
         }
-        Check.True(!combat.TickWorldCombat(clients, 9.1).Any(d => NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0xB4));
-        clients[1].Position = new(target.Position.X + 100, target.Position.Y, target.Position.Z);
-        var leave = combat.TickWorldCombat(clients, 9.2);
-        Check.True(leave.Any(d => d.Target == clients[1] && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x80 &&
+        var players = clients.Select(c => c.Player).ToArray();
+        Check.True(!combat.TickWorldCombat(players, 9.1).Any(d => NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0xB4));
+        clients[1].Player.Position = new(target.Position.X + 100, target.Position.Y, target.Position.Z);
+        var leave = combat.TickWorldCombat(players, 9.2);
+        Check.True(leave.Any(d => d.Target == clients[1].Player && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x80 &&
             BinaryPrimitives.ReadUInt16LittleEndian(NativeAppCodecs.EncodeServerMessage(d.Message).AsSpan(2)) == target.ObjectId));
         Check.Equal(1, target.Observers.Count);
-        clients[1].Position = target.Position;
-        combat.TickWorldCombat(clients, 9.3);
+        clients[1].Player.Position = target.Position;
+        combat.TickWorldCombat(players, 9.3);
         Check.Equal(2, target.Observers.Count);
         world.Defeat(target, 10);
         Check.True(!target.Alive);
-        var removed = combat.TickWorldCombat(clients, 10 + target.RespawnSeconds - .01);
+        var removed = combat.TickWorldCombat(players, 10 + target.RespawnSeconds - .01);
         Check.Equal(2, removed.Count(d => NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x80 &&
             BinaryPrimitives.ReadUInt16LittleEndian(NativeAppCodecs.EncodeServerMessage(d.Message).AsSpan(2)) == target.ObjectId));
         Check.True(!world.Npcs.Any(n => n.Line == 1 && n.Spawn!.Source == target.Spawn!.Source && n.Alive));
-        var created = combat.TickWorldCombat(clients, 10 + target.RespawnSeconds);
+        var created = combat.TickWorldCombat(players, 10 + target.RespawnSeconds);
         var spawned = world.Npcs.Single(n => n.Line == 1 && n.Spawn!.Source == target.Spawn!.Source && n.Alive);
         Check.Equal(target.Actor.Generation + 1, spawned.Actor.Generation);
         Check.True(spawned.ObjectId != target.ObjectId);

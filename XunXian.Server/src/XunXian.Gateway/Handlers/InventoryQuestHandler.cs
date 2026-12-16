@@ -37,19 +37,19 @@ public sealed class InventoryQuestHandler
         if (tableRowLookup == null) return [];
         if (isEquip)
         {
-            var prevEq = session.VisibleEquipment.ToArray();
+            var prevEq = session.Player.VisibleEquipment.ToArray();
             var eqMove = EquipmentRuntime.MoveSavedEquipment(tableRowLookup, save, source, destination);
             if (eqMove == null) return [];
 
             WriteSave(session, eqMove.Blob);
-            session.VisibleEquipment = EquipmentAppearance.PlayerEquipmentAppearance(
-                tableRowLookup, eqMove.Blob, session.Appearance.Model & 0xffff);
+            session.Player.VisibleEquipment = EquipmentAppearance.PlayerEquipmentAppearance(
+                tableRowLookup, eqMove.Blob, session.Player.Appearance.Model & 0xffff);
 
             var deliveries = new List<OutboundDelivery>
             {
                 new(session, 0, new InventoryRelocate(source, eqMove.Destination))
             };
-            BroadcastEquipmentChanges(session, prevEq, session.VisibleEquipment, allPeers, sightRadius, deliveries);
+            BroadcastEquipmentChanges(session, prevEq, session.Player.VisibleEquipment, allPeers, sightRadius, deliveries);
             return deliveries;
         }
 
@@ -80,11 +80,11 @@ public sealed class InventoryQuestHandler
         var updated = SavedPlayerState.UpdateBitFlags(save, new Dictionary<int, bool> { [flagIndex] = newState });
         WriteSave(session, updated);
 
-        var prevEq = session.VisibleEquipment.ToArray();
+        var prevEq = session.Player.VisibleEquipment.ToArray();
         if (tableRowLookup != null)
         {
-            session.VisibleEquipment = EquipmentAppearance.PlayerEquipmentAppearance(
-                tableRowLookup, updated, session.Appearance.Model & 0xffff);
+            session.Player.VisibleEquipment = EquipmentAppearance.PlayerEquipmentAppearance(
+                tableRowLookup, updated, session.Player.Appearance.Model & 0xffff);
         }
 
         var deliveries = new List<OutboundDelivery>
@@ -93,7 +93,7 @@ public sealed class InventoryQuestHandler
         };
         if (tableRowLookup != null)
         {
-            BroadcastEquipmentChanges(session, prevEq, session.VisibleEquipment, allPeers, sightRadius, deliveries, forceSlot0: true);
+            BroadcastEquipmentChanges(session, prevEq, session.Player.VisibleEquipment, allPeers, sightRadius, deliveries, forceSlot0: true);
         }
         return deliveries;
     }

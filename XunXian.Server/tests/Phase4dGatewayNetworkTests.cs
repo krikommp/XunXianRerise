@@ -102,9 +102,9 @@ static class Phase4dGatewayNetworkTests
     [Test]
     static void local_line_routes_to_world() => RunUdpEndToEndAsync(true).GetAwaiter().GetResult();
 
-    static async Task<uint> EnterLine(int worldPort)
+    static async Task<LineTicket> EnterLine(int worldPort, LineTickets tickets)
     {
-        using var line = new LocalLineHost(0,worldPort);
+        using var line = new LocalLineHost(0, worldPort, tickets, 1);
         using var udp = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,0));
         udp.Connect(System.Net.IPAddress.Loopback,line.Port);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -135,11 +135,13 @@ static class Phase4dGatewayNetworkTests
         Check.True(stream.Transform(probe.AsSpan(7),true).SequenceEqual(LineProtocol.EncodeVersionProbe(LineProtocol.LocalVersion)));
         var ticket=stream.Transform((await Receive()).AsSpan(7),true);
         uint id=System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(ticket.AsSpan(11));
-        Check.True(ticket.SequenceEqual(LineProtocol.TicketPlain(id,"127.0.0.1",(ushort)worldPort)));
+        uint token = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(ticket.AsSpan(7));
+        var decoded = new LineTicket(id, System.Net.IPAddress.Loopback, (ushort)worldPort, token);
+        Check.True(ticket.SequenceEqual(LineProtocol.EncodeTicket(decoded)));
         byte[] uplink = LineProtocol.Frame([0x86, 0xb4, 0x12]);
         udp.Send(uplink);
         Check.True((await Receive()).AsSpan(1).SequenceEqual(new byte[] { 0x85, 0xb4, 0x12, 1, 1, 0, 1, 0, 0 }));
-        return id;
+        return decoded;
     }
 
     static async Task RunUdpEndToEndAsync(bool throughLine=false)
@@ -152,15 +154,23 @@ static class Phase4dGatewayNetworkTests
             GatewayCharacters.Seed(plane, "beta02", 101002);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene"), new SceneTemplate(1, 1, 20), 1);
             var server = new NativeGatewayServer(plane, scene);
+            var tickets = throughLine ? new LineTickets() : null;
             await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0)
             {
                 SightRadius = 20.0,
+                Tickets = tickets
             };
             host.Start();
 
             await using var c1 = new NativeGatewayClient("127.0.0.1", host.BoundPort);
             await using var c2 = new NativeGatewayClient("127.0.0.1", host.BoundPort);
-            if (throughLine) await c1.ConnectAsync(clientId: await EnterLine(host.BoundPort),routePassword:0);
+            if (tickets != null)
+            {
+                var ticket = await EnterLine(host.BoundPort, tickets);
+                await c1.ConnectAsync(clientId: ticket.ClientId, routePassword: ticket.RoutePassword);
+                Check.Equal((byte)1, server.Sessions[c1.ServerSlot].RoutedLine!.Value);
+                Check.True(!tickets.TryUse(ticket.ClientId, ticket.RoutePassword, ticket.Address, Environment.TickCount64, out _));
+            }
             else await c1.ConnectAsync(clientId: 11);
             await c2.ConnectAsync(clientId: 22);
 

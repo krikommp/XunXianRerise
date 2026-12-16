@@ -31,8 +31,23 @@ public sealed class OfflineCharacters(OfflineControlPlane plane)
     {
         ulong allocated = checked(account + 100000);
         if (Read(account, allocated) != null) return allocated;
-        foreach (var key in plane.CharacterKeys().Order(StringComparer.Ordinal))
-            if (ulong.TryParse(key, out var id) && Read(account, id) != null) return id;
-        return allocated;
+        return Owned(account).FirstOrDefault(allocated);
+    }
+
+    public ulong[] Owned(ulong account) => plane.CharacterKeys().Order(StringComparer.Ordinal)
+        .Select(key => ulong.TryParse(key, out var id) ? id : 0)
+        .Where(id => id != 0 && Read(account, id) != null).ToArray();
+
+    public ulong? Allocate(ulong account)
+    {
+        if (Owned(account).Length >= 5) return null;
+        ulong id = checked(account + 100000);
+        if (id != 0 && plane.ReadSave(id.ToString()) == null) return id;
+        for (int attempt = 0; attempt < int.MaxValue; attempt++)
+        {
+            ulong candidate = AccountId($"{account}/{attempt}");
+            if (plane.ReadSave(candidate.ToString()) == null) return candidate;
+        }
+        throw new InvalidOperationException("character identifiers exhausted");
     }
 }

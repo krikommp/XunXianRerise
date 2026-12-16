@@ -8,12 +8,13 @@ public sealed record GatewayOptions(
     string? DpkPath,
     ushort? SceneId,
     double SightRadius,
-    bool ShowHelp, int[]? LinePorts = null, string? SceneNavigationPath = null, int ServerType = 0, string? SceneRoot = null);
+    bool ShowHelp, int[]? LinePorts = null, string? SceneNavigationPath = null, int ServerType = 0, string? SceneRoot = null,
+    string? WorldLinesPath = null, double ReconnectSeconds = 60);
 
 public static partial class GatewayRunner
 {
     public const string Usage =
-        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--scene-navigation <area-dir>] [--server-type <type>] [--sight-radius 60] [--scenes <scn-dir>]";
+        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--world-lines <json>] [--reconnect-seconds 60] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--scene-navigation <area-dir>] [--server-type <type>] [--sight-radius 60] [--scenes <scn-dir>]";
 
     public static GatewayOptions ParseOptions(string[] args)
     {
@@ -27,6 +28,8 @@ public static partial class GatewayRunner
         string? sceneNavigationPath = null;
         int serverType = 0;
         string? sceneRoot = null;
+        string? worldLines = null;
+        double reconnectSeconds = 60;
         double sightRadius = 60.0;
         bool showHelp = false;
 
@@ -53,6 +56,14 @@ public static partial class GatewayRunner
                     break;
                 case "--world" when i + 1 < args.Length:
                     worldRoot = args[++i];
+                    break;
+                case "--world-lines" when i + 1 < args.Length:
+                    worldLines = args[++i];
+                    break;
+                case "--reconnect-seconds" when i + 1 < args.Length:
+                    if (!double.TryParse(args[++i], System.Globalization.CultureInfo.InvariantCulture, out reconnectSeconds) ||
+                        !double.IsFinite(reconnectSeconds) || reconnectSeconds < 0)
+                        throw new ArgumentException("invalid --reconnect-seconds");
                     break;
                 case "--dpk" when i + 1 < args.Length:
                     dpkPath = args[++i];
@@ -85,7 +96,7 @@ public static partial class GatewayRunner
         if (sceneNavigationPath != null && !sceneId.HasValue)
             throw new ArgumentException("--scene-navigation requires --scene-id");
         return new GatewayOptions(host, port, saveDir, worldRoot, dpkPath, sceneId, sightRadius, showHelp,
-            lines.ToArray(), sceneNavigationPath, serverType, sceneRoot);
+            lines.ToArray(), sceneNavigationPath, serverType, sceneRoot, worldLines, reconnectSeconds);
     }
 
 }
