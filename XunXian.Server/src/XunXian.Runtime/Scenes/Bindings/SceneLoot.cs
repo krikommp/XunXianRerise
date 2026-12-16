@@ -1,6 +1,8 @@
+using XunXian.Protocol;
+
 namespace Server;
 
-public sealed record LootReceipt(string Result,byte[][] Packets);
+public sealed record LootReceipt(string Result,ServerMessage[] Messages);
 
 public sealed partial class SceneRefreshObjects
 {
@@ -68,19 +70,19 @@ public sealed partial class SavedScene
         double now,long unixTime,LootRange? range,int availablePackets,ResourceCatalog catalog)
     {
         Check(member);
-        byte[][] packets=[];
+        ServerMessage[] messages=[];
         byte[] Prepare(byte[] save)
         {
             var drop=Refresh.OpenLoot(target,member.Id,now,world.LootPosition(member),range,save,catalog)
                 ?? throw new InvalidDataException("loot_unavailable");
             var grant=LootGrant.Prepare(catalog,save,unixTime,target,drop.Items,drop.Quest!=null);
-            if(grant.Packets.Length>availablePackets) throw new InvalidDataException("loot_capacity");
-            packets=grant.Packets;
+            if(grant.Messages.Length>availablePackets) throw new InvalidDataException("loot_capacity");
+            messages=grant.Messages;
             return grant.Save;
         }
         string result=world.EditSave(member.Id,member.Generation,revision,operation,$"loot {target}",appendDelta:Prepare);
-        if(!result.StartsWith("OK ",StringComparison.Ordinal) || packets.Length==0) return new(result,[]);
+        if(!result.StartsWith("OK ",StringComparison.Ordinal) || messages.Length==0) return new(result,[]);
         Refresh.ClearDrop(target,now);
-        return new(result,packets);
+        return new(result,messages);
     }
 }

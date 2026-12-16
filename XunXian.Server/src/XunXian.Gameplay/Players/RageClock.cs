@@ -1,3 +1,5 @@
+using XunXian.Protocol;
+
 namespace Server;
 
 // One clock per entry. The owner commits each change before advancing the corresponding deadline.
@@ -38,7 +40,7 @@ public sealed class RageClock
     }
 }
 
-public sealed record RageChange(byte[] Save, byte[]? Attribute, byte[]? Broadcast)
+public sealed record RageChange(byte[] Save, PlayerAttribute? Attribute, ActorRatio? Broadcast)
 {
     // Null means retry the same deadline when capacity is available.
     public static RageChange? Apply(byte[] save, ushort actor, long delta, int availablePackets)
@@ -52,6 +54,6 @@ public sealed record RageChange(byte[] Save, byte[]? Attribute, byte[]? Broadcas
         if (availablePackets < 2) return null;
         var updated = SavedPlayerState.UpdateAttributes(save,new Dictionary<int,int>{{9,after}});
         ushort ratio = (ushort)(after * 100L / Math.Max(1,cap));
-        return new(updated,RecoveryPackets.Attribute(9,after),RecoveryPackets.Ratio(actor,10,ratio));
+        return new(updated,new PlayerAttribute(9,after),new ActorRatio(actor,10,ratio));
     }
 }

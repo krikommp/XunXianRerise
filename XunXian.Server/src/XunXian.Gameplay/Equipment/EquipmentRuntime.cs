@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using System.Globalization;
 
 namespace Server;
@@ -78,15 +79,15 @@ public static class EquipmentRuntime
 
         List<InventoryUnit> updates = [from.At(destination)];
         if (target != null) updates.Add(target.At(source));
-        List<byte[]> packets = [InventoryRuntime.EncodeInventoryMove(source, destination)];
+        List<ServerMessage> messages = [new InventoryRelocate(source, destination)];
         // Bind only the incoming item, including a reverse swap from the equipment box.
         int incoming = fromEquipment ? 1 : 0;
         if (incoming < updates.Count && !updates[incoming].Bound && Optional(cells[ItemColumns.Binding]) == 1)
         {
             updates[incoming] = updates[incoming].Bind();
-            packets.Add([0x71, 0xcc, 6, (byte)slot, (byte)(slot >> 8), 5, 1, 0, 0, 0]);
+            messages.Add(new InventoryBound(slot));
         }
-        return new(SavedInventory.Update(save, updates), packets.ToArray(), destination);
+        return new(SavedInventory.Update(save, updates), messages.ToArray(), destination);
     }
 
     public static Dictionary<int, int> FlatEquipmentAttributes(Func<int, int, IReadOnlyList<string>?> row, byte[] save)

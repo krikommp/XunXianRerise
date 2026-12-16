@@ -1,6 +1,8 @@
+using XunXian.Protocol;
+
 namespace Server;
 
-public sealed record InventoryMove(IReadOnlyDictionary<ulong, InventoryUnit> Units, byte[][] Packets);
+public sealed record InventoryMove(IReadOnlyDictionary<ulong, InventoryUnit> Units, ServerMessage[] Messages);
 
 public static class InventoryRuntime
 {
@@ -55,30 +57,20 @@ public static class InventoryRuntime
                 ushort total = checked((ushort)(to.Quantity + transferred));
                 ushort remaining = (ushort)(from.Quantity - transferred);
                 updated[to.Id] = to.WithQuantity(total);
-                var targetPacket = EncodeQuantity(updated[to.Id]);
+                var targetChange = new InventoryQuantity(destination, total);
                 if (remaining == 0)
                 {
                     updated.Remove(from.Id);
-                    return new(updated, [targetPacket, Packet(1, source)]);
+                    return new(updated, [targetChange, new InventoryRemove(source)]);
                 }
                 updated[from.Id] = from.WithQuantity(remaining);
-                return new(updated, [targetPacket, EncodeQuantity(updated[from.Id])]);
+                return new(updated, [targetChange, new InventoryQuantity(source, remaining)]);
             }
         }
 
         // A full matching stack also falls through to a swap.
         updated[from.Id] = from.At(destination);
         if (to != null) updated[to.Id] = to.At(source);
-        return new(updated, [EncodeInventoryMove(source, destination)]);
-    }
-
-    public static byte[] EncodeInventoryMove(ushort source, ushort destination) => Packet(3, source, destination);
-
-    internal static byte[] EncodeQuantity(InventoryUnit unit) => Packet(2, unit.Position, unit.Quantity);
-
-    static byte[] Packet(byte operation, ushort position, ushort? value = null)
-    {
-        byte[] header = [0x71, 0xcc, operation, (byte)position, (byte)(position >> 8)];
-        return value is ushort v ? [.. header, (byte)v, (byte)(v >> 8)] : header;
+        return new(updated, [new InventoryRelocate(source, destination)]);
     }
 }

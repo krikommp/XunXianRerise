@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 namespace Server;
 
 // Golden bytes from AST-selected TrialCombat.recover (trial_combat.py), its original
@@ -64,9 +65,9 @@ static class RecoveryParityTests
             Rules, fighting, guarding, idle, hpBonus, manaBonus);
         // The original codec replaces the final FF with the delta and a new FF.
         Check.Equal(input[..^2] + suffix, Convert.ToHexString(result.Save), "save");
-        Check.Equal(packets.Length, result.Packets.Length, "packet count");
+        Check.Equal(packets.Length, result.Messages.Length, "packet count");
         for (int i = 0; i < packets.Length; i++)
-            Check.Equal(packets[i], Convert.ToHexString(result.Packets[i]), $"packet {i}");
+            Check.Equal(packets[i], Convert.ToHexString(WorldNoticeCodec.Encode(result.Messages[i])), $"packet {i}");
     }
 
     [Test]

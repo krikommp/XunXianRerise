@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using XunXian.Gameplay.Skills;
 using XunXian.Runtime.Combat;
 
@@ -111,14 +112,14 @@ public sealed class OnlineWorld
             Maps!.WithinLootRange(npc, player, save, false) ? npc : null;
     }
 
-    public byte[][] Collect(OnlinePlayer player, int id, byte[] save, Action<byte[]> write, double now)
+    public ServerMessage[] Collect(OnlinePlayer player, int id, byte[] save, Action<byte[]> write, double now)
     {
         if (OpenLoot(player, id, save) is not {} npc) return [];
         var grant = Maps!.PrepareLoot(npc, save);
         write(grant.Save);
         npc.Drops = [];
         instances[(npc.SceneId, npc.Line)].Objects.ClearDrop(npc.Spawn.Id, now);
-        return grant.Packets;
+        return grant.Messages;
     }
 
     public void Tick(double now, Func<int,int,IEnumerable<NpcFreePosition>> players)

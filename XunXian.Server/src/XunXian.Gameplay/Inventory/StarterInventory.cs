@@ -59,9 +59,6 @@ public static class StarterInventory
         uint createdTimestamp) =>
         Server.InventoryUnit.Create(templateId, itemId, position, wear, maxWear, quantity, flags, createdTimestamp).Raw.ToArray();
 
-    public static byte[] EncodeItemAdd(ReadOnlySpan<byte> unit) =>
-        Server.GiftPackets.Add(new Server.InventoryUnit(unit));
-
     public static Dictionary<int, int> InitialPlayerAttributes(LoadedTableRow model, LoadedTableRow career, int careerId)
     {
         ArgumentNullException.ThrowIfNull(model);

@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using System.Buffers.Binary;
 using System.Text;
 using Server;
@@ -30,7 +31,7 @@ public static class GatewayWorldEntry
     public const int PlayerAttributeTable = 22;
 
     public static byte[] EncodePlayerAttribute(ushort index, int value) =>
-        RecoveryPackets.Attribute(index, value);
+        WorldNoticeCodec.Encode(new PlayerAttribute(index, value));
 
     public static byte[] EncodePlayerBitFlag(ushort index, bool enabled)
     {
@@ -253,16 +254,8 @@ public static class GatewayWorldEntry
         return frame;
     }
 
-    public static byte[] EncodeCooldown(bool active, ushort group, uint duration = 1, uint remaining = 1)
-    {
-        var buf = new byte[13];
-        buf[0] = 0x71; buf[1] = 0xBF;
-        buf[2] = active ? (byte)1 : (byte)0;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), group);
-        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(5, 4), active ? duration : 0u);
-        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(9, 4), active ? remaining : 0u);
-        return buf;
-    }
+    public static byte[] EncodeCooldown(bool active, ushort group, uint duration = 1, uint remaining = 1) =>
+        WorldNoticeCodec.Encode(new SkillCooldown(active, group, duration, remaining));
 
     public static byte[] EncodeCombatValue(ushort targetAutoId, uint amount, byte kind)
     {
@@ -275,7 +268,7 @@ public static class GatewayWorldEntry
     }
 
     public static byte[] EncodeHealthRatio(ushort targetAutoId, ushort ratio) =>
-        RecoveryPackets.Ratio(targetAutoId, 8, ratio);
+        WorldNoticeCodec.Encode(new ActorRatio(targetAutoId, 8, ratio));
 
     public static byte[] EncodeCharacterDeath(ushort targetAutoId)
     {
@@ -354,7 +347,7 @@ public static class GatewayWorldEntry
     }
 
     public static byte[] EncodeItemMove(ushort source, ushort destination) =>
-        InventoryRuntime.EncodeInventoryMove(source, destination);
+        WorldNoticeCodec.Encode(new InventoryRelocate(source, destination));
 
     public static byte[] EncodeItemUnlock(ushort position, byte code = 0xFF)
     {

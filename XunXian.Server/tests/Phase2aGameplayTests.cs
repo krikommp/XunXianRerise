@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using System.Text;
 using XunXian.Gameplay.Inventory;
 using XunXian.Gameplay.Skills;
@@ -82,7 +83,7 @@ static class Phase2aGameplayTests
             Check.Equal(12, plan.BoxCapacities1To10[4]);
 
             var unit = StarterInventory.PackStarterItemUnit(5001, 123456UL, 1810, 100, 100, 1, 8, 0);
-            var pkt = StarterInventory.EncodeItemAdd(unit);
+            var pkt = WorldNoticeCodec.Encode(new InventoryAdd(new InventoryUnit(unit)));
             Check.Equal(127, pkt.Length);
         }
         finally

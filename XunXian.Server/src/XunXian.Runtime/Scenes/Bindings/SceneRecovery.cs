@@ -9,6 +9,6 @@ public sealed partial class SavedScene
         Check(member);
         var edit = new RecoveryEdit(actor,previous,second,rules,fighting,guarding,idle,hpBonus,manaBonus);
         var result = world.EditSave(member.Id,member.Generation,revision,operation,edit.Command,recovery:edit);
-        return new(result,result.StartsWith("OK ",StringComparison.Ordinal) ? edit.Packets : []);
+        return new(result,result.StartsWith("OK ",StringComparison.Ordinal) ? edit.Messages : []);
     }
 }

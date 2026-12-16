@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+using XunXian.Protocol;
 using Server;
 using XunXian.Gameplay.Inventory;
 using XunXian.Persistence;
@@ -19,7 +19,7 @@ public sealed record PendingItemUse(
     int ExperienceGrant = 0,
     int ActingSkill = 0);
 
-public sealed record ItemUseFinishResult(byte[] SaveBlob, IReadOnlyList<byte[]> Packets);
+public sealed record ItemUseFinishResult(byte[] SaveBlob, IReadOnlyList<ServerMessage> Messages);
 
 public sealed class ItemUseRuntime
 {
@@ -130,7 +130,7 @@ public sealed class ItemUseRuntime
         if (Begin(save, unit.Position, sceneId) != pending)
             return null;
 
-        var packets = new List<byte[]>();
+        var messages = new List<ServerMessage>();
         int count = unit.Quantity;
         int remaining;
 
@@ -151,7 +151,7 @@ public sealed class ItemUseRuntime
 
             (int experience, remaining) = result.Value;
             save = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [PlayerAttributeIds.Experience] = experience });
-            packets.Add(EncodePlayerAttribute(PlayerAttributeIds.Experience, experience));
+            messages.Add(new LegacyPlayerAttribute(PlayerAttributeIds.Experience, experience));
         }
         else
         {
@@ -175,49 +175,17 @@ public sealed class ItemUseRuntime
             {
                 var nextUnit = unit.WithQuantity((ushort)remaining);
                 updated.Add(nextUnit);
-                packets.Add(GiftPackets.Quantity(nextUnit));
+                messages.Add(new InventoryQuantity(nextUnit.Position, nextUnit.Quantity));
             }
             else
             {
                 removed.Add(unit.Id);
-                packets.Add(BuildClearSlotPacket(unit.Position));
+                messages.Add(new InventoryRemove(unit.Position));
             }
-            packets.Add(BuildConsumeNoticePacket(unit.Template, count - remaining, 7));
+            messages.Add(new InventoryConsumed(unit.Template, (ushort)(count - remaining), 7));
         }
 
         var finalBlob = SavedInventory.Update(save, updated, removed: removed);
-        return new ItemUseFinishResult(finalBlob, packets);
-    }
-
-    public static byte[] EncodePlayerAttribute(int attributeId, int value)
-    {
-        var buf = new byte[10];
-        buf[0] = 0x71;
-        buf[1] = 0x09;
-        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(2, 4), attributeId);
-        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(6, 4), value);
-        return buf;
-    }
-
-    private static byte[] BuildClearSlotPacket(ushort position)
-    {
-        var buf = new byte[5];
-        buf[0] = 0x71;
-        buf[1] = 0xCC;
-        buf[2] = 1;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), position);
-        return buf;
-    }
-
-    private static byte[] BuildConsumeNoticePacket(ushort template, int count, byte notice)
-    {
-        var buf = new byte[8];
-        buf[0] = 0x71;
-        buf[1] = 0xCC;
-        buf[2] = 5;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(3, 2), template);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(5, 2), (ushort)count);
-        buf[7] = notice;
-        return buf;
+        return new ItemUseFinishResult(finalBlob, messages);
     }
 }

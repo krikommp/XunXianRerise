@@ -1,6 +1,8 @@
+using XunXian.Protocol;
+
 namespace Server;
 
-public sealed record LootGrant(byte[] Save, byte[][] Packets)
+public sealed record LootGrant(byte[] Save, ServerMessage[] Messages)
 {
     public static LootGrant Prepare(ResourceCatalog catalog, byte[] save, long unixTime, ushort target,
         LootItem[] items, bool quest)
@@ -15,15 +17,15 @@ public sealed record LootGrant(byte[] Save, byte[][] Packets)
                 if(balance>int.MaxValue-item.Count) throw new InvalidDataException("money_overflow");
                 balance+=item.Count;
                 save=SavedPlayerState.UpdateAttributes(save,new Dictionary<int,int>{{35,balance}});
-                inventory.Packets.Add(RecoveryPackets.Attribute(35,balance));
+                inventory.Messages.Add(new PlayerAttribute(35,balance));
             }
             else
             {
                 if(!inventory.Add(item.Template,item.Count,!quest?1:3,3)) throw new InvalidDataException("loot_inventory");
-                inventory.Packets.Add(LootPackets.Received(item.Template,item.Count));
+                inventory.Messages.Add(new LootReceived(item.Template,item.Count));
             }
-            inventory.Packets.Add(LootPackets.Remove(target,slot));
+            inventory.Messages.Add(new LootSlot(target, checked((byte)slot), 0, 0));
         }
-        return new(inventory.Save(save), inventory.Packets.ToArray());
+        return new(inventory.Save(save), inventory.Messages.ToArray());
     }
 }

@@ -26,6 +26,6 @@ public sealed partial class SavedScene
         string result = world.EditSave(member.Id,member.Generation,Revision(member),operation,edit.Command,recovery:edit);
         if (!result.StartsWith("OK ",StringComparison.Ordinal)) return new(result, []);
         member.RecoverySecond = second;
-        return new(result,edit.Packets);
+        return new(result,edit.Messages);
     }
 }

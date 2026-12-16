@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 namespace Server;
 
 static class SceneRecoveryTests
@@ -20,16 +21,16 @@ static class SceneRecoveryTests
                 var m = scene.Enter(1,7);
                 var invalid = scene.Recover(m,0,1,9,5,0,rules);
                 Check.Equal("ERR invalid recovery input",invalid.Result);
-                Check.Equal(0,invalid.Packets.Length);
+                Check.Equal(0,invalid.Messages.Length);
                 Check.Equal(0UL,scene.Revision(m));
                 var applied = scene.Recover(m,0,1,9,0,5,rules);
                 Check.Equal("OK 1",applied.Result);
-                Check.Equal(7,applied.Packets.Length);
-                Check.True(applied.Packets.Zip(expected.Packets).All(pair=>pair.First.SequenceEqual(pair.Second)));
+                Check.Equal(7,applied.Messages.Length);
+                Check.True(applied.Messages.Zip(expected.Messages).All(pair=>WorldNoticeCodec.Encode(pair.First).SequenceEqual(WorldNoticeCodec.Encode(pair.Second))));
                 Check.True(expected.Save.SequenceEqual(scene.Snapshot(m)));
                 var duplicate = scene.Recover(m,0,1,9,0,5,unavailable);
                 Check.Equal("OK 1",duplicate.Result);
-                Check.Equal(0,duplicate.Packets.Length);
+                Check.Equal(0,duplicate.Messages.Length);
                 Check.Equal("ERR world:OperationConflict",scene.Recover(m,0,1,9,0,5,rules,manaBonus:1).Result);
                 Check.Equal("OK 2 4 5 6",scene.Move(m,1,2,4,5,6));
             }
@@ -37,7 +38,7 @@ static class SceneRecoveryTests
             var member = reopened.Enter(1,7);
             var retry = reopened.Recover(member,0,1,9,0,5,unavailable);
             Check.Equal("OK 1",retry.Result);
-            Check.Equal(0,retry.Packets.Length);
+            Check.Equal(0,retry.Messages.Length);
             Check.Equal(2UL,reopened.Revision(member));
             Check.True(SavedLocation.RelocatePlayerSave(expected.Save,71,9,[4,5,6]).SequenceEqual(reopened.Snapshot(member)));
         }

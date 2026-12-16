@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 
@@ -41,7 +42,7 @@ static class EquipmentTests
         {
             var move = EquipmentRuntime.MoveSavedEquipment((_, _) => Item(), save, source, destination)!;
             Check.Equal(hash, Convert.ToHexStringLower(SHA256.HashData(move.Blob)));
-            Check.True(move.Packets.Select(p => Convert.ToHexStringLower(p)).SequenceEqual(packets));
+            Check.True(move.Messages.Select(p => Convert.ToHexStringLower(WorldNoticeCodec.Encode(p))).SequenceEqual(packets));
         }
         Verify(200, 9, "1098f9a331feea05af9d0ece45f11d137fb1eb01330aa7e76827d6679c47eeb5",
             "71cc03c8000807", "71cc0608070501000000");
@@ -65,7 +66,7 @@ static class EquipmentTests
         Check.True(Move(blob, 1800, 201) != null);
         var eligible = SavedPlayerState.UpdateAttributes(blob, new Dictionary<int, int>
             { [33] = 3, [42] = 4, [1] = 5, [32] = 1 });
-        Check.Equal(1, Move(eligible)!.Packets.Length);
+        Check.Equal(1, Move(eligible)!.Messages.Length);
         Check.True(Move(eligible, 200, 1801) == null && Move(eligible, 1800, 206) == null);
         Check.True(Move(SavedPlayerState.UpdateAttributes(eligible, new Dictionary<int, int> { [7] = -1 })) == null);
         cells[33] = "0";

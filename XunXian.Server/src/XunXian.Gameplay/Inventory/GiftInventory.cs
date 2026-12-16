@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using System.Security.Cryptography;
 
 namespace Server;
@@ -10,7 +11,7 @@ public sealed class GiftInventory
     readonly IReadOnlyDictionary<int, int> capacities;
     IReadOnlyDictionary<ulong, InventoryUnit> units;
 
-    public List<byte[]> Packets { get; } = [];
+    public List<ServerMessage> Messages { get; } = [];
 
     public GiftInventory(ResourceCatalog catalog, byte[] save, long now)
     {
@@ -29,7 +30,7 @@ public sealed class GiftInventory
 
         // Publish the changes only if the whole grant fits.
         var staged = new Dictionary<ulong, InventoryUnit>(units);
-        List<byte[]> packets = [];
+        List<ServerMessage> messages = [];
         int remaining = count;
         const int stride = InventoryRuntime.PositionStride;
         foreach (var unit in units.Values.Where(u => u.Template == template && u.Position / stride == box)
@@ -39,7 +40,7 @@ public sealed class GiftInventory
             if (amount <= 0) continue;
             var updated = unit.WithQuantity((ushort)(unit.Quantity + amount));
             staged[unit.Id] = updated;
-            packets.Add(GiftPackets.Quantity(updated));
+            messages.Add(new InventoryQuantity(updated.Position, updated.Quantity));
             remaining -= amount;
             if (remaining == 0) break;
         }
@@ -59,15 +60,15 @@ public sealed class GiftInventory
                 ushort amount = (ushort)Math.Min(remaining, item.Limit);
                 var unit = item.Create(id, (ushort)pos, amount, item.Timed ? (uint)now : 0);
                 staged.Add(id, unit);
-                packets.Add(GiftPackets.Add(unit));
+                messages.Add(new InventoryAdd(unit));
                 remaining -= amount;
             }
             if (remaining > 0) return false;
         }
 
-        packets.Add(GiftPackets.Notice((ushort)template, (ushort)count, (byte)notice));
+        messages.Add(new InventoryReceived((ushort)template, (ushort)count, (byte)notice));
         units = staged;
-        Packets.AddRange(packets);
+        Messages.AddRange(messages);
         return true;
     }
 

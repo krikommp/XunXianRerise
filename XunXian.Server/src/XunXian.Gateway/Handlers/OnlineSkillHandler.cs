@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
@@ -279,10 +280,10 @@ public sealed partial class CombatPacketHandler
         if (change.Attribute != null)
         {
             WritePlayerSave(peer, change.Save);
-            deliveries.Add(new(peer, 0, change.Attribute));
+            deliveries.Add(new(peer, 0, WorldNoticeCodec.Encode(change.Attribute)));
         }
         if (change.Broadcast is { } ratio)
-            foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, ratio));
+            foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, WorldNoticeCodec.Encode(ratio)));
         return true;
     }
 

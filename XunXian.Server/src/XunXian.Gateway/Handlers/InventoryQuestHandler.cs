@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
@@ -119,9 +120,9 @@ public sealed class InventoryQuestHandler
             {
                 new(session, 0, GatewayWorldEntry.EncodeItemUnlock(position))
             };
-            foreach (var pkt in finish.Packets)
+            foreach (var message in finish.Messages)
             {
-                deliveries.Add(new OutboundDelivery(session, 0, pkt));
+                deliveries.Add(new OutboundDelivery(session, 0, WorldNoticeCodec.Encode(message)));
             }
             return deliveries;
         }

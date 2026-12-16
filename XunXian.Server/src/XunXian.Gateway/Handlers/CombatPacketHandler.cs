@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using Server;
 using XunXian.Gameplay.Combat;
 using XunXian.Gameplay.Skills;
@@ -73,7 +74,7 @@ public sealed partial class CombatPacketHandler
         try
         {
             var packets = World.Collect(session, target, save, blob => WritePlayerSave(session, blob), Environment.TickCount64 / 1000d);
-            return packets.Select(packet => new OutboundDelivery(session, 0, packet)).ToArray();
+            return packets.Select(packet => new OutboundDelivery(session, 0, WorldNoticeCodec.Encode(packet))).ToArray();
         }
         catch (InvalidDataException) { return []; }
     }
@@ -233,8 +234,9 @@ public sealed partial class CombatPacketHandler
             peer.CombatHealth = recovered.Changes.GetValueOrDefault(PlayerAttributeIds.Health, peer.CombatHealth);
             peer.CombatMana = recovered.Changes.GetValueOrDefault(PlayerAttributeIds.Mana, peer.CombatMana);
             peer.Stamina = recovered.Changes.GetValueOrDefault(10, peer.Stamina);
-            foreach (var (packet, ownerOnly) in recovered.Notices)
+            foreach (var (message, ownerOnly) in recovered.Notices)
             {
+                var packet = WorldNoticeCodec.Encode(message);
                 if (ownerOnly) deliveries.Add(new(peer, 0, packet));
                 else foreach (var viewer in Viewers(peer, peers, sight)) deliveries.Add(new(viewer, 0, packet));
             }
@@ -255,11 +257,11 @@ public sealed partial class CombatPacketHandler
             if (change.Attribute != null)
             {
                 WritePlayerSave(peer, change.Save);
-                deliveries.Add(new(peer, 0, change.Attribute));
+                deliveries.Add(new(peer, 0, WorldNoticeCodec.Encode(change.Attribute)));
             }
             if (change.Broadcast is { } ratio)
                 foreach (var viewer in Viewers(peer, peers, sight))
-                    deliveries.Add(new(viewer, 0, ratio));
+                    deliveries.Add(new(viewer, 0, WorldNoticeCodec.Encode(ratio)));
             return true;
         });
     }

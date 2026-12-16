@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using XunXian.Gameplay.Skills;
 using XunXian.Runtime.Combat;
 
@@ -39,5 +40,5 @@ sealed class FieldMapFixture : IWorldMaps
     public bool WithinLootRange(OnlineNpc npc, OnlinePlayer player, byte[] save, bool reward) =>
         Vec3F.DistanceXZ(npc.Position, player.Position) <= 5;
     public LootGrant PrepareLoot(OnlineNpc npc, byte[] save) => new(SavedPlayerState.UpdateAttributes(save,
-        new Dictionary<int, int> { [35] = npc.Drops.Single().Count }), [[0x71, 0x8D]]);
+        new Dictionary<int, int> { [35] = npc.Drops.Single().Count }), [new LootSlot(checked((ushort)npc.ObjectId), 0, 0, 0)]);
 }
