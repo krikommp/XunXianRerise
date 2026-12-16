@@ -119,7 +119,10 @@ static class OnlineWorldTests
     {
         var tables = catalog.OpenTableManager([82, 83, 88, 121, 123, 500, 505]);
         var maps = new WorldMaps(catalog, tables, root);
-        var world = new OnlineWorld { Maps = maps };
+        var server = new NativeGatewayServer();
+        var combat = server.Handlers.Combat;
+        var world = combat.World;
+        world.Maps = maps;
         world.Enter(300, 1);
         var actors = world.Npcs.ToArray();
         Console.WriteLine($"SCENE actors={actors.Length} combat={actors.Count(n => n.Attackable)}");
@@ -130,13 +133,42 @@ static class OnlineWorldTests
         world.Enter(300, 2);
         Check.Equal(world.Npcs.Count, world.Npcs.Select(n => n.ObjectId).Distinct().Count());
         var target = actors.First(n => n.Attackable && n.RespawnSeconds > 0);
+        var clients = new[] { 1, 2 }.Select(slot => new GatewayPeerSession(slot)
+        {
+            HandshakeState = PeerHandshakeState.Established, AutoId = world.Allocate(), CharacterId = (ulong)slot,
+            SceneId = 300, GzsIndex = 1, InWorld = true, Position = target.Position, CombatHealth = 100
+        }).ToArray();
+        var first = combat.TickWorldCombat(clients, 9);
+        foreach (var client in clients)
+        {
+            var create = first.Single(d => d.Target == client && d.Payload[1] == 0xB4 &&
+                BinaryPrimitives.ReadUInt16LittleEndian(d.Payload.AsSpan(2)) == target.ObjectId).Payload;
+            Check.Equal(target.TemplateId, (int)BinaryPrimitives.ReadUInt16LittleEndian(create.AsSpan(4)));
+            Check.Equal(target.NavId, BinaryPrimitives.ReadUInt64LittleEndian(create.AsSpan(25)));
+            Check.Equal(target.Position.X, BinaryPrimitives.ReadSingleLittleEndian(create.AsSpan(13)));
+            Check.Equal(target.Level, (int)create[9]);
+            Check.True(target.Observers.Contains(client.AutoId));
+        }
+        Check.True(!combat.TickWorldCombat(clients, 9.1).Any(d => d.Payload[1] == 0xB4));
+        clients[1].Position = new(target.Position.X + 100, target.Position.Y, target.Position.Z);
+        var leave = combat.TickWorldCombat(clients, 9.2);
+        Check.True(leave.Any(d => d.Target == clients[1] && d.Payload[1] == 0x80 &&
+            BinaryPrimitives.ReadUInt16LittleEndian(d.Payload.AsSpan(2)) == target.ObjectId));
+        Check.Equal(1, target.Observers.Count);
+        clients[1].Position = target.Position;
+        combat.TickWorldCombat(clients, 9.3);
+        Check.Equal(2, target.Observers.Count);
         world.Defeat(target, 10);
         Check.True(!target.Alive);
-        world.Tick(10 + target.RespawnSeconds - .01, (_, _) => []);
+        var removed = combat.TickWorldCombat(clients, 10 + target.RespawnSeconds - .01);
+        Check.Equal(2, removed.Count(d => d.Payload[1] == 0x80 &&
+            BinaryPrimitives.ReadUInt16LittleEndian(d.Payload.AsSpan(2)) == target.ObjectId));
         Check.True(!world.Npcs.Any(n => n.Line == 1 && n.Spawn!.Source == target.Spawn!.Source && n.Alive));
-        world.Tick(10 + target.RespawnSeconds, (_, _) => []);
+        var created = combat.TickWorldCombat(clients, 10 + target.RespawnSeconds);
         var spawned = world.Npcs.Single(n => n.Line == 1 && n.Spawn!.Source == target.Spawn!.Source && n.Alive);
         Check.Equal(target.Actor.Generation + 1, spawned.Actor.Generation);
         Check.True(spawned.ObjectId != target.ObjectId);
+        Check.Equal(2, created.Count(d => d.Payload[1] == 0xB4 &&
+            BinaryPrimitives.ReadUInt16LittleEndian(d.Payload.AsSpan(2)) == spawned.ObjectId));
     }
 }
