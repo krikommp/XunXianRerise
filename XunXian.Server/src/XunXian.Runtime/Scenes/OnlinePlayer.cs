@@ -32,7 +32,7 @@ public class OnlinePlayer
     public int Stamina { get; set; }
     public int MaxStamina { get; set; }
     public ushort DeadAreaId { get; set; }
-    public long LastCombatMs { get; set; }
+    public long LastCombatMs { get; set; } = -2000;
     public ushort OpenLootTargetId { get; set; }
     public Dictionary<ushort, (ushort Group, double ExpiresAt)> ActiveStates { get; } = [];
 
@@ -211,12 +211,10 @@ public class OnlinePlayer
         var doc = SaveDocument.Parse(blob);
         var attrs = PlayerAttributes.Read(doc);
         if (doc.Scalar(7) is byte[] nameBytes && nameBytes.Length > 0) CharacterName = Gbk.GetString(nameBytes);
-        if (doc.Scalar(28) is ushort sid && sid > 0) SceneId = sid;
-        if (doc.Scalar(36) is byte gzs && gzs > 0) GzsIndex = gzs;
-        float px = doc.Scalar(1) is float fx ? fx : Position.X;
-        float py = doc.Scalar(2) is float fy ? fy : Position.Y;
-        float pz = doc.Scalar(3) is float fz ? fz : Position.Z;
-        Position = new Vec3F(px, py, pz);
+        var location = SavedLocation.Read(doc);
+        if (location.Scene is ushort sid && sid > 0) SceneId = sid;
+        if (location.Line is byte gzs && gzs > 0) GzsIndex = gzs;
+        Position = new Vec3F(location.X ?? Position.X, location.Y ?? Position.Y, location.Z ?? Position.Z);
 
         int model = attrs.GetValueOrDefault(PlayerAttributeIds.Model, Appearance.Model);
         int level = attrs.GetValueOrDefault(PlayerAttributeIds.Level, Appearance.Level);

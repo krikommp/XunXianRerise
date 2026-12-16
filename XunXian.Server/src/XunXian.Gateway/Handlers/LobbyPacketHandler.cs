@@ -108,7 +108,7 @@ public sealed class LobbyPacketHandler
             try
             {
                 blob = CharacterSetup.Create(character, session.AccountId, req.Name, req.Line, req.Model, req.Career);
-                controlPlane.WriteSave(character.ToString(), blob);
+                controlPlane.CreateCharacter(session.AccountId, character, blob);
             }
             catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
             {
@@ -254,9 +254,10 @@ public sealed class LobbyPacketHandler
         double sightRadius)
     {
         if (!session.InWorld) return [];
-        var current = characters.Read(session.AccountId, session.CharacterId) ?? throw new InvalidDataException("missing owned character");
-        return GatewayPacketHandlers.Deliver(game.Transfer(session.Player, targetSceneId, targetPos, current,
-            blob => controlPlane.WriteSave(session.CharacterId.ToString(), blob), sightRadius), allPeers);
+        var current = controlPlane.ReadCharacter(session.AccountId, session.CharacterId)
+            ?? throw new InvalidDataException("missing owned character");
+        return GatewayPacketHandlers.Deliver(game.Transfer(session.Player, targetSceneId, targetPos, current.Save,
+            blob => controlPlane.UpdateCharacter(current, blob), sightRadius), allPeers);
     }
 
     public void PersistSessionSave(GatewayPeerSession session)

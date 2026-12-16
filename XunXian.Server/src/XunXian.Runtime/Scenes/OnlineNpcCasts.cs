@@ -103,8 +103,9 @@ public sealed partial class OnlineCombat
     {
         if (Vec3F.DistanceXZ(npc.Position, target.Position) > hit.Reach + onlineSkills!.ActorRadius(target.Appearance.Model) ||
             !SkillMotionMath.InArc(npc.Position, target.Position, yaw, hit.Arc)) return;
-        var save = ReadPlayerSave(target);
-        if (save == null) return;
+        var snapshot = ReadPlayerState(target);
+        if (snapshot == null) return;
+        var save = snapshot.Save;
         int damage;
         try { damage = Math.Min(target.CombatHealth, onlineSkills.NpcPhysicalDamage(npc.Actor.Profile.BaseAttack, npc.Level, hit, save)); }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
@@ -112,7 +113,7 @@ public sealed partial class OnlineCombat
             return;
         }
         if (damage <= 0) return;
-        target.TakeDamage(damage, checked((ushort)npc.Spawn.Source.Area), save, blob => WritePlayerSave(target, blob));
+        target.TakeDamage(damage, checked((ushort)npc.Spawn.Source.Area), save, blob => WritePlayerSave(snapshot, blob));
         target.LastCombatMs = (long)(now * 1000);
         if (target.CombatHealth == 0)
         {

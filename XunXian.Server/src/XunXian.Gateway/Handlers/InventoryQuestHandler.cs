@@ -1,3 +1,4 @@
+using XunXian.Persistence;
 using XunXian.Protocol;
 using Server;
 using XunXian.Gameplay.Skills;
@@ -30,7 +31,8 @@ public sealed class InventoryQuestHandler
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
-        var save = ReadSave(session);
+        var snapshot = ReadSave(session);
+        var save = snapshot?.Save;
         if (save == null) return [];
 
         bool isEquip = source >= 1800 || destination < 200 || destination >= 1800;
@@ -41,7 +43,7 @@ public sealed class InventoryQuestHandler
             var eqMove = EquipmentRuntime.MoveSavedEquipment(tableRowLookup, save, source, destination);
             if (eqMove == null) return [];
 
-            WriteSave(session, eqMove.Blob);
+            controlPlane.UpdateCharacter(snapshot!, eqMove.Blob);
             session.Player.VisibleEquipment = EquipmentAppearance.PlayerEquipmentAppearance(
                 tableRowLookup, eqMove.Blob, session.Player.Appearance.Model & 0xffff);
 
@@ -62,7 +64,7 @@ public sealed class InventoryQuestHandler
         var bagMove = SavedInventory.Move(save, source, destination, 0, StackLimit);
         if (bagMove == null) return [];
 
-        WriteSave(session, bagMove.Blob);
+        controlPlane.UpdateCharacter(snapshot!, bagMove.Blob);
         return [new OutboundDelivery(session, 0, new InventoryRelocate(source, destination))];
     }
 
@@ -72,13 +74,14 @@ public sealed class InventoryQuestHandler
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
-        var save = ReadSave(session);
+        var snapshot = ReadSave(session);
+        var save = snapshot?.Save;
         if (save == null) return [];
 
         var unlocked = SavedPlayerState.UnlockedFlags(SaveDocument.Parse(save));
         bool newState = !unlocked.Contains(flagIndex);
         var updated = SavedPlayerState.UpdateBitFlags(save, new Dictionary<int, bool> { [flagIndex] = newState });
-        WriteSave(session, updated);
+        controlPlane.UpdateCharacter(snapshot!, updated);
 
         var prevEq = session.Player.VisibleEquipment.ToArray();
         if (tableRowLookup != null)
@@ -100,7 +103,8 @@ public sealed class InventoryQuestHandler
 
     internal IReadOnlyList<OutboundDelivery> HandleItemUse(GatewayPeerSession session, ushort position)
     {
-        var save = ReadSave(session);
+        var snapshot = ReadSave(session);
+        var save = snapshot?.Save;
         if (save == null) return [];
 
         if (itemUseRuntime != null)
@@ -115,7 +119,7 @@ public sealed class InventoryQuestHandler
             {
                 return [new OutboundDelivery(session, 0, new InventoryUnlock(position))];
             }
-            WriteSave(session, finish.SaveBlob);
+            controlPlane.UpdateCharacter(snapshot!, finish.SaveBlob);
             var deliveries = new List<OutboundDelivery>
             {
                 new(session, 0, new InventoryUnlock(position))
@@ -133,7 +137,8 @@ public sealed class InventoryQuestHandler
 
     internal IReadOnlyList<OutboundDelivery> HandleQuestAccept(GatewayPeerSession session, ushort questId)
     {
-        var save = ReadSave(session);
+        var snapshot = ReadSave(session);
+        var save = snapshot?.Save;
         if (save != null)
         {
             var updated = SavedQuests.UpdateStatus(save, questId, 2);
@@ -147,7 +152,7 @@ public sealed class InventoryQuestHandler
                 }
                 updated = SavedQuests.AppendUnit(updated, questId, onlyId, 0);
             }
-            WriteSave(session, updated);
+            controlPlane.UpdateCharacter(snapshot!, updated);
         }
         else return [];
 
@@ -160,7 +165,8 @@ public sealed class InventoryQuestHandler
 
     internal IReadOnlyList<OutboundDelivery> HandleQuestComplete(GatewayPeerSession session, ushort questId)
     {
-        var save = ReadSave(session);
+        var snapshot = ReadSave(session);
+        var save = snapshot?.Save;
         if (save != null)
         {
             var updated = SavedQuests.UpdateStatus(save, questId, 1);
@@ -168,7 +174,7 @@ public sealed class InventoryQuestHandler
             {
                 updated = SavedQuests.RemoveUnit(updated, questId);
             }
-            WriteSave(session, updated);
+            controlPlane.UpdateCharacter(snapshot!, updated);
         }
         else return [];
 
@@ -211,8 +217,6 @@ public sealed class InventoryQuestHandler
         }
     }
 
-    private byte[]? ReadSave(GatewayPeerSession session) => controlPlane.ReadSave(session.CharacterId.ToString());
-
-    private void WriteSave(GatewayPeerSession session, byte[] updated) =>
-        controlPlane.WriteSave(session.CharacterId.ToString(), updated);
+    private CharacterSnapshot? ReadSave(GatewayPeerSession session) =>
+        controlPlane.ReadCharacter(session.AccountId, session.CharacterId);
 }

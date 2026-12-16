@@ -1,5 +1,6 @@
 using XunXian.Gameplay.Inventory;
 using XunXian.Gameplay.Skills;
+using XunXian.Persistence;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Session;
 using XunXian.Resources.Mount;
@@ -94,8 +95,9 @@ public sealed class GatewayApplication : IDisposable
                 dpkTables.Table(tableId).ByKey.TryGetValue(rowKey, out var r) ? r.Cells : null;
         }
 
+        var database = opts.CharacterDatabase == null ? null : new SqliteCharacterStore(opts.CharacterDatabase);
         var server = new NativeGatewayServer(
-            new OfflineControlPlane(opts.SaveDir),
+            new OfflineControlPlane(opts.SaveDir, database),
             sceneResolver: scenes.Resolve,
             clientSyncAttributeIds: syncAttributeIds,
             tableRowLookup: tableRowLookup,

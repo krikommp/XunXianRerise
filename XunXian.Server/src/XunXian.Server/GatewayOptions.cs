@@ -9,12 +9,12 @@ public sealed record GatewayOptions(
     ushort? SceneId,
     double SightRadius,
     bool ShowHelp, int[]? LinePorts = null, string? SceneNavigationPath = null, int ServerType = 0, string? SceneRoot = null,
-    string? WorldLinesPath = null, double ReconnectSeconds = 60);
+    string? WorldLinesPath = null, double ReconnectSeconds = 60, string? CharacterDatabase = null);
 
 public static partial class GatewayRunner
 {
     public const string Usage =
-        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--world-lines <json>] [--reconnect-seconds 60] [--saves <dir>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--scene-navigation <area-dir>] [--server-type <type>] [--sight-radius 60] [--scenes <scn-dir>]";
+        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--world-lines <json>] [--reconnect-seconds 60] [--saves <dir> | --character-db <sqlite>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--scene-navigation <area-dir>] [--server-type <type>] [--sight-radius 60] [--scenes <scn-dir>]";
 
     public static GatewayOptions ParseOptions(string[] args)
     {
@@ -29,6 +29,7 @@ public static partial class GatewayRunner
         int serverType = 0;
         string? sceneRoot = null;
         string? worldLines = null;
+        string? characterDatabase = null;
         double reconnectSeconds = 60;
         double sightRadius = 60.0;
         bool showHelp = false;
@@ -53,6 +54,9 @@ public static partial class GatewayRunner
                     break;
                 case "--saves" when i + 1 < args.Length:
                     saveDir = args[++i];
+                    break;
+                case "--character-db" when i + 1 < args.Length:
+                    characterDatabase = args[++i];
                     break;
                 case "--world" when i + 1 < args.Length:
                     worldRoot = args[++i];
@@ -95,8 +99,10 @@ public static partial class GatewayRunner
             throw new ArgumentException("line entry requires a separate loopback gateway");
         if (sceneNavigationPath != null && !sceneId.HasValue)
             throw new ArgumentException("--scene-navigation requires --scene-id");
+        if (saveDir != null && characterDatabase != null)
+            throw new ArgumentException("--character-db and --saves are mutually exclusive");
         return new GatewayOptions(host, port, saveDir, worldRoot, dpkPath, sceneId, sightRadius, showHelp,
-            lines.ToArray(), sceneNavigationPath, serverType, sceneRoot, worldLines, reconnectSeconds);
+            lines.ToArray(), sceneNavigationPath, serverType, sceneRoot, worldLines, reconnectSeconds, characterDatabase);
     }
 
 }

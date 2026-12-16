@@ -101,7 +101,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 long nowMs = Environment.TickCount64;
                 lock (gate)
                 {
-                    EnqueueDeliveries(Server.Handlers.Tick(Server.Sessions.Values, nowMs / 1000d, SightRadius, Gameplay), toSend);
+                    EnqueueDeliveries(Server.Handlers.Tick(Server.Sessions.Values, Server.Handlers.Game.Time, SightRadius, Gameplay), toSend);
                     if (nowMs >= nextResend)
                     {
                         nextResend = nowMs + resendIntervalMs;
@@ -418,6 +418,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             DisconnectPeerLocked(address, peer, []);
         }
         Server.Handlers.Game.ExpireDisconnected(double.PositiveInfinity);
+        Server.ControlPlane.CheckpointTime();
     }
 
     public async ValueTask DisposeAsync()

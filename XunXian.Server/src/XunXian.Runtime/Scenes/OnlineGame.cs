@@ -1,6 +1,7 @@
 using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Protocol;
+using XunXian.Persistence;
 using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
 
@@ -23,12 +24,14 @@ public sealed class OnlineGame
     private readonly Func<double> now;
     private readonly OfflineControlPlane storage;
     private long lastFrame = long.MinValue;
+    private double nextCheckpoint;
     private long nextSessionEpoch;
 
     public OnlineCombat Combat { get; }
     public SceneSightSync Sight { get; }
     public WorldLines? Lines { get; set; }
     public IReadOnlyCollection<OnlinePlayer> Players => online.Values;
+    public double Time => now();
 
     public OnlineGame(OfflineControlPlane storage, SceneSightSync? sight = null, FieldCombatEngine? field = null,
         Func<ushort, byte, SavedScene?>? scenes = null, Func<int, int, IReadOnlyList<string>?>? tables = null,
@@ -38,7 +41,7 @@ public sealed class OnlineGame
         Sight = sight ?? new SceneSightSync();
         this.scenes = scenes;
         this.tables = tables;
-        this.now = now ?? (() => Environment.TickCount64 / 1000d);
+        this.now = now ?? (() => storage.GameTime);
         Combat = new(field, storage, this.now, draw ?? Random.Shared.Next);
         Combat.Hostile = (a, b) => Home(a) is not { } first || Home(b) is not { } second ||
             first.Faction != second.Faction;
@@ -50,6 +53,8 @@ public sealed class OnlineGame
         if (online.ContainsKey(player.CharacterId) || Players.Any(onlinePlayer => onlinePlayer.AccountId == player.AccountId) ||
             !OfflineCharacters.IsOwnedSave(save, player.AccountId, player.CharacterId))
             return null;
+        var expected = storage.ReadCharacter(player.AccountId, player.CharacterId);
+        if (expected == null || !expected.Save.SequenceEqual(save)) return null;
         player.Restore(save, tables);
         byte storedLine = checked((byte)player.GzsIndex);
         byte line = selectedLine ?? storedLine;
@@ -76,7 +81,7 @@ public sealed class OnlineGame
         try
         {
             player.Join(scene, save);
-            if (line != storedLine) storage.WriteSave(player.CharacterId.ToString(), save);
+            if (line != storedLine) storage.UpdateCharacter(expected, save, expected.Residence ?? new(storedLine, null));
         }
         catch
         {
@@ -88,7 +93,7 @@ public sealed class OnlineGame
         player.SessionEpoch = checked(++nextSessionEpoch);
         player.InWorld = true;
         online.Add(player.CharacterId, player);
-        residence.TryAdd(player.CharacterId, (storedLine, null));
+        residence.TryAdd(player.CharacterId, (expected.Residence?.HomeLine ?? storedLine, expected.Residence?.Guild));
 
         var deliveries = new List<WorldDelivery>();
         UpdateSight(player, sight, deliveries);
@@ -120,10 +125,10 @@ public sealed class OnlineGame
     public void SaveSession(OnlinePlayer player)
     {
         if (!Registered(player)) return;
-        string key = player.CharacterId.ToString();
-        byte[] current = new OfflineCharacters(storage).Read(player.AccountId, player.CharacterId)
+        var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
             ?? throw new InvalidDataException("missing owned character on leave");
-        storage.WriteSave(key, player.LocatedSave(current));
+        var updated = player.LocatedSave(current.Save);
+        if (!updated.SequenceEqual(current.Save)) storage.UpdateCharacter(current, updated);
     }
 
     public IReadOnlyList<WorldDelivery> ExpireDisconnected(double time)
@@ -219,6 +224,12 @@ public sealed class OnlineGame
     {
         if (!Registered(player) || !residence.TryGetValue(player.CharacterId, out var binding) ||
             (guild != null && (guild == 0 || line == null || Home(player) != line))) return false;
+        if (storage.UsesDatabase)
+        {
+            var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
+                ?? throw new InvalidDataException("missing owned character");
+            storage.UpdateCharacter(current, player.LocatedSave(current.Save), new(binding.HomeLine, guild));
+        }
         residence[player.CharacterId] = (binding.HomeLine, guild);
         return true;
     }
@@ -230,10 +241,11 @@ public sealed class OnlineGame
             Vec3F.DistanceXZ(player.Position, rule.Entrance) > rule.Radius ||
             !residence.TryGetValue(player.CharacterId, out var binding) || (changeHome && binding.Guild != null))
             return [];
-        string key = player.CharacterId.ToString();
-        byte[] current = storage.ReadSave(key) ?? throw new InvalidDataException("missing owned character");
-        var deliveries = Transfer(player, rule.TargetMap, rule.Landing, current,
-            updated => storage.WriteSave(key, updated), sight, rule.TargetLine);
+        var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
+            ?? throw new InvalidDataException("missing owned character");
+        var deliveries = Transfer(player, rule.TargetMap, rule.Landing, current.Save,
+            updated => storage.UpdateCharacter(current, updated, changeHome ? new(rule.TargetLine, null) : new(binding.HomeLine, binding.Guild)),
+            sight, rule.TargetLine);
         if (changeHome && deliveries.Count != 0) residence[player.CharacterId] = (rule.TargetLine, null);
         return deliveries;
     }
@@ -256,6 +268,18 @@ public sealed class OnlineGame
         var approaches = Players.Where(p => p.SkillApproach != null).ToArray();
         deliveries.AddRange(Combat.TickWorldCombat(Players, time, sight));
         foreach (var player in approaches) movement.SyncSightForMove(player, Players, sight, deliveries);
+        if (storage.UsesDatabase && time >= nextCheckpoint)
+        {
+            nextCheckpoint = time + 1;
+            foreach (var player in Players)
+            {
+                try { SaveSession(player); }
+                catch (Exception error) when (error is IOException or InvalidDataException)
+                { Console.Error.WriteLine($"Position checkpoint failed for character {player.CharacterId}: {error.Message}"); }
+            }
+            try { storage.CheckpointTime(); }
+            catch (IOException error) { Console.Error.WriteLine($"Clock checkpoint failed: {error.Message}"); }
+        }
         return deliveries;
     }
 

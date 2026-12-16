@@ -215,8 +215,9 @@ public sealed partial class OnlineCombat
     private bool ApplyCastEffect(OnlinePlayer peer, Target? target, OnlineCast cast, CastEffect effect,
         IReadOnlyList<OnlinePlayer> viewers, IReadOnlyCollection<OnlinePlayer> peers, double now, List<WorldDelivery> deliveries)
     {
-        var save = ReadPlayerSave(peer);
-        if (save == null) return false;
+        var snapshot = ReadPlayerState(peer);
+        if (snapshot == null) return false;
+        var save = snapshot.Save;
         try
         {
             switch (effect)
@@ -224,7 +225,7 @@ public sealed partial class OnlineCombat
                 case CastSpend cost:
                     int value = PlayerAttributes.Read(save).GetValueOrDefault(cost.Attribute) - cost.Amount;
                     if (value < 0) return false;
-                    WritePlayerSave(peer, SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [cost.Attribute] = value }));
+                    WritePlayerSave(snapshot, SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [cost.Attribute] = value }));
                     if (cost.Attribute == PlayerAttributeIds.Mana) peer.CombatMana = value;
                     deliveries.Add(new(peer, new PlayerAttribute((ushort)cost.Attribute, value)));
                     break;
@@ -273,11 +274,11 @@ public sealed partial class OnlineCombat
     private bool ChangeSkillRage(OnlinePlayer peer, int amount, IEnumerable<OnlinePlayer> viewers,
         List<WorldDelivery> deliveries)
     {
-        if (ReadPlayerSave(peer) is not { } save || RageChange.Apply(save, (ushort)peer.AutoId, amount, 2) is not { } change)
+        if (ReadPlayerState(peer) is not { } snapshot || RageChange.Apply(snapshot.Save, (ushort)peer.AutoId, amount, 2) is not { } change)
             return false;
         if (change.Attribute != null)
         {
-            WritePlayerSave(peer, change.Save);
+            WritePlayerSave(snapshot, change.Save);
             deliveries.Add(new(peer, change.Attribute));
         }
         if (change.Broadcast is { } ratio)
@@ -296,8 +297,8 @@ public sealed partial class OnlineCombat
         peer.LastCombatMs = (long)(now * 1000);
         if (target.Player is { } player)
         {
-            if (ReadPlayerSave(player) is not {} save) return;
-            int lost = player.TakeDamage(damage, 0, save, blob => WritePlayerSave(player, blob));
+            if (ReadPlayerState(player) is not {} snapshot) return;
+            int lost = player.TakeDamage(damage, 0, snapshot.Save, blob => WritePlayerSave(snapshot, blob));
             if (lost == 0) return;
             player.LastCombatMs = peer.LastCombatMs;
             deliveries.Add(new(player, new PlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));

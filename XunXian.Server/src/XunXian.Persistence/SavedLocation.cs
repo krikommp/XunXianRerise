@@ -4,6 +4,10 @@ namespace Server;
 
 public static class SavedLocation
 {
+    internal static V11Location Read(SaveDocument document) => new(
+        document.Scalar(28) as ushort?, document.Scalar(36) as byte?,
+        document.Scalar(1) as float?, document.Scalar(2) as float?, document.Scalar(3) as float?);
+
     public static byte[] RelocatePlayerSave(byte[] blob, int sceneId, int gzsIndex, IReadOnlyList<float> positionXyz)
     {
         var document = SaveDocument.Parse(blob);
@@ -66,3 +70,5 @@ public static class SavedLocation
         }
     }
 }
+
+internal readonly record struct V11Location(ushort? Scene, byte? Line, float? X, float? Y, float? Z);

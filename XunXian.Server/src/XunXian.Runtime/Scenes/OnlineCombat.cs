@@ -73,12 +73,12 @@ public sealed partial class OnlineCombat
 
     public IReadOnlyList<WorldDelivery> HandleLootTakeAll(OnlinePlayer session)
     {
-        if (session.CombatHealth <= 0 || session.OpenLootTargetId == 0 || ReadPlayerSave(session) is not {} save) return [];
+        if (session.CombatHealth <= 0 || session.OpenLootTargetId == 0 || ReadPlayerState(session) is not {} snapshot) return [];
         var target = session.OpenLootTargetId;
         session.OpenLootTargetId = 0;
         try
         {
-            var packets = World.Collect(session, target, save, blob => WritePlayerSave(session, blob), clock());
+            var packets = World.Collect(session, target, snapshot.Save, blob => WritePlayerSave(snapshot, blob), clock());
             return packets.Select(packet => new WorldDelivery(session, packet)).ToArray();
         }
         catch (InvalidDataException) { return []; }
@@ -87,13 +87,13 @@ public sealed partial class OnlineCombat
     public IReadOnlyList<WorldDelivery> HandleReviveAtPortal(OnlinePlayer session)
     {
         if (session.CombatHealth > 0 || World.Maps is not {} maps || session.Navigation is not {} navigation ||
-            ReadPlayerSave(session) is not {} save) return [];
+            ReadPlayerState(session) is not {} snapshot) return [];
         var start = maps.StartPosition(session.SceneId);
         var landing = navigation.ResolveEntry(new RefreshMarker("revival", start.X, start.Y, start.Z, "0"));
         if (landing == null) return [];
         var portal = WorldMaps.Position(landing);
         var navigationId = landing.NavigationId;
-        if (!session.Revive(portal, navigationId, save, blob => WritePlayerSave(session, blob))) return [];
+        if (!session.Revive(portal, navigationId, snapshot.Save, blob => WritePlayerSave(snapshot, blob))) return [];
 
         return
         [
@@ -225,7 +225,8 @@ public sealed partial class OnlineCombat
             peer.RecoverySecond = second;
             return;
         }
-        if (ReadPlayerSave(peer) is not { } save) return;
+        if (ReadPlayerState(peer) is not { } snapshot) return;
+        var save = snapshot.Save;
         var attributes = PlayerAttributes.Read(save);
         if (!attributes.ContainsKey(4) || !attributes.ContainsKey(5) || !attributes.ContainsKey(6) || !attributes.ContainsKey(PlayerAttributeIds.Career))
         {
@@ -235,7 +236,7 @@ public sealed partial class OnlineCombat
         var recovered = NaturalRecovery.Apply(save, (ushort)peer.AutoId, previous, second, onlineSkills!.Recovery, peer.InFight);
         if (recovered.Changes.Count > 0)
         {
-            WritePlayerSave(peer, recovered.Save);
+            WritePlayerSave(snapshot, recovered.Save);
             peer.CombatHealth = recovered.Changes.GetValueOrDefault(PlayerAttributeIds.Health, peer.CombatHealth);
             peer.CombatMana = recovered.Changes.GetValueOrDefault(PlayerAttributeIds.Mana, peer.CombatMana);
             peer.Stamina = recovered.Changes.GetValueOrDefault(10, peer.Stamina);
@@ -256,11 +257,11 @@ public sealed partial class OnlineCombat
         bool fighting = peer.InFight;
         peer.RageClock.Poll(now, actor, peer.Appearance.Career, fighting, double.NegativeInfinity, amount =>
         {
-            if (ReadPlayerSave(peer) is not { } save) return true;
-            if (RageChange.Apply(save, actor, amount, 2) is not { } change) return false;
+            if (ReadPlayerState(peer) is not { } snapshot) return true;
+            if (RageChange.Apply(snapshot.Save, actor, amount, 2) is not { } change) return false;
             if (change.Attribute != null)
             {
-                WritePlayerSave(peer, change.Save);
+                WritePlayerSave(snapshot, change.Save);
                 deliveries.Add(new(peer, change.Attribute));
             }
             if (change.Broadcast is { } ratio)
@@ -270,11 +271,11 @@ public sealed partial class OnlineCombat
         });
     }
 
-    private byte[]? ReadPlayerSave(OnlinePlayer session) =>
-        controlPlane.ReadSave(session.CharacterId.ToString());
+    private CharacterSnapshot? ReadPlayerState(OnlinePlayer player) =>
+        controlPlane.ReadCharacter(player.AccountId, player.CharacterId);
 
-    private void WritePlayerSave(OnlinePlayer session, byte[] updated)
-    {
-        controlPlane.WriteSave(session.CharacterId.ToString(), updated);
-    }
+    private byte[]? ReadPlayerSave(OnlinePlayer player) => ReadPlayerState(player)?.Save;
+
+    private void WritePlayerSave(CharacterSnapshot previous, byte[] updated) =>
+        controlPlane.UpdateCharacter(previous, updated);
 }
