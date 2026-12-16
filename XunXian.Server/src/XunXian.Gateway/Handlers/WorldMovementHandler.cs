@@ -67,7 +67,7 @@ public sealed class WorldMovementHandler
             bool movedHorizontally = session.Position.X != position.X || session.Position.Z != position.Z;
             if (movedHorizontally)
             {
-                if (session.OnlineCast is { } cast && IsBasicAttack(cast.Skill))
+                if (session.OnlineCast is { } cast && OnlineSkillRules.IsMeleeBasic(cast.Skill))
                 {
                     session.OnlineCast = null;
                     session.SkillProjectiles.Clear();
@@ -101,7 +101,6 @@ public sealed class WorldMovementHandler
         return deliveries;
     }
 
-    private static bool IsBasicAttack(ushort skill) => skill == 2001;
 
     public IReadOnlyList<OutboundDelivery> HandleMoveMethod(GatewayPeerSession session, byte method,
         IReadOnlyCollection<GatewayPeerSession> allPeers, double sightRadius)

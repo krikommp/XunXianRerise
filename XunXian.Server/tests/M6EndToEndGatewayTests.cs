@@ -27,39 +27,13 @@ static class M6EndToEndGatewayTests
         var saveDir = Directory.CreateTempSubdirectory("xx-m6-e2e-");
         try
         {
-            var mbDir = Directory.CreateDirectory(Path.Combine(saveDir.FullName, "mb"));
-            File.WriteAllBytes(Path.Combine(mbDir.FullName, "index_list.txt"), Gb18030.GetBytes("h\n"));
-            using var res = new WorldResources(saveDir.FullName, ["mb"]);
-            var tableSet = TableSet.Load(res, "mb");
-
-            SkillCatalog? skills = null;
-            var mainRoot = Environment.GetEnvironmentVariable("XX_MAIN_ROOT");
-            if (!string.IsNullOrEmpty(mainRoot) && File.Exists(mainRoot))
-            {
-                var realManager = ResourceCatalog.Read(mainRoot).OpenTableManager([
-                    196, 197, 198, KnownTableIds.GlobalSetting,
-                ]);
-                skills = new SkillCatalog(realManager);
-            }
-
-            var combatEngine = new TrialCombatEngine(tableSet.Manager);
-            combatEngine.Skills[2045] = new TrialSkill(
-                SkillId: 2045,
-                CooldownSeconds: 2,
-                RangeMetres: 15f,
-                BaseAmount: 120,
-                ResourceCost: 30,
-                DamageKind: 1,
-                CostAtSeconds: 0.1,
-                HitAtSeconds: 0.2,
-                RecoverySeconds: 0.4,
-                TotalSeconds: 0.6);
-
             var plane = new OfflineControlPlane(saveDir.FullName);
             GatewayCharacters.Seed(plane, "m6hero1", 201001);
             GatewayCharacters.Seed(plane, "m6hero2", 201002);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene"), new SceneTemplate(1, 1, 30), 1);
-            var server = new NativeGatewayServer(plane, scene, skills, combatEngine);
+            var server = new NativeGatewayServer(plane, scene);
+            GatewayCharacters.Learn(plane, 201001, 2045);
+            server.Handlers.Combat.ConfigureSkills(new GatewaySkillFixture());
 
             await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0)
             {
@@ -135,9 +109,11 @@ static class M6EndToEndGatewayTests
             BinaryPrimitives.WriteUInt32LittleEndian(skillBody.AsSpan(6, 4), 100u);
             await c1.SendRoutedAsync(NativeAppCodecs.RouteCurrentGzs, skillBody);
 
-            // c1 receives MP update (470), SkillStart, and target HP update (880)
-            var (_, mpPkt) = await c1.ReceiveAppMessageAsync(timeout);
+            // Facing, start and cooldown precede the timed resource and hit checkpoints.
+            Check.Equal((byte)0x83, (await c1.ReceiveAppMessageAsync(timeout)).Item2[1]);
             var (_, castSelfPkt) = await c1.ReceiveAppMessageAsync(timeout);
+            Check.Equal((byte)0xBF, (await c1.ReceiveAppMessageAsync(timeout)).Item2[1]);
+            var (_, mpPkt) = await c1.ReceiveAppMessageAsync(timeout);
             var (_, targetHpForC1) = await c1.ReceiveAppMessageAsync(timeout);
             Check.Equal((byte)0x71, mpPkt[0]);
             Check.Equal((byte)0xB6, mpPkt[1]);
@@ -149,6 +125,7 @@ static class M6EndToEndGatewayTests
             Check.Equal(880, BinaryPrimitives.ReadInt32LittleEndian(targetHpForC1.AsSpan(4, 4)));
 
             // c2 receives SkillStart, HP update (880), FightStatus(true)
+            Check.Equal((byte)0x83, (await c2.ReceiveAppMessageAsync(timeout)).Item2[1]);
             var (_, castC2Pkt) = await c2.ReceiveAppMessageAsync(timeout);
             var (_, hpC2Pkt) = await c2.ReceiveAppMessageAsync(timeout);
             var (_, fightC2Pkt) = await c2.ReceiveAppMessageAsync(timeout);
@@ -351,14 +328,14 @@ static class M6EndToEndGatewayTests
             using var res = new WorldResources(saveDir.FullName, ["mb"]);
             var tableSet = TableSet.Load(res, "mb");
 
-            var combatEngine = new TrialCombatEngine(tableSet.Manager);
-            combatEngine.Skills[4001] = new TrialSkill(4001, CooldownSeconds: 0, RangeMetres: 20f, BaseAmount: 25, ResourceCost: 13, DamageKind: 1, 0, 0, 0, 0);
             var fieldEngine = new XunXian.Runtime.Combat.FieldCombatEngine(tableSet.Manager);
 
             var plane = new OfflineControlPlane(saveDir.FullName);
             GatewayCharacters.Seed(plane, "field1", 101001, 2458, 1341);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene-1-1"), new SceneTemplate(1, 1, 60), 1);
-            var server = new NativeGatewayServer(plane, scene, combatEngine: combatEngine, fieldEngine: fieldEngine);
+            var server = new NativeGatewayServer(plane, scene, fieldEngine: fieldEngine);
+            GatewayCharacters.Learn(plane, 101001, 4001);
+            server.Handlers.Combat.ConfigureSkills(new GatewaySkillFixture());
             var npc = new OnlineNpc(new SentryActor(2,
                 new XunXian.Runtime.Combat.SentryProfile(25124, 3, 25, 15, 20f, [new XunXian.Runtime.Combat.AttackBand(0f, 30f, [6010])], [], new Dictionary<int, int>()),
                 new XunXian.Gameplay.Skills.Vec3F(2458f, 14f, 1341f)), 1,
@@ -447,11 +424,11 @@ static class M6EndToEndGatewayTests
                 return s;
             }
 
-            var combatEngine = new TrialCombatEngine(snapshot.Main.Manager);
-            combatEngine.Skills[4028] = new TrialSkill(4028, 0, 0f, 0, 10, 1, 0, 0, 0, 0);
             var plane = new OfflineControlPlane(saveDir.FullName);
             GatewayCharacters.Seed(plane, "stage4u", 101001);
-            var server = new NativeGatewayServer(plane, Resolve(1, 1), gameplay.Skills, combatEngine, sceneResolver: Resolve);
+            var server = new NativeGatewayServer(plane, Resolve(1, 1), sceneResolver: Resolve);
+            GatewayCharacters.Learn(plane, 101001, 4028);
+            server.Handlers.Combat.ConfigureSkills(new GatewaySkillFixture());
 
             await using var host = new NativeGatewayHost(server, gameplay, "127.0.0.1", 0);
             host.Start();

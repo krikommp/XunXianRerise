@@ -31,8 +31,6 @@ public sealed class GatewayPacketHandlers
         GatewayLineRouter lines,
         GatewaySightSync? sightSync = null,
         SavedScene? scene = null,
-        SkillCatalog? skills = null,
-        TrialCombatEngine? combatEngine = null,
         Func<ushort, byte, SavedScene?>? sceneResolver = null,
         IReadOnlySet<int>? clientSyncAttributeIds = null,
         Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null,
@@ -40,7 +38,7 @@ public sealed class GatewayPacketHandlers
         ItemUseRuntime? itemUseRuntime = null)
     {
         movement = new WorldMovementHandler(sightSync ?? new GatewaySightSync(), scene);
-        Combat = new CombatPacketHandler(skills, combatEngine, fieldEngine, controlPlane);
+        Combat = new CombatPacketHandler(fieldEngine, controlPlane);
         lobby = new LobbyPacketHandler(controlPlane, lines, scene, movement, sceneResolver, clientSyncAttributeIds, tableRowLookup, Combat);
         InventoryQuest = new InventoryQuestHandler(scene, controlPlane, tableRowLookup, itemUseRuntime);
         Social = new SocialPacketHandler();

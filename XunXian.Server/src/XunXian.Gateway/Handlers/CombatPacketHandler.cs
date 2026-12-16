@@ -15,8 +15,6 @@ public sealed partial class CombatPacketHandler
 {
     public const int MoneyTemplateId = LootItem.Money;
 
-    private readonly SkillCatalog? skills;
-    private readonly TrialCombatEngine? combatEngine;
     private readonly FieldCombatEngine? fieldEngine;
     private readonly OfflineControlPlane? controlPlane;
     private readonly Dictionary<(ulong CharacterId, int SkillId), long> cooldownUntilMs = [];
@@ -24,13 +22,9 @@ public sealed partial class CombatPacketHandler
     private IReadOnlyList<OnlineNpc> npcs => World.Npcs;
     private ulong nextDropItemId = 9000000000UL;
     public CombatPacketHandler(
-        SkillCatalog? skills,
-        TrialCombatEngine? combatEngine = null,
         FieldCombatEngine? fieldEngine = null,
         OfflineControlPlane? controlPlane = null)
     {
-        this.skills = skills;
-        this.combatEngine = combatEngine;
         this.fieldEngine = fieldEngine;
         this.controlPlane = controlPlane;
     }
@@ -68,183 +62,7 @@ public sealed partial class CombatPacketHandler
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
-        var deliveries = new List<OutboundDelivery>();
-        var skillCmd = NativeAppCodecs.DecodeWorldSkillTask(body);
-        if (onlineSkills != null)
-            return BeginOnlineCast(session, skillCmd, allPeers, sightRadius);
-        SkillDefinition? skillDef = null;
-        skills?.TryGetDefinition(196, skillCmd.SkillId, out skillDef);
-
-        int manaCost = 0;
-        int baseDamage = 0;
-        int cooldownSeconds = 0;
-        ushort cooldownGroup = skillCmd.SkillId;
-        long nowMs = Environment.TickCount64;
-        double nowSec = nowMs / 1000.0;
-
-        if (combatEngine != null && combatEngine.Skills.TryGetValue(skillCmd.SkillId, out var trialSkill))
-        {
-            var cdKey = (session.CharacterId, skillCmd.SkillId);
-            if (cooldownUntilMs.TryGetValue(cdKey, out long readyAt) && nowMs < readyAt)
-            {
-                deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeFightStatus((ushort)session.AutoId, false)));
-                return deliveries;
-            }
-            if (session.CombatHealth <= 0 || session.CombatMana < trialSkill.ResourceCost)
-            {
-                deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeFightStatus((ushort)session.AutoId, false)));
-                return deliveries;
-            }
-            manaCost = trialSkill.ResourceCost;
-            baseDamage = trialSkill.BaseAmount;
-            cooldownSeconds = trialSkill.CooldownSeconds;
-            if (cooldownSeconds > 0)
-            {
-                cooldownUntilMs[cdKey] = nowMs + (cooldownSeconds * 1000L);
-            }
-        }
-        else if (skillDef != null)
-        {
-            baseDamage = 22;
-        }
-
-        if (session.CombatHealth <= 0)
-        {
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeFightStatus((ushort)session.AutoId, false)));
-            return deliveries;
-        }
-
-        session.LastCombatMs = nowMs;
-
-        if (manaCost > 0)
-        {
-            session.CombatMana -= manaCost;
-            if (session.OriginalClient)
-            {
-                PersistPlayerAttributes(session, new Dictionary<int, int>
-                {
-                    [PlayerAttributeIds.Mana] = session.CombatMana,
-                });
-            }
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Mana, session.CombatMana)));
-        }
-
-        if (session.OriginalClient && cooldownSeconds > 0)
-        {
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeCooldown(true, cooldownGroup, (uint)cooldownSeconds, (uint)cooldownSeconds)));
-        }
-
-        var castPacket = GatewayWorldEntry.EncodeSkillStart(
-            (ushort)session.AutoId,
-            skillCmd.SkillId,
-            skillCmd.TargetId,
-            0,
-            skillCmd.ClientTick,
-            0,
-            skillCmd.AimXyz.X,
-            skillCmd.AimXyz.Z,
-            skillCmd.AimNavigation);
-        deliveries.Add(new OutboundDelivery(session, 0, castPacket));
-
-        var peersInScene = allPeers
-            .Where(p => p.InWorld && p.SharesScene(session) && p.HandshakeState == PeerHandshakeState.Established)
-            .ToArray();
-        var snapshots = peersInScene.Select(p => new SightSnapshotPeer(p.CharacterId, p.AutoId, p.Position)).ToArray();
-        var observer = new SightSnapshotPeer(session.CharacterId, session.AutoId, session.Position);
-        var query = GatewaySight.Nearby(snapshots, [], sightRadius, observer).First();
-        var byAutoId = peersInScene.ToDictionary(p => p.AutoId);
-
-        foreach (int nearbyAutoId in query.NearbyPlayers.Keys)
-        {
-            if (byAutoId.TryGetValue(nearbyAutoId, out var nearbyPeer))
-            {
-                deliveries.Add(new OutboundDelivery(nearbyPeer, 0, castPacket));
-            }
-        }
-
-        // Self-buff career skills (4028 fire cover, 2025 luosha buff)
-        if (skillCmd.SkillId is 4028 or 2025)
-        {
-            ushort group = skillCmd.SkillId == 4028 ? (ushort)6002 : (ushort)1548;
-            int durSec = skillCmd.SkillId == 4028 ? 60 : 600;
-            ushort serial = session.NextStateSerial++;
-            session.ActiveStates[serial] = (group, nowSec + durSec);
-            var statePkt = GatewayWorldEntry.EncodeSwordState((ushort)session.AutoId, group, serial, remove: false, duration: durSec);
-            deliveries.Add(new OutboundDelivery(session, 0, statePkt));
-            foreach (int nearbyAutoId in query.NearbyPlayers.Keys)
-            {
-                if (byAutoId.TryGetValue(nearbyAutoId, out var nearbyPeer))
-                {
-                    deliveries.Add(new OutboundDelivery(nearbyPeer, 0, statePkt));
-                }
-            }
-        }
-
-        if (baseDamage > 0 && skillCmd.TargetId != 0)
-        {
-            if (byAutoId.TryGetValue(skillCmd.TargetId, out var targetPeer))
-            {
-                int targetHp = targetPeer.CombatHealth;
-                int appliedDamage = ResolvePlayerDamage(skillCmd.SkillId, baseDamage, session.Appearance.Level, targetPeer.Appearance.Level, ref targetHp,
-                    new Dictionary<int, (int, double)>(), new Dictionary<int, (int, double)>());
-                targetPeer.CombatHealth = targetHp;
-                targetPeer.LastCombatMs = nowMs;
-                var hpPacket = GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, targetPeer.CombatHealth);
-                var fightPacket = GatewayWorldEntry.EncodeFightStatus((ushort)targetPeer.AutoId, true);
-                deliveries.Add(new OutboundDelivery(session, 0, hpPacket));
-                deliveries.Add(new OutboundDelivery(targetPeer, 0, hpPacket));
-                deliveries.Add(new OutboundDelivery(targetPeer, 0, fightPacket));
-                if (session.OriginalClient && appliedDamage > 0)
-                {
-                    deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeCombatValue((ushort)targetPeer.AutoId, (uint)appliedDamage, 5)));
-                }
-            }
-            else
-            {
-                var targetNpc = npcs.FirstOrDefault(n => n.SceneId == session.SceneId && n.Line == session.GzsIndex && n.ObjectId == skillCmd.TargetId && n.Actor.IsAlive);
-                if (targetNpc != null)
-                {
-                    int targetHp = targetNpc.Actor.Health;
-                    int appliedDamage = ResolvePlayerDamage(skillCmd.SkillId, baseDamage, session.Appearance.Level, targetNpc.Level, ref targetHp,
-                        new Dictionary<int, (int, double)>(), targetNpc.Actor.Effects);
-                    if (fieldEngine != null)
-                    {
-                        fieldEngine.OnDamaged(targetNpc.Actor, session.AutoId, appliedDamage, appliedDamage, percentageThreat: false);
-                    }
-                    else
-                    {
-                        targetNpc.Actor.FirstAttackerId ??= session.AutoId;
-                        targetNpc.Actor.Health = Math.Max(0, targetNpc.Actor.Health - appliedDamage);
-                        CombatRules.ChangeThreat(targetNpc.Actor.ThreatTargets, session.AutoId, appliedDamage, percentage: false, scenePlayers: true);
-                    }
-
-                    int ratio = targetNpc.Actor.Health <= 0
-                        ? 0
-                        : Math.Clamp((int)Math.Ceiling(targetNpc.Actor.Health * 100.0 / Math.Max(1, targetNpc.Actor.MaxHealth)), 1, 100);
-
-                    var viewers = new List<GatewayPeerSession> { session };
-                    foreach (int nearbyAutoId in query.NearbyPlayers.Keys)
-                    {
-                        if (byAutoId.TryGetValue(nearbyAutoId, out var nearbyPeer)) viewers.Add(nearbyPeer);
-                    }
-
-                    var ratioPkt = GatewayWorldEntry.EncodeHealthRatio((ushort)targetNpc.ObjectId, (ushort)ratio);
-                    var dmgPkt = GatewayWorldEntry.EncodeCombatValue((ushort)targetNpc.ObjectId, (uint)appliedDamage, 5);
-                    foreach (var v in viewers)
-                    {
-                        deliveries.Add(new OutboundDelivery(v, 0, ratioPkt));
-                        deliveries.Add(new OutboundDelivery(v, 0, dmgPkt));
-                    }
-
-                    if (targetNpc.Actor.Health <= 0)
-                    {
-                        HandleNpcDeath(targetNpc, nowSec, viewers, deliveries);
-                    }
-                }
-            }
-        }
-
-        return deliveries;
+        return BeginOnlineCast(session, NativeAppCodecs.DecodeWorldSkillTask(body), allPeers, sightRadius);
     }
 
     public IReadOnlyList<OutboundDelivery> HandleCancelState(GatewayPeerSession session, ReadOnlySpan<byte> body)
@@ -467,7 +285,7 @@ public sealed partial class CombatPacketHandler
                 }
                 PollNaturalRecovery(peer, peersInWorld, nowSec, sightRadius, deliveries);
             }
-            PollRage(peer, peersInWorld, nowSec, nowMs, deliveries);
+            PollRage(peer, peersInWorld, nowSec, sightRadius, deliveries);
         }
 
         // Expire self-buff states
@@ -531,26 +349,6 @@ public sealed partial class CombatPacketHandler
         }
     }
 
-    private int ResolvePlayerDamage(
-        int skillId,
-        int baseDamage,
-        int casterLevel,
-        int targetLevel,
-        ref int targetHp,
-        IReadOnlyDictionary<int, (int Serial, double Deadline)> casterEffects,
-        IReadOnlyDictionary<int, (int Serial, double Deadline)> targetEffects)
-    {
-        if (combatEngine != null && combatEngine.Skills.ContainsKey(skillId))
-        {
-            var impact = new TrialImpact(0, 0, skillId, 0);
-            var res = combatEngine.ResolveImpact(impact, 0, casterLevel, 0, targetLevel, ref targetHp, casterEffects, targetEffects);
-            if (!res.Rejected) return res.HealthLost;
-        }
-        int lost = Math.Min(targetHp, Math.Max(0, baseDamage));
-        targetHp -= lost;
-        return lost;
-    }
-
     private static int NextDraw(int maxExclusive) => Random.Shared.Next(maxExclusive);
 
     private void PollNaturalRecovery(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers,
@@ -581,12 +379,11 @@ public sealed partial class CombatPacketHandler
     }
 
     private void PollRage(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers,
-        double now, long nowMs, List<OutboundDelivery> deliveries)
+        double now, double sight, List<OutboundDelivery> deliveries)
     {
         if (!peer.OriginalClient || peer.CombatHealth <= 0 || peer.Appearance.Career is not (1 or 2)) return;
         ushort actor = (ushort)peer.AutoId;
-        bool fighting = onlineSkills != null ? peer.InFight : nowMs - peer.LastCombatMs < 2000 || npcs.Any(npc => npc.SceneId == peer.SceneId && npc.Line == peer.GzsIndex &&
-            npc.Actor.IsAlive && npc.Actor.ThreatTargets.ContainsKey(peer.AutoId));
+        bool fighting = peer.InFight;
         peer.RageClock.Poll(now, actor, peer.Appearance.Career, fighting, double.NegativeInfinity, amount =>
         {
             if (ReadPlayerSave(peer) is not { } save) return true;
@@ -597,7 +394,7 @@ public sealed partial class CombatPacketHandler
                 deliveries.Add(new(peer, 0, change.Attribute));
             }
             if (change.Broadcast is { } ratio)
-                foreach (var viewer in peers.Where(viewer => viewer.SharesScene(peer)))
+                foreach (var viewer in Viewers(peer, peers, sight))
                     deliveries.Add(new(viewer, 0, ratio));
             return true;
         });

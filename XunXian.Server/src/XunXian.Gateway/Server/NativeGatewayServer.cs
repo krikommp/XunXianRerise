@@ -14,7 +14,6 @@ public sealed class NativeGatewayServer
 {
     public OfflineControlPlane ControlPlane { get; }
     public SavedScene? Scene { get; }
-    public SkillCatalog? Skills { get; }
     public GatewayLineRouter LineRouter { get; }
     public GatewaySceneRegistry SceneRegistry { get; }
     public GatewayPacketHandlers Handlers { get; }
@@ -24,8 +23,6 @@ public sealed class NativeGatewayServer
     public NativeGatewayServer(
         OfflineControlPlane? controlPlane = null,
         SavedScene? scene = null,
-        SkillCatalog? skills = null,
-        TrialCombatEngine? combatEngine = null,
         Func<ushort, byte, SavedScene?>? sceneResolver = null,
         IReadOnlySet<int>? clientSyncAttributeIds = null,
         Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null,
@@ -34,11 +31,10 @@ public sealed class NativeGatewayServer
     {
         ControlPlane = controlPlane ?? new OfflineControlPlane();
         Scene = scene;
-        Skills = skills;
         LineRouter = new GatewayLineRouter();
         SceneRegistry = new GatewaySceneRegistry();
         Handlers = new GatewayPacketHandlers(
-            ControlPlane, LineRouter, SightSync, Scene, Skills, combatEngine,
+            ControlPlane, LineRouter, SightSync, Scene,
             sceneResolver, clientSyncAttributeIds, tableRowLookup, fieldEngine, itemUseRuntime);
     }
 

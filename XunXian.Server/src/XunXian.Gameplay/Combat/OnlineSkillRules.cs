@@ -33,8 +33,21 @@ public sealed class TimedSkillCast(CastProgram program, double start)
     }
 }
 
-public sealed class OnlineSkillRules(ResourceCatalog catalog, TableManager tables)
+public interface IOnlineSkillRules
 {
+    CastProgram Compile(int id, int rank, IReadOnlySet<int> states, bool targetDown, Func<int, int> draw, bool npc = false);
+    float ActorRadius(int template);
+    float GroundSpeed(int template, int column);
+    bool HasWeapons(byte[] save, int flags);
+    int NpcPhysicalDamage(int power, int level, CastContact hit, byte[] target);
+    int PhysicalDamage(byte[] source, CastContact hit, int? template, byte[]? target, IEnumerable<ushort> activeGroups);
+    RecoveryRules Recovery { get; }
+}
+
+public sealed class OnlineSkillRules(ResourceCatalog catalog, TableManager tables) : IOnlineSkillRules
+{
+    // native_gateway_server.py MELEE_BASICS, only used for continuous input.
+    public static bool IsMeleeBasic(int id) => id is 2001 or 3001;
     private readonly SkillCatalog skills = new(tables);
     private readonly SceneRules stats = new(catalog);
     private readonly NpcDefinitions npcs = new(catalog);
@@ -123,15 +136,6 @@ public sealed class OnlineSkillRules(ResourceCatalog catalog, TableManager table
             // The contact stage completes the action. Repeating/combining stages is a separate input path.
             if (effects.Any(effect => effect is CastContact { TravelPerStep: 0 })) break;
             slot = next;
-        }
-        if (id == 2001)
-        {
-            var contact = effects.OfType<CastContact>().SingleOrDefault();
-            if (contact != null)
-            {
-                effects.Add(contact with { At = contact.At + 0.18 });
-                effects.Add(contact with { At = contact.At + 0.36 });
-            }
         }
         if (effects.Count == 0 || effects.All(effect => effect is CastSpend))
             throw new InvalidDataException("skill has no supported effect");

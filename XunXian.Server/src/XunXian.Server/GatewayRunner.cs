@@ -29,7 +29,6 @@ public static partial class GatewayRunner
         ItemUseRuntime? itemUseRuntime = null;
         ResourceCatalog? dpkCatalog = null;
         TableManager? dpkTables = null;
-        SkillCatalog? dpkSkills = null;
         FieldCombatEngine? fieldCombat = null;
         HashSet<int>? syncAttributeIds = null;
         Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null;
@@ -58,7 +57,6 @@ public static partial class GatewayRunner
                 .. MethodUnitIndex.MethodUnitInputs,
                 .. SkillCatalog.GroupTables.SelectMany(group => new[] { group, group + 1, group + 2 }),
             ]);
-            dpkSkills = new SkillCatalog(dpkTables);
             fieldCombat = new FieldCombatEngine(dpkTables);
 
             var syncTable = dpkTables.Table(GatewayWorldEntry.PlayerAttributeTable);
@@ -104,7 +102,6 @@ public static partial class GatewayRunner
             var server = new NativeGatewayServer(
                 plane,
                 initialScene,
-                dpkSkills ?? gameplay?.Skills,
                 sceneResolver: ResolveScene,
                 clientSyncAttributeIds: syncAttributeIds,
                 tableRowLookup: tableRowLookup,
