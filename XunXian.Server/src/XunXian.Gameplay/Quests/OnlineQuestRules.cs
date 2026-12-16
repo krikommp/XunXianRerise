@@ -6,6 +6,11 @@ public sealed record QuestRule(ushort Id, int MinimumLevel = 1, ushort? Scene = 
     ushort[]? Prerequisites = null, int? KillTemplate = null, ushort KillCount = 0,
     int Experience = 0, int Money = 0, int[]? Skills = null);
 
+public interface IQuestRuleProvider
+{
+    OnlineQuestRules Rules { get; }
+}
+
 public sealed class OnlineQuestRules
 {
     private readonly Dictionary<ushort, QuestRule> rules;

@@ -7,26 +7,49 @@ namespace XunXian.Runtime.Scenes;
 
 public sealed partial class OnlineCombat
 {
-    private sealed record NpcCast(TimedSkillCast Clock, OnlinePlayer Target, ushort Yaw, int ObjectId, double End)
+    private sealed record NpcCast(TimedSkillCast Clock, OnlinePlayer Target, ushort Yaw, int ObjectId, double End, SkillSelection Selection)
     {
         public int TargetId { get; } = Target.AutoId;
     }
-    private sealed record NpcProjectile(OnlinePlayer Target, CastContact Hit, ushort Yaw, int ObjectId, double Due)
+    private sealed record NpcProjectile(OnlinePlayer Target, CastContact Hit, ushort Yaw, int ObjectId, double Due, SkillSelection Selection)
     {
         public int TargetId { get; } = Target.AutoId;
     }
     private readonly Dictionary<OnlineNpc, NpcCast> npcCasts = [];
     private readonly List<(OnlineNpc Npc, NpcProjectile Projectile)> npcProjectiles = [];
 
+    private void EndNpcCast(OnlineNpc npc)
+    {
+        if (npcCasts.Remove(npc, out var cast)) cast.Selection.Dispose();
+    }
+
+    private void EndNpcProjectiles(OnlineNpc npc)
+    {
+        foreach (var launched in npcProjectiles.Where(item => item.Npc == npc).ToArray())
+        {
+            npcProjectiles.Remove(launched);
+            launched.Projectile.Selection.Dispose();
+        }
+    }
+
+    internal void ClearNpcAbilities()
+    {
+        foreach (var npc in npcCasts.Keys.ToArray()) EndNpcCast(npc);
+        foreach (var (npc, _) in npcProjectiles.ToArray()) EndNpcProjectiles(npc);
+    }
+
     private bool BeginNpcCast(OnlineNpc npc, OnlinePlayer target, int skillId, double now, double sight,
         IReadOnlyCollection<OnlinePlayer> peers, List<WorldDelivery> deliveries)
     {
+        using var selected = SelectSkills();
+        if (selected == null) return false;
+        var rules = selected.Rules;
         CastProgram program;
         try
         {
-            program = onlineSkills!.Compile(skillId, 1, npc.Actor.Effects.Keys.ToHashSet(), false, NextDraw, npc: true);
+            program = rules.Compile(skillId, 1, npc.Actor.Effects.Keys.ToHashSet(), false, NextDraw, npc: true);
             if (!program.RequiresTarget || Vec3F.DistanceXZ(npc.Position, target.Position) >
-                program.Reach + onlineSkills.ActorRadius(target.Appearance.Model) + onlineSkills.ActorRadius(npc.TemplateId)) return false;
+                program.Reach + rules.ActorRadius(target.Appearance.Model) + rules.ActorRadius(npc.TemplateId)) return false;
         }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
         {
@@ -37,7 +60,7 @@ public sealed partial class OnlineCombat
         ushort yaw = (ushort)SkillMotionMath.WorldHeading(npc.Position, target.Position);
         npc.Actor.BusyUntil = now + duration;
         npc.Actor.NextActionAt = now + duration;
-        npcCasts[npc] = new(new TimedSkillCast(program, now), target, yaw, npc.ObjectId, now + duration);
+        npcCasts[npc] = new(new TimedSkillCast(program, now), target, yaw, npc.ObjectId, now + duration, selected.Retain());
         var packet = new SkillStart((ushort)npc.ObjectId, (ushort)skillId, (ushort)target.AutoId, 0,
             (uint)NextDraw(int.MaxValue), yaw, npc.Position.X, npc.Position.Z, npc.NavId);
         foreach (var viewer in NpcViewers(npc, peers, sight)) deliveries.Add(new(viewer, packet));
@@ -50,11 +73,11 @@ public sealed partial class OnlineCombat
         var target = cast.Target;
         if (npc.ObjectId != cast.ObjectId || target.AutoId != cast.TargetId || !target.InWorld || target.SceneId != npc.SceneId || target.GzsIndex != npc.Line || target.CombatHealth <= 0)
         {
-            npcCasts.Remove(npc);
+            EndNpcCast(npc);
             return;
         }
         bool done = cast.Clock.Advance(now, effect => ApplyNpcEffect(npc, cast, effect, now, sight, peers, deliveries));
-        if (done && now >= cast.End) npcCasts.Remove(npc);
+        if (done && now >= cast.End) EndNpcCast(npc);
     }
 
     private bool ApplyNpcEffect(OnlineNpc npc, NpcCast cast, CastEffect effect, double now, double sight,
@@ -77,10 +100,11 @@ public sealed partial class OnlineCombat
                 if (hit.TravelPerStep > 0)
                 {
                     int flightSteps = Math.Max(1, (int)Math.Truncate(Vec3F.DistanceXZ(npc.Position, target.Position) / hit.TravelPerStep));
-                    npcProjectiles.Add((npc, new(target, hit, cast.Yaw, cast.ObjectId, now + flightSteps * (WorldClock.StepMs / 1000d))));
+                    npcProjectiles.Add((npc, new(target, hit, cast.Yaw, cast.ObjectId,
+                        now + flightSteps * (WorldClock.StepMs / 1000d), cast.Selection.Retain())));
                     return true;
                 }
-                ResolveNpcHit(npc, target, hit, cast.Yaw, sight, peers, now, deliveries);
+                ResolveNpcHit(npc, target, hit, cast.Yaw, sight, peers, now, deliveries, cast.Selection.Rules);
                 return true;
             default:
                 return true;
@@ -93,22 +117,23 @@ public sealed partial class OnlineCombat
         foreach (var (npc, projectile) in npcProjectiles.Where(item => item.Projectile.Due <= now).ToArray())
         {
             npcProjectiles.Remove((npc, projectile));
+            using var selection = projectile.Selection;
             if (npc.ObjectId != projectile.ObjectId || projectile.Target.AutoId != projectile.TargetId || !npc.Actor.IsAlive || !projectile.Target.InWorld ||
                 projectile.Target.SceneId != npc.SceneId || projectile.Target.GzsIndex != npc.Line || projectile.Target.CombatHealth <= 0) continue;
-            ResolveNpcHit(npc, projectile.Target, projectile.Hit, projectile.Yaw, sight, peers, now, deliveries);
+            ResolveNpcHit(npc, projectile.Target, projectile.Hit, projectile.Yaw, sight, peers, now, deliveries, selection.Rules);
         }
     }
 
     private void ResolveNpcHit(OnlineNpc npc, OnlinePlayer target, CastContact hit, ushort yaw,
-        double sight, IReadOnlyCollection<OnlinePlayer> peers, double now, List<WorldDelivery> deliveries)
+        double sight, IReadOnlyCollection<OnlinePlayer> peers, double now, List<WorldDelivery> deliveries, IOnlineSkillRules rules)
     {
-        if (Vec3F.DistanceXZ(npc.Position, target.Position) > hit.Reach + onlineSkills!.ActorRadius(target.Appearance.Model) ||
+        if (Vec3F.DistanceXZ(npc.Position, target.Position) > hit.Reach + rules.ActorRadius(target.Appearance.Model) ||
             !SkillMotionMath.InArc(npc.Position, target.Position, yaw, hit.Arc)) return;
         var snapshot = ReadPlayerState(target);
         if (snapshot == null) return;
         var save = snapshot.Save;
         int damage;
-        try { damage = Math.Min(target.CombatHealth, onlineSkills.NpcPhysicalDamage(npc.Actor.Profile.BaseAttack, npc.Level, hit, save)); }
+        try { damage = Math.Min(target.CombatHealth, rules.NpcPhysicalDamage(npc.Actor.Profile.BaseAttack, npc.Level, hit, save)); }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
         {
             return;

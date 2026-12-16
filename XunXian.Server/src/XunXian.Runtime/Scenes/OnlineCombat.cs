@@ -148,7 +148,7 @@ public sealed partial class OnlineCombat
 
                 if (step.SelectedTargetId is not int targetId || !byAutoId.TryGetValue(targetId, out var targetPeer) ||
                     targetPeer.CombatHealth <= 0) continue;
-                if (step.State == "cast" && step.SelectedSkillId is int skill && onlineSkills != null &&
+                if (step.State == "cast" && step.SelectedSkillId is int skill &&
                     BeginNpcCast(npc, targetPeer, skill, nowSec, sightRadius, peersInWorld, deliveries)) continue;
                 if (motion != null && step.State is "cast" or "pursue")
                     MoveActor(npc, targetPeer.Position, motion.MetresPerSecond, peersInWorld, sightRadius, deliveries);
@@ -196,8 +196,8 @@ public sealed partial class OnlineCombat
         List<OnlinePlayer> viewers,
         List<WorldDelivery> deliveries)
     {
-        npcCasts.Remove(npc);
-        npcProjectiles.RemoveAll(p => p.Npc == npc);
+        EndNpcCast(npc);
+        EndNpcProjectiles(npc);
         var winner = viewers.FirstOrDefault(v => v.AutoId == npc.Actor.FirstAttackerId)
             ?? viewers.OrderByDescending(v => npc.Actor.ThreatTargets.GetValueOrDefault(v.AutoId))
                 .FirstOrDefault(v => npc.Actor.ThreatTargets.ContainsKey(v.AutoId));

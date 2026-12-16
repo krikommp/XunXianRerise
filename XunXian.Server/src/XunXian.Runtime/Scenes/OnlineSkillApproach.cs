@@ -7,7 +7,7 @@ namespace XunXian.Runtime.Scenes;
 public sealed partial class OnlineCombat
 {
     private IReadOnlyList<WorldDelivery>? TryBeginApproach(OnlinePlayer peer, CastIntent request, Target target,
-        float reach, double now, double sight, IReadOnlyCollection<OnlinePlayer> peers)
+        float reach, double now, double sight, IReadOnlyCollection<OnlinePlayer> peers, SkillSelection selection)
     {
         if (peer.Navigation is not { } navigation || reach <= 0) return null;
         var start = peer.Position;
@@ -21,13 +21,13 @@ public sealed partial class OnlineCombat
         if (Vec3F.DistanceXZ(end, target.Position) > reach) return null;
 
         float speed;
-        try { speed = onlineSkills!.GroundSpeed(peer.Appearance.Model, peer.InFight ? 38 : peer.MoveMethod == 1 ? 23 : 22); }
+        try { speed = selection.Rules.GroundSpeed(peer.Appearance.Model, peer.InFight ? 38 : peer.MoveMethod == 1 ? 23 : 22); }
         catch (Exception error) when (error is InvalidDataException or FormatException or OverflowException) { return null; }
         if (!float.IsFinite(speed) || speed <= 0) return null;
 
         var motion = new GroundMotion(start, end, speed, GroundMotion.UpdateCount(now, peer.AutoId));
         peer.StopWalk();
-        peer.SkillApproach = new(request, target, motion, destination, sight);
+        peer.SkillApproach = new(request, target, motion, destination, sight, selection.Retain());
         ushort actor = (ushort)peer.AutoId;
         var deliveries = new List<WorldDelivery>
         {
@@ -56,11 +56,12 @@ public sealed partial class OnlineCombat
         }
         if (placement != null && targetPresent && !arrived) return;
 
+        using var selection = approach.Selection.Retain();
         peer.SkillApproach = null;
         var stop = new GroundMovement((ushort)peer.AutoId, 8, peer.Position, peer.AreaId, .21f);
         foreach (var viewer in Viewers(peer, peers, approach.Sight)) deliveries.Add(new(viewer, stop));
         if (placement != null && targetPresent)
-            deliveries.AddRange(BeginOnlineCast(peer, approach.Request, peers, approach.Sight, now));
+            deliveries.AddRange(BeginOnlineCast(peer, approach.Request, peers, approach.Sight, now, selection));
         else
             deliveries.AddRange(RejectSkill(peer, approach.Request.SkillId, "approach interrupted", SkillRejection.TargetUnavailable));
     }

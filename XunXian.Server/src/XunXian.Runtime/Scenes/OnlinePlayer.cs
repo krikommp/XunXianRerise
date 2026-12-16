@@ -12,10 +12,25 @@ public class OnlinePlayer
 
     public string CharacterName { get; set; } = "";
     public bool UsesNativeWorldFeatures { get; set; } = true;
-    internal OnlineCombat.OnlineCast? OnlineCast { get; set; }
-    internal OnlineCombat.SkillApproach? SkillApproach { get; set; }
+    private OnlineCombat.OnlineCast? onlineCast;
+    private OnlineCombat.SkillApproach? skillApproach;
+    internal OnlineCombat.OnlineCast? OnlineCast
+    {
+        get => onlineCast;
+        set { onlineCast?.Selection.Dispose(); onlineCast = value; }
+    }
+    internal OnlineCombat.SkillApproach? SkillApproach
+    {
+        get => skillApproach;
+        set { skillApproach?.Selection.Dispose(); skillApproach = value; }
+    }
     internal List<OnlineCombat.ProjectileImpact> SkillProjectiles { get; } = [];
     internal Dictionary<ushort, OnlineCombat.PeriodicRage> SkillRageStates { get; } = [];
+    internal void ClearSkillProjectiles()
+    {
+        foreach (var projectile in SkillProjectiles) projectile.Selection.Dispose();
+        SkillProjectiles.Clear();
+    }
     public byte MoveMethod { get; set; } = 1;
     public bool InFight { get; set; }
     public int? RecoverySecond { get; set; }

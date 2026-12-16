@@ -2,6 +2,7 @@ using XunXian.Protocol;
 using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Persistence;
+using XunXian.Scripting.Modules;
 
 namespace XunXian.Runtime.Scenes;
 
@@ -17,16 +18,45 @@ public sealed partial class OnlineCombat
             : Npc is { Actor.IsAlive: true } && Npc.ObjectId == npcObjectId && Npc.SceneId == source.SceneId && Npc.Line == source.GzsIndex;
     }
 
-    internal sealed record OnlineCast(TimedSkillCast Clock, int Scene, ushort Skill, double Sight, Target? Target, uint Seed);
+    internal sealed record OnlineCast(TimedSkillCast Clock, int Scene, ushort Skill, double Sight, Target? Target, uint Seed,
+        SkillSelection Selection);
     internal sealed record SkillApproach(CastIntent Request, Target Target, GroundMotion Motion,
-        RefreshPlacement Destination, double Sight);
-    internal sealed record ProjectileImpact(Target Target, CastContact Hit, ushort Skill, ushort Yaw, int Scene, double Due, double Sight);
+        RefreshPlacement Destination, double Sight, SkillSelection Selection);
+    internal sealed record ProjectileImpact(Target Target, CastContact Hit, ushort Skill, ushort Yaw, int Scene, double Due,
+        double Sight, SkillSelection Selection);
+
+    internal sealed class SkillSelection(IOnlineSkillRules rules, ModuleLease? lease) : IDisposable
+    {
+        private int count = 1;
+        public IOnlineSkillRules Rules { get; } = rules;
+        public SkillSelection Retain()
+        {
+            count++;
+            return this;
+        }
+        public void Dispose()
+        {
+            if (--count == 0) lease?.Dispose();
+        }
+    }
 
     internal sealed record PeriodicRage(ushort Group, double Next, double End, int Interval, int Amount);
     private IOnlineSkillRules? onlineSkills;
+    public string? SkillModule { get; set; }
+    internal WorldModules? ModuleCatalog { get; set; }
 
     internal IOnlineSkillRules? Rules => onlineSkills;
     public void ConfigureSkills(IOnlineSkillRules rules) => onlineSkills = rules;
+
+    private SkillSelection? SelectSkills()
+    {
+        if (SkillModule != null && ModuleCatalog?.Acquire(SkillModule) is { } lease)
+        {
+            if (lease.Manifest.Domain == ModuleDomain.Skill && lease.Module is IOnlineSkillRules rules) return new(rules, lease);
+            lease.Dispose();
+        }
+        return onlineSkills == null ? null : new(onlineSkills, null);
+    }
 
     public IReadOnlyList<WorldDelivery> HandleTargetSelection(OnlinePlayer peer, ushort targetId,
         IReadOnlyCollection<OnlinePlayer> peers, double sight)
@@ -43,10 +73,12 @@ public sealed partial class OnlineCombat
             peer.VisibleNpcs.Contains(targetId) && Vec3F.DistanceXZ(peer.Position, npc.Position) <= sight);
 
     private IReadOnlyList<WorldDelivery> BeginOnlineCast(OnlinePlayer peer, CastIntent request,
-        IReadOnlyCollection<OnlinePlayer> peers, double sight, double? at = null)
+        IReadOnlyCollection<OnlinePlayer> peers, double sight, double? at = null, SkillSelection? pinned = null)
     {
-        if (!peer.InWorld || onlineSkills == null || ReadPlayerSave(peer) is not { } save)
+        using var selected = pinned?.Retain() ?? SelectSkills();
+        if (!peer.InWorld || selected == null || ReadPlayerSave(peer) is not { } save)
             return [];
+        var rules = selected.Rules;
         if (peer.OnlineCast is { } running)
             return running.Skill == request.SkillId ? [] : RejectSkill(peer, request.SkillId, "another cast is active", SkillRejection.Busy);
         if (peer.CombatHealth <= 0 || peer.DeadAreaId != 0)
@@ -68,16 +100,16 @@ public sealed partial class OnlineCombat
         CastProgram program;
         try
         {
-            program = onlineSkills.Compile(request.SkillId, rank,
+            program = rules.Compile(request.SkillId, rank,
                 peer.ActiveStates.Values.Select(state => (int)state.Group).ToHashSet(), targetDown: false, NextDraw);
             if (summons.ContainsKey(request.SkillId))
                 program = program with { Effects = program.Effects.Append(new CastSummon(program.Duration)).OrderBy(effect => effect.At).ToArray() };
-            if (!onlineSkills.HasWeapons(save, program.WeaponFlags))
+            if (!rules.HasWeapons(save, program.WeaponFlags))
                 return RejectSkill(peer, request.SkillId, "required equipment missing");
             if (program.RequiresTarget)
             {
                 if (target == null) return RejectSkill(peer, request.SkillId, "target unavailable", SkillRejection.TargetUnavailable);
-                _ = DamageFor(peer, target, program.Effects.OfType<CastContact>().First(), save);
+                _ = DamageFor(rules, peer, target, program.Effects.OfType<CastContact>().First(), save, at ?? clock());
             }
         }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
@@ -97,9 +129,9 @@ public sealed partial class OnlineCombat
 
         if (program.RequiresTarget && target != null)
         {
-            float reach = program.Reach + TargetRadii(peer, target);
+            float reach = program.Reach + TargetRadii(rules, peer, target);
             if (Vec3F.DistanceXZ(peer.Position, target.Position) > reach)
-                return program.AutoApproach && TryBeginApproach(peer, request, target, reach, start, sight, peers) is { } move
+                return program.AutoApproach && TryBeginApproach(peer, request, target, reach, start, sight, peers, selected) is { } move
                     ? move : RejectSkill(peer, request.SkillId, "target out of cast range", SkillRejection.OutOfRange);
         }
         ushort actor = (ushort)peer.AutoId;
@@ -127,7 +159,7 @@ public sealed partial class OnlineCombat
         }
         peer.StopWalk();
         peer.OnlineCast = new(new TimedSkillCast(program, start), peer.SceneId, request.SkillId, sight,
-            program.RequiresTarget ? target : null, seed);
+            program.RequiresTarget ? target : null, seed, selected.Retain());
         var packet = new SkillStart(actor, request.SkillId, outgoingTarget, 0, seed,
             peer.Yaw, aim.X, aim.Z, aimNavigation);
         foreach (var viewer in viewers) deliveries.Add(new(viewer, packet));
@@ -139,8 +171,8 @@ public sealed partial class OnlineCombat
         return deliveries;
     }
 
-    private float TargetRadii(OnlinePlayer peer, Target target) => onlineSkills!.ActorRadius(peer.Appearance.Model) +
-        onlineSkills.ActorRadius(target.Npc?.TemplateId ?? target.Player!.Appearance.Model);
+    private static float TargetRadii(IOnlineSkillRules rules, OnlinePlayer peer, Target target) => rules.ActorRadius(peer.Appearance.Model) +
+        rules.ActorRadius(target.Npc?.TemplateId ?? target.Player!.Appearance.Model);
 
     private static IReadOnlyList<WorldDelivery> RejectSkill(OnlinePlayer peer, ushort skill, string reason, SkillRejection code = SkillRejection.Denied)
     {
@@ -160,7 +192,7 @@ public sealed partial class OnlineCombat
         {
             peer.OnlineCast = null;
             peer.SkillApproach = null;
-            peer.SkillProjectiles.Clear();
+            peer.ClearSkillProjectiles();
             peer.SkillRageStates.Clear();
             return;
         }
@@ -168,13 +200,15 @@ public sealed partial class OnlineCombat
         foreach (var impact in peer.SkillProjectiles.Where(impact => impact.Due <= now).ToArray())
         {
             peer.SkillProjectiles.Remove(impact);
+            using var selection = impact.Selection;
             if (peer.SceneId != impact.Scene || !impact.Target.Present(peer) || ReadPlayerSave(peer) is not { } save) continue;
-            if (Vec3F.DistanceXZ(peer.Position, impact.Target.Position) > impact.Hit.Reach + TargetRadii(peer, impact.Target) ||
+            if (Vec3F.DistanceXZ(peer.Position, impact.Target.Position) > impact.Hit.Reach + TargetRadii(selection.Rules, peer, impact.Target) ||
                 !SkillMotionMath.InArc(peer.Position, impact.Target.Position, impact.Yaw, impact.Hit.Arc))
                 continue;
             try
             {
-                ApplyOnlineHit(peer, impact.Target, DamageFor(peer, impact.Target, impact.Hit, save), peers, impact.Sight, now, deliveries);
+                ApplyOnlineHit(peer, impact.Target, DamageFor(selection.Rules, peer, impact.Target, impact.Hit, save, now),
+                    peers, impact.Sight, now, deliveries);
             }
             catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
             {
@@ -247,11 +281,13 @@ public sealed partial class OnlineCombat
                     if (hit.TravelPerStep > 0)
                     {
                         double travel = Math.Max(1, Math.Truncate(distance / hit.TravelPerStep)) * (WorldClock.StepMs / 1000d);
-                        peer.SkillProjectiles.Add(new(target, hit, cast.Skill, peer.Yaw, cast.Scene, now + travel, cast.Sight));
+                        peer.SkillProjectiles.Add(new(target, hit, cast.Skill, peer.Yaw, cast.Scene, now + travel, cast.Sight,
+                            cast.Selection.Retain()));
                     }
-                    else if (distance <= hit.Reach + TargetRadii(peer, target) &&
+                    else if (distance <= hit.Reach + TargetRadii(cast.Selection.Rules, peer, target) &&
                              SkillMotionMath.InArc(peer.Position, target.Position, peer.Yaw, hit.Arc))
-                        ApplyOnlineHit(peer, target, DamageFor(peer, target, hit, save), peers, cast.Sight, now, deliveries);
+                        ApplyOnlineHit(peer, target, DamageFor(cast.Selection.Rules, peer, target, hit, save, now),
+                            peers, cast.Sight, now, deliveries);
                     break;
             }
             return true;
@@ -292,10 +328,10 @@ public sealed partial class OnlineCombat
         return true;
     }
 
-    private int DamageFor(OnlinePlayer peer, Target target, CastContact hit, byte[] save) =>
-        onlineSkills!.PhysicalDamage(save, hit, target.Npc?.TemplateId,
+    private int DamageFor(IOnlineSkillRules rules, OnlinePlayer peer, Target target, CastContact hit, byte[] save, double time) =>
+        rules.PhysicalDamage(save, hit, target.Npc?.TemplateId,
             target.Player is { } player ? ReadPlayerSave(player) : null,
-            peer.ActiveStates.Values.Where(state => state.ExpiresAt > clock()).Select(state => state.Group));
+            peer.ActiveStates.Values.Where(state => state.ExpiresAt > time).Select(state => state.Group));
 
     private void ApplyOnlineHit(OnlinePlayer peer, Target target, int damage, IReadOnlyCollection<OnlinePlayer> viewers, double sight,
         double now, List<WorldDelivery> deliveries, bool fromSummon = false)

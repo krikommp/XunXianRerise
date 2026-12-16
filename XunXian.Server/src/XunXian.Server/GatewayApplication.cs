@@ -56,6 +56,9 @@ public sealed class GatewayApplication : IDisposable
             }
             scenes = new(opts.SaveDir, (ushort)Math.Clamp(opts.SightRadius, 1, 65535), service);
             Server = CreateServer(opts, scenes, items, catalog);
+            foreach (string module in opts.Modules ?? []) Server.Handlers.Game.Modules.Stage(module);
+            Server.Handlers.Game.Combat.SkillModule = opts.SkillModule;
+            Server.Handlers.Game.Quests.ModuleId = opts.QuestModule;
             if (opts.WorldLinesPath != null)
             {
                 var topology = JsonSerializer.Deserialize<LineConfiguration>(File.ReadAllBytes(opts.WorldLinesPath),
@@ -150,6 +153,7 @@ public sealed class GatewayApplication : IDisposable
 
     public void Dispose()
     {
+        Server?.Handlers.Game.Dispose();
         scenes?.Dispose();
         service?.Dispose();
         resources?.Dispose();

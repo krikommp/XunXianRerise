@@ -1,4 +1,5 @@
 using XunXian.Gateway.Server;
+using XunXian.Scripting.Modules;
 
 namespace Server;
 
@@ -15,6 +16,7 @@ public static partial class GatewayRunner
 
         using var app = new GatewayApplication(opts);
         using var stop = new ManualResetEventSlim();
+        using var development = new CancellationTokenSource();
         void Cancel(object? sender, ConsoleCancelEventArgs e)
         {
             e.Cancel = true;
@@ -34,11 +36,16 @@ public static partial class GatewayRunner
             DisconnectRetentionSeconds = opts.ReconnectSeconds
         };
         var lines = new List<LocalLineHost>();
+        var watchers = new List<Task>();
         Console.CancelKeyPress += Cancel;
         try
         {
             host.Start();
             foreach (var (port, line) in configured) lines.Add(new LocalLineHost(port, host.BoundPort, tickets, line));
+            foreach (string project in opts.DevelopmentProjects ?? [])
+                watchers.Add(ModuleDevelopment.WatchAsync(app.Server.Handlers.Game.Modules, project,
+                    result => Console.Error.WriteLine(result.Succeeded
+                        ? $"Staged module {result.Manifest!.Id} {result.Manifest.Version}" : result.Output), development.Token));
             foreach (var line in lines) Console.WriteLine($"LINE READY 127.0.0.1:{line.Port}");
             Console.WriteLine($"GATEWAY READY {opts.Host}:{host.BoundPort}");
             stop.Wait();
@@ -47,6 +54,10 @@ public static partial class GatewayRunner
         finally
         {
             Console.CancelKeyPress -= Cancel;
+            development.Cancel();
+            try { Task.WhenAll(watchers).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { Console.Error.WriteLine($"Module watcher failed: {error.Message}"); }
             foreach (var line in lines) line.Dispose();
             host.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }

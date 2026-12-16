@@ -4,6 +4,7 @@ using XunXian.Protocol;
 using XunXian.Persistence;
 using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Scripting.Modules;
 
 namespace XunXian.Runtime.Scenes;
 
@@ -13,7 +14,7 @@ public readonly record struct MovementIntent(bool StartsMovement, bool StopsMove
     bool Predicted = false);
 public sealed record OnlineEntry(OnlinePlayer Player, byte[] Save, IReadOnlyList<WorldDelivery> Deliveries);
 
-public sealed class OnlineGame
+public sealed class OnlineGame : IDisposable
 {
     private readonly Dictionary<ulong, OnlinePlayer> online = [];
     private readonly Dictionary<OnlinePlayer, double> disconnectDeadlines = [];
@@ -30,6 +31,8 @@ public sealed class OnlineGame
     public OnlineCombat Combat { get; }
     public OnlineQuests Quests { get; }
     public OnlineParties Parties { get; }
+    public WorldModules Modules { get; } = new([typeof(IOnlineSkillRules).Assembly, typeof(WorldClock).Assembly]);
+    public ModuleRuntime ModuleRuns { get; }
     public SceneSightSync Sight { get; }
     public WorldLines? Lines { get; set; }
     public IReadOnlyCollection<OnlinePlayer> Players => online.Values;
@@ -45,8 +48,10 @@ public sealed class OnlineGame
         this.tables = tables;
         this.now = now ?? (() => storage.GameTime);
         Combat = new(field, storage, this.now, draw ?? Random.Shared.Next);
-        Quests = new(storage);
+        Combat.ModuleCatalog = Modules;
+        Quests = new(storage, Modules);
         Parties = new(storage);
+        ModuleRuns = new(Modules);
         Combat.Parties = Parties;
         Combat.RecordKill = Quests.RecordKill;
         Combat.Hostile = (a, b) => Home(a) is not { } first || Home(b) is not { } second ||
@@ -174,7 +179,7 @@ public sealed class OnlineGame
         player.Yaw = 0;
         player.OnlineCast = null;
         player.SkillApproach = null;
-        player.SkillProjectiles.Clear();
+        player.ClearSkillProjectiles();
         player.SkillRageStates.Clear();
         player.ActiveStates.Clear();
         return deliveries;
@@ -212,7 +217,7 @@ public sealed class OnlineGame
         player.Yaw = 0;
         player.OnlineCast = null;
         player.SkillApproach = null;
-        player.SkillProjectiles.Clear();
+        player.ClearSkillProjectiles();
         player.Navigation = navigation;
         player.AreaId = area;
         deliveries.Add(new(player, new SceneInit(scene, 1, (ushort)actor, point.X, point.Z, 0)));
@@ -264,6 +269,15 @@ public sealed class OnlineGame
         if (frame <= lastFrame) return [];
         lastFrame = frame;
         var deliveries = new List<WorldDelivery>();
+        var publication = Modules.Publish();
+        if (publication.Error != null) Console.Error.WriteLine($"World module update refused: {publication.Error}");
+        foreach (var output in ModuleRuns.Advance(frame))
+        {
+            if (output.Result.NoticeId is not int notice) continue;
+            foreach (var player in Players.Where(player => (output.Scene == 0 || player.SceneId == output.Scene) &&
+                (output.Line == null || player.GzsIndex == output.Line)))
+                deliveries.Add(new(player, new SceneText(notice)));
+        }
         deliveries.AddRange(ExpireDisconnected(time));
         if (gameplay != null)
         {
@@ -354,5 +368,18 @@ public sealed class OnlineGame
     {
         movement.SyncSightForMove(player, Players, sight, deliveries);
         Combat.SyncNpcSight(player, sight, deliveries);
+    }
+
+    public void Dispose()
+    {
+        foreach (var player in Players)
+        {
+            player.OnlineCast = null;
+            player.SkillApproach = null;
+            player.ClearSkillProjectiles();
+        }
+        Combat.ClearNpcAbilities();
+        ModuleRuns.Dispose();
+        Modules.Dispose();
     }
 }
