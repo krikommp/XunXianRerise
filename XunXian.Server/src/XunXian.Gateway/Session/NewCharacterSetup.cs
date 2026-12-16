@@ -12,7 +12,7 @@ public sealed record NewCharacterSetup(ushort SceneId, Vec3F Position, TableSet 
 {
     public byte[] Create(ulong characterId, ulong accountId, string name, byte line, int model, int career)
     {
-        var blob = GatewayLobby.FixturePlayerData(characterId, accountId, name, SceneId, line,
+        var blob = GatewayLobby.CreatePlayerData(characterId, accountId, name, SceneId, line,
             (Position.X, Position.Y, Position.Z), (model, 0, career));
         return Initialize(blob, model, career);
     }

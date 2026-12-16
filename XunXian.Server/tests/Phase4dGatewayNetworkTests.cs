@@ -134,6 +134,8 @@ static class Phase4dGatewayNetworkTests
         try
         {
             var plane = new OfflineControlPlane(saveDir.FullName);
+            GatewayCharacters.Seed(plane, "alpha01", 101001);
+            GatewayCharacters.Seed(plane, "beta02", 101002);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene"), new SceneTemplate(1, 1, 20), 1);
             var server = new NativeGatewayServer(plane, scene);
             await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0)

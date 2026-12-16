@@ -41,7 +41,7 @@ public sealed class GatewayPeerSession
     public int AutoId { get; set; }
     public bool OriginalClient { get; set; }
     public bool InWorld { get; set; }
-    public (int Model, int Level, int Career) Appearance { get; set; } = (GatewayLobby.FixtureModel, GatewayLobby.FixtureLevel, GatewayLobby.FixtureCareer);
+    public (int Model, int Level, int Career) Appearance { get; set; }
     public ushort[] VisibleEquipment { get; set; } = new ushort[8];
 
     public IPEndPoint? RemoteEndPoint { get; set; }
@@ -80,12 +80,12 @@ public sealed class GatewayPeerSession
     public int PendingStartTransactionId { get; set; }
     public SceneMember? SceneMember { get; set; }
     public ulong NextOperationId { get; set; } = 1;
-    public int CombatHealth { get; set; } = 1000;
-    public int MaxHealth { get; set; } = 1000;
-    public int CombatMana { get; set; } = 500;
-    public int MaxMana { get; set; } = 500;
-    public int Stamina { get; set; } = 100;
-    public int MaxStamina { get; set; } = 100;
+    public int CombatHealth { get; set; }
+    public int MaxHealth { get; set; }
+    public int CombatMana { get; set; }
+    public int MaxMana { get; set; }
+    public int Stamina { get; set; }
+    public int MaxStamina { get; set; }
     public ushort DeadAreaId { get; set; }
     public long LastCombatMs { get; set; }
     public long LastRecoveryMs { get; set; }

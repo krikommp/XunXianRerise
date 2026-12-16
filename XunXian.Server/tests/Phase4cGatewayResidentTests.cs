@@ -72,6 +72,7 @@ static class Phase4cGatewayResidentTests
         Check.Equal(1, lineReplies.Count);
         Check.Equal(GatewayLobby.CapturedLineList.Length, lineReplies[0].Length);
 
+        server.ControlPlane.WriteSave("9001", SaveWriter.EncodePlayerSave(9001, 500, session.CharacterName));
         var previewReplies = server.Handlers.Dispatch(session, [0x70, 0x03]);
         Check.Equal(1, previewReplies.Count);
         Check.Equal((byte)0x70, previewReplies[0][0]);

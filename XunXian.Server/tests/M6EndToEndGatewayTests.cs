@@ -56,6 +56,8 @@ static class M6EndToEndGatewayTests
                 TotalSeconds: 0.6);
 
             var plane = new OfflineControlPlane(saveDir.FullName);
+            GatewayCharacters.Seed(plane, "m6hero1", 201001);
+            GatewayCharacters.Seed(plane, "m6hero2", 201002);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene"), new SceneTemplate(1, 1, 30), 1);
             var server = new NativeGatewayServer(plane, scene, skills, combatEngine);
 
@@ -212,7 +214,7 @@ static class M6EndToEndGatewayTests
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene-80-1"), new SceneTemplate(80, 1, 60), 1);
             var saveBlob = SaveWriter.EncodePlayerSave(
                 onlyId: 90011,
-                accountId: 7011,
+                accountId: OfflineCharacters.AccountId("orig1"),
                 characterName: "原版测试",
                 sceneId: 80,
                 gzsIndex: 1,
@@ -346,6 +348,7 @@ static class M6EndToEndGatewayTests
             var fieldEngine = new XunXian.Runtime.Combat.FieldCombatEngine(tableSet.Manager);
 
             var plane = new OfflineControlPlane(saveDir.FullName);
+            GatewayCharacters.Seed(plane, "field1", 101001, 2458, 1341);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene-1-1"), new SceneTemplate(1, 1, 60), 1);
             var server = new NativeGatewayServer(plane, scene, combatEngine: combatEngine, fieldEngine: fieldEngine);
             var npc = server.Handlers.Combat.SpawnNpc(
@@ -438,6 +441,7 @@ static class M6EndToEndGatewayTests
             var combatEngine = new TrialCombatEngine(snapshot.Main.Manager);
             combatEngine.Skills[4028] = new TrialSkill(4028, 0, 0f, 0, 10, 1, 0, 0, 0, 0);
             var plane = new OfflineControlPlane(saveDir.FullName);
+            GatewayCharacters.Seed(plane, "stage4u", 101001);
             var server = new NativeGatewayServer(plane, Resolve(1, 1), gameplay.Skills, combatEngine, sceneResolver: Resolve);
 
             await using var host = new NativeGatewayHost(server, gameplay, "127.0.0.1", 0);

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using Server;
 using XunXian.Gameplay.Skills;
@@ -15,6 +14,7 @@ public sealed class LobbyPacketHandler
     private static readonly Encoding Gbk = CodePagesEncodingProvider.Instance.GetEncoding(936)
         ?? CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
 
+    private readonly OfflineCharacters characters;
     private readonly OfflineControlPlane controlPlane;
     private readonly GatewayLineRouter lines;
     private readonly SavedScene? scene;
@@ -46,6 +46,7 @@ public sealed class LobbyPacketHandler
         CombatPacketHandler? combat = null)
     {
         this.controlPlane = controlPlane;
+        characters = new(controlPlane);
         this.lines = lines;
         this.scene = scene;
         this.movement = movement;
@@ -70,23 +71,10 @@ public sealed class LobbyPacketHandler
         if (op == 0x03)
         {
             var req = NativeAppCodecs.DecodeGmsLoginReq(body);
+            if (session.LoggedIn || string.IsNullOrWhiteSpace(req.Account)) return [];
             session.AccountName = req.Account;
-            if (session.AccountId == 0)
-            {
-                session.AccountId = DeriveStableId(req.Account);
-            }
-            if (session.CharacterId == 0)
-            {
-                session.CharacterId = 100000 + session.AccountId;
-            }
-            if (session.OriginalClient)
-            {
-                TryBindExistingSaveForOriginalClient(session);
-            }
-            if (string.IsNullOrEmpty(session.CharacterName))
-            {
-                session.CharacterName = req.Account;
-            }
+            session.AccountId = OfflineCharacters.AccountId(req.Account);
+            session.CharacterId = characters.Resolve(session.AccountId);
             session.LoggedIn = true;
             if (session.OriginalClient)
             {
@@ -98,6 +86,7 @@ public sealed class LobbyPacketHandler
             return deliveries;
         }
 
+        if (!session.LoggedIn || session.InWorld) return [];
         if (op == 0x07)
         {
             deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CapturedLineList));
@@ -111,7 +100,7 @@ public sealed class LobbyPacketHandler
             {
                 if (session.OriginalClient)
                 {
-                    var existing = controlPlane.ReadSave(session.CharacterId.ToString());
+                    var existing = characters.Read(session.AccountId, session.CharacterId);
                     if (existing != null)
                     {
                         HydrateSessionFromSave(session, existing);
@@ -125,7 +114,8 @@ public sealed class LobbyPacketHandler
                     }
                     return deliveries;
                 }
-                var blob = LoadOrCreateCharacterBlob(session);
+                var blob = characters.Read(session.AccountId, session.CharacterId);
+                if (blob == null) return [new(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, 0))];
                 deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, session.CharacterId)));
                 deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, blob)));
                 return deliveries;
@@ -165,7 +155,8 @@ public sealed class LobbyPacketHandler
             if (sub == 0x04)
             {
                 var req = NativeAppCodecs.DecodeGmsSelectCharReq(body);
-                session.CharacterId = (ulong)req.CharacterId;
+                if ((ulong)req.CharacterId != session.CharacterId || characters.Read(session.AccountId, session.CharacterId) == null)
+                    return [new(session, 0, NativeAppCodecs.EncodeGmsSelectCharReply(1, req.CharacterId))];
                 session.SelectedCharacterId = session.CharacterId;
                 session.SelectedLineIndex = null;
                 deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsSelectCharReply(0, req.CharacterId)));
@@ -200,7 +191,10 @@ public sealed class LobbyPacketHandler
         if (op == 0x05)
         {
             int tid = NativeAppCodecs.DecodeGmsConfirmStartReq(body);
-            if (tid != session.PendingStartTransactionId ||
+            var blob = characters.Read(session.AccountId, session.CharacterId);
+            if (tid == 0 || tid != session.PendingStartTransactionId || blob == null ||
+                session.SelectedCharacterId != session.CharacterId ||
+                allPeers.Any(p => p.InWorld && p.CharacterId == session.CharacterId) ||
                 (session.OriginalClient && (!session.SelectedCharacterId.HasValue || session.SelectedLineIndex != (byte)(session.GzsIndex == 0 ? 1 : session.GzsIndex))))
             {
                 LogEntry(session, $"start rejected ticketMatches={tid == session.PendingStartTransactionId} characterSelected={session.SelectedCharacterId.HasValue} line={session.SelectedLineIndex}/{session.GzsIndex}");
@@ -212,7 +206,6 @@ public sealed class LobbyPacketHandler
             if (session.GzsIndex == 0) session.GzsIndex = 1;
             if (session.AutoId == 0) session.AutoId = combat?.AllocateActorId() ?? session.PeerSlot + 1;
 
-            var blob = LoadOrCreateCharacterBlob(session);
             bool initialized = false;
             if (session.OriginalClient && CharacterSetup != null)
             {
@@ -364,7 +357,7 @@ public sealed class LobbyPacketHandler
         byte gzs = (byte)(session.GzsIndex == 0 ? 1 : session.GzsIndex);
         session.GzsIndex = gzs;
 
-        var blob = LoadOrCreateCharacterBlob(session);
+        var blob = characters.Read(session.AccountId, session.CharacterId) ?? throw new InvalidDataException("missing owned character");
         blob = SaveDelta.Append(blob, SaveWriter.Scalars(new Dictionary<int, object>
         {
             [1] = targetPos.X,
@@ -445,15 +438,12 @@ public sealed class LobbyPacketHandler
             session.ActiveScene = null;
             return;
         }
-        var blob = GatewayLobby.FixturePlayerData(
-            session.CharacterId,
-            session.AccountId,
-            string.IsNullOrEmpty(session.CharacterName) ? $"p{session.CharacterId}" : session.CharacterName,
-            session.SceneId == 0 ? 1 : session.SceneId,
-            session.GzsIndex == 0 ? 1 : session.GzsIndex,
-            (session.Position.X, session.Position.Y, session.Position.Z),
-            session.Appearance);
-        controlPlane.WriteSave(session.CharacterId.ToString(), blob);
+        if (session.InWorld && characters.Read(session.AccountId, session.CharacterId) is {} current)
+            controlPlane.WriteSave(session.CharacterId.ToString(), SaveDelta.Append(current, SaveWriter.Scalars(new Dictionary<int, object>
+            {
+                [1] = session.Position.X, [2] = session.Position.Y, [3] = session.Position.Z,
+                [28] = (ushort)session.SceneId, [36] = (byte)session.GzsIndex,
+            })));
     }
 
     public IReadOnlyList<byte[]> HandleLineListRequest(GatewayPeerSession session, ReadOnlySpan<byte> payload)
@@ -464,47 +454,17 @@ public sealed class LobbyPacketHandler
 
     public IReadOnlyList<byte[]> HandleCharacterPreviewRequest(GatewayPeerSession session, ReadOnlySpan<byte> payload)
     {
-        var blob = GatewayLobby.FixturePlayerData(
-            session.CharacterId,
-            session.AccountId,
-            session.CharacterName,
-            session.SceneId,
-            session.GzsIndex,
-            (session.Position.X, session.Position.Y, session.Position.Z),
-            session.Appearance);
+        if (characters.Read(session.AccountId, session.CharacterId) is not {} blob) return [];
         return [GatewayLobby.CharacterPreview(session.CharacterId, blob)];
     }
 
     private SavedScene? ResolveScene(ushort sceneId, byte gzsIndex) =>
         sceneResolver != null ? sceneResolver(sceneId, gzsIndex) : scene;
 
-    private void TryBindExistingSaveForOriginalClient(GatewayPeerSession session)
-    {
-        if (controlPlane.ReadSave(session.CharacterId.ToString()) != null) return;
-        if (session.ClientId > 0)
-        {
-            var byClientId = controlPlane.ReadSave(session.ClientId.ToString());
-            if (byClientId != null)
-            {
-                HydrateSessionFromSave(session, byClientId);
-                return;
-            }
-        }
-        if (controlPlane.SaveDir == null || !Directory.Exists(controlPlane.SaveDir)) return;
-        var files = Directory.GetFiles(controlPlane.SaveDir, "*.v11.bin");
-        if (files.Length == 1)
-        {
-            var blob = File.ReadAllBytes(files[0]);
-            HydrateSessionFromSave(session, blob);
-        }
-    }
-
     private void HydrateSessionFromSave(GatewayPeerSession session, byte[] blob)
     {
         var doc = SaveDocument.Parse(blob);
         var attrs = PlayerAttributes.Read(doc);
-        if (doc.Scalar(4) is ulong onlyId && onlyId > 0) session.CharacterId = onlyId;
-        if (doc.Scalar(5) is ulong accountId && accountId > 0) session.AccountId = accountId;
         if (doc.Scalar(7) is byte[] nameBytes && nameBytes.Length > 0) session.CharacterName = Gbk.GetString(nameBytes);
         if (doc.Scalar(28) is ushort sid && sid > 0) session.SceneId = sid;
         if (doc.Scalar(36) is byte gzs && gzs > 0) session.GzsIndex = gzs;
@@ -543,25 +503,5 @@ public sealed class LobbyPacketHandler
                     VitalLimits.ForPortal(attrs, EquipmentRuntime.FlatEquipmentAttributes(tableRowLookup, blob));
             session.VisibleEquipment = EquipmentAppearance.PlayerEquipmentAppearance(tableRowLookup, blob, model & 0xffff);
         }
-    }
-
-    private byte[] LoadOrCreateCharacterBlob(GatewayPeerSession session)
-    {
-        var existing = controlPlane.ReadSave(session.CharacterId.ToString());
-        if (existing != null) return existing;
-        return GatewayLobby.FixturePlayerData(
-            session.CharacterId,
-            session.AccountId,
-            session.CharacterName,
-            session.SceneId == 0 ? 1 : session.SceneId,
-            session.GzsIndex == 0 ? 1 : session.GzsIndex,
-            (session.Position.X, session.Position.Y, session.Position.Z),
-            session.Appearance);
-    }
-
-    private static ulong DeriveStableId(string account)
-    {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(account));
-        return 1000UL + (BitConverter.ToUInt32(hash, 0) % 1000000UL);
     }
 }

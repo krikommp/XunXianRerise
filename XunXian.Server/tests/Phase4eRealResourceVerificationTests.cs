@@ -77,6 +77,8 @@ static class Phase4eRealResourceVerificationTests
         try
         {
             var plane = new OfflineControlPlane(saveDir.FullName);
+            GatewayCharacters.Seed(plane, "cast01", 201001);
+            GatewayCharacters.Seed(plane, "cast02", 201002);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene"), new SceneTemplate(1, 1, 60), 1);
             var server = new NativeGatewayServer(plane, scene, skillCatalog);
             await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0)

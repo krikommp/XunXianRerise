@@ -9,11 +9,7 @@ public static class GatewayLobby
     public static readonly byte[] CapturedLineList = Convert.FromHexString(
         "70070100000004ccb0c0c7ff010000010900000004bdbbd2d7ffff00000000");
 
-    public const int FixtureModel = 4;
-    public const int FixtureLevel = 1;
-    public const int FixtureCareer = 3;
-
-    public static byte[] FixturePlayerData(
+    public static byte[] CreatePlayerData(
         ulong characterId,
         ulong accountId,
         string characterName,
