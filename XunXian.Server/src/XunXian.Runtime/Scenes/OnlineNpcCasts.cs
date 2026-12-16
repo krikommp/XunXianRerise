@@ -18,7 +18,7 @@ public sealed partial class OnlineCombat
     private readonly Dictionary<OnlineNpc, NpcCast> npcCasts = [];
     private readonly List<(OnlineNpc Npc, NpcProjectile Projectile)> npcProjectiles = [];
 
-    private void BeginNpcCast(OnlineNpc npc, OnlinePlayer target, int skillId, double now, double sight,
+    private bool BeginNpcCast(OnlineNpc npc, OnlinePlayer target, int skillId, double now, double sight,
         IReadOnlyCollection<OnlinePlayer> peers, List<WorldDelivery> deliveries)
     {
         CastProgram program;
@@ -26,11 +26,11 @@ public sealed partial class OnlineCombat
         {
             program = onlineSkills!.Compile(skillId, 1, npc.Actor.Effects.Keys.ToHashSet(), false, NextDraw, npc: true);
             if (!program.RequiresTarget || Vec3F.DistanceXZ(npc.Position, target.Position) >
-                program.Reach + onlineSkills.ActorRadius(target.Appearance.Model) + onlineSkills.ActorRadius(npc.TemplateId)) return;
+                program.Reach + onlineSkills.ActorRadius(target.Appearance.Model) + onlineSkills.ActorRadius(npc.TemplateId)) return false;
         }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
         {
-            return;
+            return false;
         }
 
         double duration = Math.Max(program.Duration, npc.Actor.Profile.CooldownsSeconds.GetValueOrDefault(skillId, 1));
@@ -41,6 +41,7 @@ public sealed partial class OnlineCombat
         var packet = new SkillStart((ushort)npc.ObjectId, (ushort)skillId, (ushort)target.AutoId, 0,
             (uint)NextDraw(int.MaxValue), yaw, npc.Position.X, npc.Position.Z, npc.NavId);
         foreach (var viewer in NpcViewers(npc, peers, sight)) deliveries.Add(new(viewer, packet));
+        return true;
     }
 
     private void AdvanceNpcCast(OnlineNpc npc, NpcCast cast, double now, double sight,
@@ -115,8 +116,10 @@ public sealed partial class OnlineCombat
         if (damage <= 0) return;
         target.TakeDamage(damage, checked((ushort)npc.Spawn.Source.Area), save, blob => WritePlayerSave(snapshot, blob));
         target.LastCombatMs = (long)(now * 1000);
+        AddSummonThreat(target, npc);
         if (target.CombatHealth == 0)
         {
+            World.ClearSummons(target);
             npc.Actor.ThreatTargets.Remove(target.AutoId);
             foreach (var observer in Viewers(target, peers, sight))
                 deliveries.Add(new(observer, new CharacterDeath((ushort)target.AutoId)));

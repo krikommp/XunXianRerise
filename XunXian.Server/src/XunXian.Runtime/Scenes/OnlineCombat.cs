@@ -18,6 +18,8 @@ public sealed partial class OnlineCombat
     private readonly Dictionary<(ulong CharacterId, int SkillId), long> cooldownUntilMs = [];
     public OnlineWorld World { get; } = new();
     internal Func<OnlinePlayer, OnlinePlayer, bool>? Hostile { get; set; }
+    internal Action<OnlinePlayer, OnlineNpc>? RecordKill { get; set; }
+    internal OnlineParties? Parties { get; set; }
     private IReadOnlyList<OnlineNpc> npcs => World.Npcs;
     public OnlineCombat(
         FieldCombatEngine? fieldEngine,
@@ -121,6 +123,13 @@ public sealed partial class OnlineCombat
 
         foreach (var npc in npcs.ToArray())
         {
+            if (OnlineParties.ResolveRoll(npc, nowSec) is ulong recipient)
+                deliveries.AddRange(NotifyLoot(npc, recipient, peersInWorld));
+            if (npc.Summoner is { } owner)
+            {
+                StepSummon(npc, owner, peersInWorld, nowSec, sightRadius, deliveries);
+                continue;
+            }
             if (npc.Actor.IsAlive)
             {
                 if (npcCasts.TryGetValue(npc, out var activeCast))
@@ -128,6 +137,8 @@ public sealed partial class OnlineCombat
                     AdvanceNpcCast(npc, activeCast, nowSec, sightRadius, peersInWorld, deliveries);
                     continue;
                 }
+                npcMotion.TryGetValue(npc.TemplateId, out var motion);
+                if (motion != null && StepNpcBeforeAttack(npc, motion, peersInWorld, sightRadius, deliveries)) continue;
                 if (fieldEngine == null || npc.Actor.ThreatTargets.Count == 0) continue;
                 var step = fieldEngine.StepAi(
                     npc.Actor,
@@ -135,15 +146,12 @@ public sealed partial class OnlineCombat
                     nowSec,
                     NextDraw);
 
-                if (step.State == "cast" && step.SelectedTargetId.HasValue && step.SelectedSkillId.HasValue &&
-                    byAutoId.TryGetValue(step.SelectedTargetId.Value, out var targetPeer) && targetPeer.CombatHealth > 0)
-                {
-                    if (onlineSkills != null)
-                    {
-                        BeginNpcCast(npc, targetPeer, step.SelectedSkillId.Value, nowSec, sightRadius, peersInWorld, deliveries);
-                        continue;
-                    }
-                }
+                if (step.SelectedTargetId is not int targetId || !byAutoId.TryGetValue(targetId, out var targetPeer) ||
+                    targetPeer.CombatHealth <= 0) continue;
+                if (step.State == "cast" && step.SelectedSkillId is int skill && onlineSkills != null &&
+                    BeginNpcCast(npc, targetPeer, skill, nowSec, sightRadius, peersInWorld, deliveries)) continue;
+                if (motion != null && step.State is "cast" or "pursue")
+                    MoveActor(npc, targetPeer.Position, motion.MetresPerSecond, peersInWorld, sightRadius, deliveries);
             }
         }
 
@@ -193,7 +201,28 @@ public sealed partial class OnlineCombat
         var winner = viewers.FirstOrDefault(v => v.AutoId == npc.Actor.FirstAttackerId)
             ?? viewers.OrderByDescending(v => npc.Actor.ThreatTargets.GetValueOrDefault(v.AutoId))
                 .FirstOrDefault(v => npc.Actor.ThreatTargets.ContainsKey(v.AutoId));
-        World.Defeat(npc, nowSec, winner, winner == null ? null : () => ReadPlayerSave(winner));
+        var members = winner == null ? [] : Parties?.Members(winner, npc, viewers) ?? [winner];
+        List<OnlinePlayer> eligible = [];
+        foreach (var member in members)
+        {
+            try
+            {
+                if (ReadPlayerSave(member) is { } save && World.Maps!.WithinLootRange(npc, member, save, reward: true))
+                    eligible.Add(member);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or KeyNotFoundException)
+            { Console.Error.WriteLine($"Loot eligibility failed for character {member.CharacterId}: {error.Message}"); }
+        }
+        var roller = eligible.FirstOrDefault();
+        World.Defeat(npc, nowSec, roller, roller == null ? null : () => ReadPlayerSave(roller));
+        if (winner != null)
+        {
+            Parties?.AssignInitial(npc, winner, eligible.ToArray(), nowSec);
+            Parties?.GrantExperience(npc, members, deliveries);
+            try { RecordKill?.Invoke(winner, npc); }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            { Console.Error.WriteLine($"Quest kill progress failed for character {winner.CharacterId}: {error.Message}"); }
+        }
 
         var fightOff = new FightStatus((ushort)npc.ObjectId, false);
         var untarget = new TargetSelection((ushort)npc.ObjectId, 0);
@@ -203,14 +232,32 @@ public sealed partial class OnlineCombat
             deliveries.Add(new WorldDelivery(v, fightOff));
             deliveries.Add(new WorldDelivery(v, untarget));
             deliveries.Add(new WorldDelivery(v, corpse));
-            if (npc.Owner != v.CharacterId) continue;
-            for (int i = 0; i < npc.Drops.Length; i++)
-            {
-                var item = npc.Drops[i];
-                deliveries.Add(new(v, new LootSlot((ushort)npc.ObjectId, checked((byte)i),
-                    (uint)item.Count, (ushort)item.Template)));
-            }
+            if (OnlineParties.MayInspect(npc, v.CharacterId)) deliveries.AddRange(LootSlots(npc, v));
         }
+    }
+
+    private IEnumerable<WorldDelivery> LootSlots(OnlineNpc npc, OnlinePlayer player) =>
+        npc.Drops.Select((item, slot) => new WorldDelivery(player, new LootSlot((ushort)npc.ObjectId, checked((byte)slot),
+            (uint)item.Count, (ushort)item.Template)));
+
+    private IEnumerable<WorldDelivery> NotifyLoot(OnlineNpc npc, ulong recipient, IEnumerable<OnlinePlayer> peers) =>
+        peers.Where(peer => peer.CharacterId == recipient && peer.VisibleNpcs.Contains(npc.ObjectId)).SelectMany(peer => LootSlots(npc, peer));
+
+    internal IReadOnlyList<WorldDelivery> AssignLoot(OnlinePlayer leader, int corpse, ulong recipient,
+        IReadOnlyCollection<OnlinePlayer> peers)
+    {
+        var npc = npcs.FirstOrDefault(candidate => candidate.ObjectId == corpse && candidate.SceneId == leader.SceneId &&
+            candidate.Line == leader.GzsIndex && !candidate.Alive);
+        return npc != null && OnlineParties.Assign(npc, leader.CharacterId, recipient) ? NotifyLoot(npc, recipient, peers).ToArray() : [];
+    }
+
+    internal IReadOnlyList<WorldDelivery> RollLoot(OnlinePlayer player, int corpse, IReadOnlyCollection<OnlinePlayer> peers)
+    {
+        var npc = npcs.FirstOrDefault(candidate => candidate.ObjectId == corpse && candidate.SceneId == player.SceneId &&
+            candidate.Line == player.GzsIndex && !candidate.Alive);
+        double now = clock();
+        return npc != null && OnlineParties.Roll(npc, player.CharacterId, now, NextDraw) &&
+            OnlineParties.ResolveRoll(npc, now) is ulong recipient ? NotifyLoot(npc, recipient, peers).ToArray() : [];
     }
 
     private int NextDraw(int maxExclusive) => draw(maxExclusive);

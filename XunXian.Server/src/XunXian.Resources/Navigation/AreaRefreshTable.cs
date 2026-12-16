@@ -29,16 +29,22 @@ public static class AreaRefreshTable
         return new(status,entries);
     }
 
-    private static string Scan(ResourceCatalog catalog,int area,Action<int,int?,string[]> visit,bool still=false)
+    internal static (string Status, string? Member) Source(ResourceCatalog catalog, int area, bool still = false)
     {
         var field = catalog.Lookup(121,area,2);
-        if (field.Status != "ok") return "area_" + field.Status;
-        if (field.Text is not string text || !Ascii.IsValid(text)) return "unsupported_area_name";
+        if (field.Status != "ok") return ("area_" + field.Status, null);
+        if (field.Text is not string text || !Ascii.IsValid(text)) return ("unsupported_area_name", null);
         var name = text.Trim();
-        if (name.Length == 0 || name.IndexOfAny(['/', '\\', ':', '\0']) >= 0) return "invalid_area_name";
+        if (name.Length == 0 || name.IndexOfAny(['/', '\\', ':', '\0']) >= 0) return ("invalid_area_name", null);
         var folder = still ? "still_refresh" : "area_refresh";
         var member = $"server/{folder}/{name}.txt";
-        if (catalog.MemberStatus(member) == "missing_file") return "missing_file";
+        return (catalog.MemberStatus(member), member);
+    }
+
+    private static string Scan(ResourceCatalog catalog,int area,Action<int,int?,string[]> visit,bool still=false)
+    {
+        var (status, member) = Source(catalog, area, still);
+        if (status != "ok" || member == null) return status;
         var data = catalog.ReadMember(member);
         KeyIndex.Scan(data,0,1,null,null,readRow:visit);
         return "ok";

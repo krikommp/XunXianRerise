@@ -9,12 +9,13 @@ public sealed record GatewayOptions(
     ushort? SceneId,
     double SightRadius,
     bool ShowHelp, int[]? LinePorts = null, string? SceneNavigationPath = null, int ServerType = 0, string? SceneRoot = null,
-    string? WorldLinesPath = null, double ReconnectSeconds = 60, string? CharacterDatabase = null);
+    string? WorldLinesPath = null, double ReconnectSeconds = 60, string? CharacterDatabase = null,
+    string? WorldPackPath = null, string? GameplayRulesPath = null);
 
 public static partial class GatewayRunner
 {
     public const string Usage =
-        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--world-lines <json>] [--reconnect-seconds 60] [--saves <dir> | --character-db <sqlite>] [--world <dir>] [--dpk <path>] [--scene-id <id>] [--scene-navigation <area-dir>] [--server-type <type>] [--sight-radius 60] [--scenes <scn-dir>]";
+        "gateway [--host 127.0.0.1] [--port 7000] [--line-port <local-udp-port>] [--world-lines <json>] [--reconnect-seconds 60] [--saves <dir> | --character-db <sqlite>] [--world <dir>] [--world-pack <dir> | --dpk <path> --scenes <scn-dir>] [--gameplay-rules <json>] [--scene-id <id>] [--scene-navigation <area-dir>] [--server-type <type>] [--sight-radius 60]";
 
     public static GatewayOptions ParseOptions(string[] args)
     {
@@ -30,6 +31,8 @@ public static partial class GatewayRunner
         string? sceneRoot = null;
         string? worldLines = null;
         string? characterDatabase = null;
+        string? worldPack = null;
+        string? gameplayRules = null;
         double reconnectSeconds = 60;
         double sightRadius = 60.0;
         bool showHelp = false;
@@ -63,6 +66,12 @@ public static partial class GatewayRunner
                     break;
                 case "--world-lines" when i + 1 < args.Length:
                     worldLines = args[++i];
+                    break;
+                case "--world-pack" when i + 1 < args.Length:
+                    worldPack = args[++i];
+                    break;
+                case "--gameplay-rules" when i + 1 < args.Length:
+                    gameplayRules = args[++i];
                     break;
                 case "--reconnect-seconds" when i + 1 < args.Length:
                     if (!double.TryParse(args[++i], System.Globalization.CultureInfo.InvariantCulture, out reconnectSeconds) ||
@@ -101,8 +110,10 @@ public static partial class GatewayRunner
             throw new ArgumentException("--scene-navigation requires --scene-id");
         if (saveDir != null && characterDatabase != null)
             throw new ArgumentException("--character-db and --saves are mutually exclusive");
+        if (worldPack != null && (dpkPath != null || sceneRoot != null || sceneNavigationPath != null || worldRoot != null))
+            throw new ArgumentException("--world-pack supplies its own main tables and scene resources");
         return new GatewayOptions(host, port, saveDir, worldRoot, dpkPath, sceneId, sightRadius, showHelp,
-            lines.ToArray(), sceneNavigationPath, serverType, sceneRoot, worldLines, reconnectSeconds, characterDatabase);
+            lines.ToArray(), sceneNavigationPath, serverType, sceneRoot, worldLines, reconnectSeconds, characterDatabase, worldPack, gameplayRules);
     }
 
 }

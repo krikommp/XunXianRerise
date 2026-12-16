@@ -28,6 +28,8 @@ public sealed class OnlineGame
     private long nextSessionEpoch;
 
     public OnlineCombat Combat { get; }
+    public OnlineQuests Quests { get; }
+    public OnlineParties Parties { get; }
     public SceneSightSync Sight { get; }
     public WorldLines? Lines { get; set; }
     public IReadOnlyCollection<OnlinePlayer> Players => online.Values;
@@ -43,6 +45,10 @@ public sealed class OnlineGame
         this.tables = tables;
         this.now = now ?? (() => storage.GameTime);
         Combat = new(field, storage, this.now, draw ?? Random.Shared.Next);
+        Quests = new(storage);
+        Parties = new(storage);
+        Combat.Parties = Parties;
+        Combat.RecordKill = Quests.RecordKill;
         Combat.Hostile = (a, b) => Home(a) is not { } first || Home(b) is not { } second ||
             first.Faction != second.Faction;
         movement = new(Sight, Combat);
@@ -154,6 +160,7 @@ public sealed class OnlineGame
         if (!Registered(player)) return [];
         var deliveries = new List<WorldDelivery>();
         movement.RemoveFromSight(player, Players, deliveries);
+        Combat.World.ClearSummons(player);
         Combat.World.Leave(player);
         disconnectDeadlines.Remove(player);
         online.Remove(player.CharacterId);
@@ -199,6 +206,7 @@ public sealed class OnlineGame
         }
         var deliveries = new List<WorldDelivery>();
         movement.RemoveFromSight(player, Players, deliveries);
+        Combat.World.ClearSummons(player);
         Combat.World.Leave(player);
         player.AutoId = actor;
         player.Yaw = 0;
@@ -308,6 +316,21 @@ public sealed class OnlineGame
 
     public IReadOnlyList<WorldDelivery> TakeLoot(OnlinePlayer player) =>
         Registered(player) ? Combat.HandleLootTakeAll(player) : [];
+
+    public IReadOnlyList<WorldDelivery> AcceptQuest(OnlinePlayer player, ushort quest) =>
+        Registered(player) && player.CombatHealth > 0 ? Quests.Accept(player, quest) : [];
+
+    public IReadOnlyList<WorldDelivery> CompleteQuest(OnlinePlayer player, ushort quest) =>
+        Registered(player) && player.CombatHealth > 0 ? Quests.Complete(player, quest) : [];
+
+    public bool ForceSummonTarget(OnlinePlayer player, ushort summon, ushort target, double sight) =>
+        Registered(player) && Combat.ForceSummonTarget(player, summon, target, sight);
+
+    public IReadOnlyList<WorldDelivery> AssignPartyLoot(OnlinePlayer player, ushort corpse, ulong recipient) =>
+        Registered(player) ? Combat.AssignLoot(player, corpse, recipient, Players) : [];
+
+    public IReadOnlyList<WorldDelivery> RollPartyLoot(OnlinePlayer player, ushort corpse) =>
+        Registered(player) ? Combat.RollLoot(player, corpse, Players) : [];
 
     public IReadOnlyList<WorldDelivery> Revive(OnlinePlayer player, double sight)
     {

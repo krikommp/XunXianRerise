@@ -83,8 +83,8 @@ public sealed class GatewayPacketHandlers
                 MoveItem item => InventoryQuest.HandleMoveOrEquip(session, item.Source, item.Destination, allPeers, sightRadius),
                 ToggleAvatar avatar => InventoryQuest.HandleAvatarToggle(session, avatar.FlagIndex, allPeers, sightRadius),
                 UseItem item => InventoryQuest.HandleItemUse(session, item.Position),
-                AcceptQuest quest => InventoryQuest.HandleQuestAccept(session, quest.QuestId),
-                CompleteQuest quest => InventoryQuest.HandleQuestComplete(session, quest.QuestId),
+                AcceptQuest quest => Deliver(Game.AcceptQuest(session.Player, quest.QuestId), allPeers),
+                CompleteQuest quest => Deliver(Game.CompleteQuest(session.Player, quest.QuestId), allPeers),
                 ReturnToSelection => lobby.HandleReturnToSelection(session, allPeers),
                 _ => []
             };

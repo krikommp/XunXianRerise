@@ -11,6 +11,18 @@ static class Program
         try
         {
             if (args is ["gateway", ..]) return GatewayRunner.Run(args[1..]);
+            if (args is ["world-pack", "export", var main, var scenes, var map, var output] && ushort.TryParse(map, out var id))
+            {
+                var exported = WorldPack.Export(main, scenes, id, output);
+                Console.WriteLine($"world pack scene={exported.Scene} members={exported.Members.Length} missing-refresh={exported.MissingRefresh.Length}");
+                return 0;
+            }
+            if (args is ["world-pack", "verify", var pack])
+            {
+                var verified = WorldPack.Verify(pack);
+                Console.WriteLine($"world pack scene={verified.Scene} members={verified.Members.Length} verified");
+                return 0;
+            }
             if (args is ["scene", ..]) return SceneWorker.Run(args);
             if (args is ["import", var source, var destination])
             {

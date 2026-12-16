@@ -59,6 +59,7 @@ public sealed partial class OnlineCombat
         if (targetPeer != null && Hostile?.Invoke(peer, targetPeer) == false)
             return RejectSkill(peer, request.SkillId, "friendly target");
         var npc = FindVisibleNpc(peer, request.TargetId, sight);
+        if (npc?.Summoner == peer) return RejectSkill(peer, request.SkillId, "friendly summon");
         if (npc is { Attackable: false }) return RejectSkill(peer, request.SkillId, "non-combat target");
         Target? target = targetPeer != null || npc != null ? new(targetPeer, npc) : null;
         if (peer.SkillApproach?.Request is { } walking && walking.SkillId == request.SkillId && walking.TargetId == request.TargetId)
@@ -69,6 +70,8 @@ public sealed partial class OnlineCombat
         {
             program = onlineSkills.Compile(request.SkillId, rank,
                 peer.ActiveStates.Values.Select(state => (int)state.Group).ToHashSet(), targetDown: false, NextDraw);
+            if (summons.ContainsKey(request.SkillId))
+                program = program with { Effects = program.Effects.Append(new CastSummon(program.Duration)).OrderBy(effect => effect.At).ToArray() };
             if (!onlineSkills.HasWeapons(save, program.WeaponFlags))
                 return RejectSkill(peer, request.SkillId, "required equipment missing");
             if (program.RequiresTarget)
@@ -235,6 +238,9 @@ public sealed partial class OnlineCombat
                 case CastState state:
                     if (!AddSkillState(peer, state, now, viewers, deliveries)) return false;
                     break;
+                case CastSummon:
+                    SpawnSummon(peer, cast.Skill, now, save);
+                    break;
                 case CastContact hit when target != null:
                     if (!target.Present(peer)) break;
                     float distance = Vec3F.DistanceXZ(peer.Position, target.Position);
@@ -292,7 +298,7 @@ public sealed partial class OnlineCombat
             peer.ActiveStates.Values.Where(state => state.ExpiresAt > clock()).Select(state => state.Group));
 
     private void ApplyOnlineHit(OnlinePlayer peer, Target target, int damage, IReadOnlyCollection<OnlinePlayer> viewers, double sight,
-        double now, List<WorldDelivery> deliveries)
+        double now, List<WorldDelivery> deliveries, bool fromSummon = false)
     {
         peer.LastCombatMs = (long)(now * 1000);
         if (target.Player is { } player)
@@ -307,13 +313,17 @@ public sealed partial class OnlineCombat
                 ? new CombatValue((ushort)player.AutoId, (uint)lost, 5)
                 : new PlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));
             if (player.CombatHealth == 0)
+            {
+                World.ClearSummons(player);
                 foreach (var observer in viewers.Where(v => v == player || (v.InWorld && v.SharesScene(player) && Vec3F.DistanceXZ(v.Position, player.Position) <= sight)))
                     deliveries.Add(new(observer, new CharacterDeath((ushort)player.AutoId)));
+            }
             return;
         }
         var npc = target.Npc!;
         if (!npc.Actor.IsAlive) return;
         int applied = Math.Min(npc.Actor.Health, damage);
+        if (!fromSummon) AddSummonThreat(peer, npc);
         XunXian.Runtime.Combat.FieldCombatEngine.OnDamaged(npc.Actor, peer.AutoId, applied, applied, percentageThreat: false);
         ushort ratio = (ushort)Math.Ceiling(npc.Actor.Health * 100.0 / Math.Max(1, npc.Actor.MaxHealth));
         var health = new ActorRatio((ushort)npc.ObjectId, 8, ratio);
@@ -323,6 +333,8 @@ public sealed partial class OnlineCombat
             deliveries.Add(new(viewer, health));
             deliveries.Add(new(viewer, hit));
         }
-        if (!npc.Actor.IsAlive) HandleNpcDeath(npc, now, viewers.Where(v => v.VisibleNpcs.Contains(npc.ObjectId)).ToList(), deliveries);
+        if (npc.Actor.IsAlive) return;
+        if (npc.Summoner != null) World.RemoveSummon(npc);
+        else HandleNpcDeath(npc, now, viewers.Where(v => v.VisibleNpcs.Contains(npc.ObjectId)).ToList(), deliveries);
     }
 }

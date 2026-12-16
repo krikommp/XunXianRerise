@@ -13,7 +13,6 @@ public sealed class InventoryQuestHandler
     private readonly OfflineControlPlane controlPlane;
     private readonly Func<int, int, IReadOnlyList<string>?>? tableRowLookup;
     private readonly ItemUseRuntime? itemUseRuntime;
-    private ulong nextQuestUnitOnlyId = 1;
 
     public InventoryQuestHandler(
         OfflineControlPlane controlPlane,
@@ -133,56 +132,6 @@ public sealed class InventoryQuestHandler
 
         // The client locks the slot until the server replies. Preserve the item if no use rules are mounted.
         return [new OutboundDelivery(session, 0, new InventoryUnlock(position))];
-    }
-
-    internal IReadOnlyList<OutboundDelivery> HandleQuestAccept(GatewayPeerSession session, ushort questId)
-    {
-        var snapshot = ReadSave(session);
-        var save = snapshot?.Save;
-        if (save != null)
-        {
-            var updated = SavedQuests.UpdateStatus(save, questId, 2);
-            var existingUnits = SavedQuests.ReadUnits(updated);
-            if (!existingUnits.ContainsKey(questId))
-            {
-                ulong onlyId = Interlocked.Increment(ref nextQuestUnitOnlyId);
-                while (existingUnits.Values.Any(u => u.OnlyId == onlyId))
-                {
-                    onlyId = Interlocked.Increment(ref nextQuestUnitOnlyId);
-                }
-                updated = SavedQuests.AppendUnit(updated, questId, onlyId, 0);
-            }
-            controlPlane.UpdateCharacter(snapshot!, updated);
-        }
-        else return [];
-
-        return
-        [
-            new OutboundDelivery(session, 0, new QuestEntry(questId)),
-            new OutboundDelivery(session, 0, new QuestStatus(questId, 2)),
-        ];
-    }
-
-    internal IReadOnlyList<OutboundDelivery> HandleQuestComplete(GatewayPeerSession session, ushort questId)
-    {
-        var snapshot = ReadSave(session);
-        var save = snapshot?.Save;
-        if (save != null)
-        {
-            var updated = SavedQuests.UpdateStatus(save, questId, 1);
-            if (SavedQuests.ReadUnits(updated).ContainsKey(questId))
-            {
-                updated = SavedQuests.RemoveUnit(updated, questId);
-            }
-            controlPlane.UpdateCharacter(snapshot!, updated);
-        }
-        else return [];
-
-        return
-        [
-            new OutboundDelivery(session, 0, new QuestEntry(questId, 0xFF)),
-            new OutboundDelivery(session, 0, new QuestStatus(questId, 1)),
-        ];
     }
 
     private void BroadcastEquipmentChanges(

@@ -1,6 +1,7 @@
 using XunXian.Protocol;
 using XunXian.Gameplay.Skills;
 using XunXian.Runtime.Combat;
+using XunXian.Runtime.Scenes;
 
 namespace Server;
 
@@ -98,6 +99,56 @@ public sealed class OnlineWorld
         return new(actor, scene, line, npc);
     }
 
+    internal bool MoveNpc(OnlineNpc npc, Vec3F destination, float distance)
+    {
+        if (!instances.TryGetValue((npc.SceneId, npc.Line), out var instance)) return false;
+        var current = npc.Position;
+        float gap = Vec3F.DistanceXZ(current, destination);
+        if (gap <= .001f || distance <= 0) return false;
+        float fraction = Math.Min(1, distance / gap);
+        var navigation = instance.Map.Navigation;
+        if (navigation.ResolveEntry(new RefreshMarker("npc movement", current.X, current.Y, current.Z, "0")) is not { } origin ||
+            navigation.Resolver.GroundSegment(origin, new(current.X + fraction * (destination.X - current.X),
+                current.Z + fraction * (destination.Z - current.Z))) is not { } landing) return false;
+        var point = WorldMaps.Position(landing);
+        if (Vec3F.DistanceXZ(current, point) <= .001f) return false;
+        npc.Actor.Position = point;
+        npc.NavId = landing.NavigationId;
+        return true;
+    }
+
+    internal OnlineNpc? Summon(OnlinePlayer owner, SummonRule rule, double now, int attack)
+    {
+        if (owner.Navigation is not { } navigation || navigation.ResolveEntry(
+            new RefreshMarker("summon", owner.Position.X, owner.Position.Y, owner.Position.Z, "0")) is not { } point) return null;
+        var summoned = npcs.Where(npc => npc.Summoner == owner && npc.TemplateId == rule.Template).ToArray();
+        if (summoned.Length >= rule.Limit) RemoveSummon(summoned[0]);
+        int health = Math.Max(1, checked((int)(Math.Max(1, owner.MaxHealth) * rule.HealthPercent / 100L)));
+        var definition = new NpcDefinition(rule.Template, rule.Appearance, rule.Name, owner.Appearance.Level, null);
+        var profile = new SentryProfile(rule.Template, definition.Level, health, attack, 0, [], [], new Dictionary<int, int>());
+        var spawn = new SceneNpc(0, new(0, 0, 0), definition, point);
+        var npc = new OnlineNpc(new SentryActor(Allocate(), profile, WorldMaps.Position(point)), owner.SceneId, owner.GzsIndex, spawn)
+        {
+            Summoner = owner, ExpiresAt = now + rule.LifetimeSeconds, Summon = rule
+        };
+        npcs.Add(npc);
+        return npc;
+    }
+
+    internal void ClearSummons(OnlinePlayer owner)
+    {
+        foreach (var npc in npcs.Where(npc => npc.Summoner == owner).ToArray()) RemoveSummon(npc);
+    }
+
+    internal void RemoveSummon(OnlineNpc npc)
+    {
+        if (npc.Summoner == null || !npcs.Remove(npc)) return;
+        npc.Actor.Health = 0;
+        npc.CorpseRemoved = true;
+        npc.Observers.Clear();
+        Release(npc.ObjectId);
+    }
+
     public void Defeat(OnlineNpc npc, double now, OnlinePlayer? winner = null, Func<byte[]?>? readSave = null)
     {
         var objects = instances[(npc.SceneId, npc.Line)].Objects;
@@ -124,7 +175,7 @@ public sealed class OnlineWorld
     {
         var npc = npcs.FirstOrDefault(n => n.SceneId == player.SceneId && n.Line == player.GzsIndex && n.ObjectId == id);
         return npc is { Alive: false, CorpseRemoved: false, Drops.Length: > 0 } &&
-            npc.Owner == player.CharacterId && npc.Observers.Contains(player.AutoId) &&
+            OnlineParties.MayInspect(npc, player.CharacterId) && npc.Observers.Contains(player.AutoId) &&
             Maps!.WithinLootRange(npc, player, save, false) ? npc : null;
     }
 
@@ -146,7 +197,7 @@ public sealed class OnlineWorld
             if (objects.RemoveDue(now) != 0)
                 npcs.RemoveAll(n =>
                 {
-                    if (n.SceneId != scene || n.Line != line || objects.Contains(n.Spawn.Id)) return false;
+                    if (n.Summoner != null || n.SceneId != scene || n.Line != line || objects.Contains(n.Spawn.Id)) return false;
                     allocated.Remove(n.ObjectId);
                     n.CorpseRemoved = true;
                     n.Observers.Clear();
