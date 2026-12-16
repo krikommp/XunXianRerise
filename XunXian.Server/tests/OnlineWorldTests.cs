@@ -115,14 +115,15 @@ static class OnlineWorldTests
         Check.Equal(0, world.Collect(player, npc.ObjectId, save, _ => throw new Exception("duplicate"), 4).Length);
     }
 
-    internal static void Verify(ResourceCatalog catalog, string root)
+    internal static void Verify(string root)
     {
-        var tables = catalog.OpenTableManager([82, 83, 88, 121, 123, 500, 505]);
-        var maps = new WorldMaps(catalog, tables, root);
-        var server = new NativeGatewayServer();
+        var opts = GatewayRunner.ParseOptions(["--dpk", Environment.GetEnvironmentVariable("XX_MAIN_ROOT")!,
+            "--scene-id", "300", "--scenes", root]);
+        using var app = new GatewayApplication(opts);
+        var server = app.Server;
         var combat = server.Handlers.Combat;
         var world = combat.World;
-        world.Maps = maps;
+        Check.True(world.Npcs.Count > 0);
         world.Enter(300, 1);
         var actors = world.Npcs.ToArray();
         Console.WriteLine($"SCENE actors={actors.Length} combat={actors.Count(n => n.Attackable)}");

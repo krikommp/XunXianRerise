@@ -34,7 +34,22 @@ public sealed class WorldMaps(ResourceCatalog catalog, TableManager tables, stri
     private string DirectoryFor(int scene) => ResourceCatalog.MemberPath(Path.GetFullPath(root),
         TableReader.ResourcePath(index.Scenes[scene].SceneRow.Cells[0]));
 
-    public bool Available(int scene) => index.Scenes.ContainsKey(scene) && Directory.Exists(DirectoryFor(scene));
+    public bool MatchesNavigation(int scene, string directory) => index.Scenes.ContainsKey(scene) &&
+        string.Equals(Path.Combine(DirectoryFor(scene), "area"), Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    public bool Available(int scene)
+    {
+        if (maps.ContainsKey(scene)) return true;
+        if (!index.Scenes.ContainsKey(scene)) return false;
+        try
+        {
+            var directory = DirectoryFor(scene);
+            return File.Exists(Path.Combine(directory, "mark.xml")) && Directory.Exists(Path.Combine(directory, "area"));
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
 
     public WorldMap Load(int scene)
     {
@@ -72,13 +87,14 @@ public sealed class WorldMaps(ResourceCatalog catalog, TableManager tables, stri
 
     public IEnumerable<SceneNpc> Populate(WorldMap map, SceneRefreshObjects objects)
     {
+        var missing = new List<int>();
         var random = new RefreshRandom(Random.Shared.NextInt64());
         foreach (var area in map.Areas.Distinct())
         {
             var batch = AreaRefreshTable.ReadAll(catalog, area, map.Markers, map.Navigation.Resolver.Resolve, true);
             if (batch.Status == "missing_file")
             {
-                Console.Error.WriteLine($"area {area}: no NPC refresh file");
+                missing.Add(area);
                 continue;
             }
             if (batch.Status != "ok") throw new InvalidDataException($"area {area}: {batch.Status}");
@@ -89,6 +105,7 @@ public sealed class WorldMaps(ResourceCatalog catalog, TableManager tables, stri
             foreach (var result in results)
                 if (result is { State: "initialized", Object: {} npc }) yield return npc;
         }
+        if (missing.Count > 0) Console.Error.WriteLine($"No NPC refresh file for areas {string.Join(',', missing)}");
     }
 
     public SentryProfile Profile(NpcDefinition npc)

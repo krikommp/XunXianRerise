@@ -76,7 +76,7 @@ static class SceneArchiveTests
                 nav=loaded.Navigation;
                 resolver=loaded.Resolver;
                 Check.True(KeyIndex.RegisteredField(main,121,3000,2)!.AsSpan().SequenceEqual("menpailv1"u8));
-                OnlineWorldTests.Verify(catalog, Path.GetDirectoryName(mapDir)!);
+                OnlineWorldTests.Verify(Path.GetDirectoryName(mapDir)!);
                 var batch=AreaRefreshTable.ReadAll(catalog,3000,marks,resolver.Resolve);
                 Check.Equal("ok",batch.Status);
                 int?[] keys=[1,2,3,4,5,7,8,9,12,14,16,17,18,21,22,26,33,34,41,42,43,44,45,46,47,48,49,50,51,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74];

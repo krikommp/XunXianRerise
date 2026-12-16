@@ -76,6 +76,10 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             {
                 break;
             }
+            catch (Exception error) when (error is WireException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+            {
+                Console.Error.WriteLine($"GATEWAY rejected packet: {error.Message}");
+            }
             catch (Exception error)
             {
                 Console.Error.WriteLine($"{DateTimeOffset.Now:O} GATEWAY receive loop failed: {error}");
@@ -172,8 +176,12 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             if (kind == NativeTransport.FrameHello)
             {
                 var hello = NativeTransport.DecodeHello(raw);
-                int assignedSlot = nextSlot++;
-                if (assignedSlot >= 8192) assignedSlot = 1;
+                if (sessionsByEndpoint.TryGetValue(remote, out var previous))
+                    DisconnectPeerLocked(remote, previous, outbound);
+                if (Server.Sessions.Count >= 8191) return outbound;
+                while (Server.Sessions.ContainsKey(nextSlot)) nextSlot = nextSlot % 8191 + 1;
+                int assignedSlot = nextSlot;
+                nextSlot = nextSlot % 8191 + 1;
                 var (sPriv, sPub) = NativeTransport.GenerateDhKeyPair();
                 var shared = NativeTransport.DeriveSharedKey(sPriv, hello.ClientPub128);
 
