@@ -73,28 +73,10 @@ public sealed partial class SavedScene
         {
             var drop=Refresh.OpenLoot(target,member.Id,now,world.LootPosition(member),range,save,catalog)
                 ?? throw new InvalidDataException("loot_unavailable");
-            var inventory=new GiftInventory(catalog,save,unixTime);
-            for(int slot=0;slot<drop.Items.Length;slot++)
-            {
-                var item=drop.Items[slot];
-                if(item.Template==LootItem.Money)
-                {
-                    int balance=SaveDocument.Parse(save).Cells(10).GetValueOrDefault(35);
-                    if(balance>int.MaxValue-item.Count) throw new InvalidDataException("money_overflow");
-                    balance+=item.Count;
-                    save=SavedPlayerState.UpdateAttributes(save,new Dictionary<int,int>{{35,balance}});
-                    inventory.Packets.Add(RecoveryPackets.Attribute(35,balance));
-                }
-                else
-                {
-                    if(!inventory.Add(item.Template,item.Count,drop.Quest==null?1:3,3)) throw new InvalidDataException("loot_inventory");
-                    inventory.Packets.Add(LootPackets.Received(item.Template,item.Count));
-                }
-                inventory.Packets.Add(LootPackets.Remove(target,slot));
-            }
-            if(inventory.Packets.Count>availablePackets) throw new InvalidDataException("loot_capacity");
-            packets=inventory.Packets.ToArray();
-            return inventory.Save(save);
+            var grant=LootGrant.Prepare(catalog,save,unixTime,target,drop.Items,drop.Quest!=null);
+            if(grant.Packets.Length>availablePackets) throw new InvalidDataException("loot_capacity");
+            packets=grant.Packets;
+            return grant.Save;
         }
         string result=world.EditSave(member.Id,member.Generation,revision,operation,$"loot {target}",appendDelta:Prepare);
         if(!result.StartsWith("OK ",StringComparison.Ordinal) || packets.Length==0) return new(result,[]);

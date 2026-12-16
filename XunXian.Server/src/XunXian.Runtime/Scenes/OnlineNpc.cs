@@ -3,38 +3,21 @@ using XunXian.Runtime.Combat;
 
 namespace Server;
 
-public sealed class OnlineNpc
+public sealed class OnlineNpc(SentryActor actor, int sceneId, int line, SceneNpc spawn)
 {
-    public SentryActor Actor { get; }
-    public int Line { get; init; }
-    public SceneNpc? Spawn { get; init; }
+    public SentryActor Actor { get; } = actor;
+    public int SceneId { get; } = sceneId;
+    public int Line { get; } = line;
+    public SceneNpc Spawn { get; } = spawn;
     public HashSet<int> Observers { get; } = [];
     public bool Attackable => Actor.MaxHealth > 0;
     public bool Alive => !Attackable || Actor.IsAlive;
-    public int SceneId { get; }
-    public string Name { get; }
-    public ulong NavId { get; }
-    public int? DropTableId { get; }
-    public double RespawnSeconds { get; }
-    public bool CorpseRemoved { get; set; }
-    public List<(byte Slot, int TemplateId, int Quantity)> PendingDrops { get; } = [];
-
-    public OnlineNpc(
-        SentryActor actor,
-        int sceneId,
-        string name,
-        ulong navId = 1,
-        int? dropTableId = null,
-        double respawnSeconds = 5.0)
-    {
-        Actor = actor;
-        SceneId = sceneId;
-        Name = name;
-        NavId = navId;
-        DropTableId = dropTableId;
-        RespawnSeconds = respawnSeconds;
-    }
-
+    public string Name => Spawn.Definition.Name;
+    public ulong NavId => Spawn.Placement.NavigationId;
+    public int RespawnSeconds => Spawn.RespawnSeconds;
+    public bool CorpseRemoved { get; internal set; }
+    public LootItem[] Drops { get; internal set; } = [];
+    public ulong? Owner { get; internal set; }
     public Vec3F Position => Actor.Position;
     public int ObjectId => Actor.ObjectId;
     public int TemplateId => Actor.Profile.TemplateId;

@@ -131,7 +131,7 @@ public sealed class GatewayPacketHandlers
 
         if (body[0] == 0x29 && body.Length == 9 && body[1] == 0x0E)
         {
-            return Combat.HandleLootTakeAll(session, allPeers);
+            return Combat.HandleLootTakeAll(session);
         }
 
         if (body[0] == 0x29 && body.Length == 9 && body[1] == 0x1B)

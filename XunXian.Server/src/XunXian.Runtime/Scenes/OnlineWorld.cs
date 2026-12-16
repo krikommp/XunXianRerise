@@ -10,7 +10,7 @@ public sealed class OnlineWorld
     private int cursor;
     private readonly List<OnlineNpc> npcs = [];
     public IReadOnlyList<OnlineNpc> Npcs => npcs;
-    public WorldMaps? Maps { get; set; }
+    public IWorldMaps? Maps { get; set; }
 
     public int Allocate()
     {
@@ -50,27 +50,38 @@ public sealed class OnlineWorld
     private OnlineNpc Create(int scene, int line, SceneNpc npc)
     {
         var actor = new SentryActor(Allocate(), Maps!.Profile(npc.Definition), WorldMaps.Position(npc.Placement), npc.Generation + 1);
-        return new(actor, scene, npc.Definition.Name, npc.Placement.NavigationId, respawnSeconds: npc.RespawnSeconds)
-            { Spawn = npc, Line = line };
+        return new(actor, scene, line, npc);
     }
 
-    public void Register(OnlineNpc npc)
+    public void Defeat(OnlineNpc npc, double now, OnlinePlayer? winner = null, byte[]? save = null)
     {
-        if (!allocated.Add(npc.ObjectId)) throw new InvalidOperationException("actor already registered");
-        npcs.Add(npc);
-    }
-
-    public void Defeat(OnlineNpc npc, double now)
-    {
-        var spawn = npc.Spawn ?? throw new InvalidOperationException("missing spawn");
-        var items = Maps!.Roll(npc.TemplateId);
         var objects = instances[(npc.SceneId, npc.Line)].Objects;
-        if (!objects.RegisterDeath(spawn.Id, now, items.Length > 0 ? NpcRemains.Loot : NpcRemains.Empty, Maps.Lifetime)) return;
+        var items = winner != null && save != null && Maps!.WithinLootRange(npc, winner, save, true)
+            ? Maps.Roll(npc.TemplateId) : [];
+        if (!objects.RegisterDeath(npc.Spawn.Id, now, items.Length > 0 ? NpcRemains.Loot : NpcRemains.Empty, Maps!.Lifetime)) return;
         npc.Actor.Health = 0;
-        npc.Actor.DeadUntil = now + spawn.RespawnSeconds;
+        npc.Actor.DeadUntil = now + npc.RespawnSeconds;
         npc.Actor.ThreatTargets.Clear();
-        foreach (var item in items)
-            npc.PendingDrops.Add((checked((byte)npc.PendingDrops.Count), item.Template, item.Count));
+        npc.Owner = winner?.CharacterId;
+        npc.Drops = items;
+    }
+
+    public OnlineNpc? OpenLoot(OnlinePlayer player, int id, byte[] save)
+    {
+        var npc = npcs.FirstOrDefault(n => n.SceneId == player.SceneId && n.Line == player.GzsIndex && n.ObjectId == id);
+        return npc is { Alive: false, CorpseRemoved: false, Drops.Length: > 0 } &&
+            npc.Owner == player.CharacterId && npc.Observers.Contains(player.AutoId) &&
+            Maps!.WithinLootRange(npc, player, save, false) ? npc : null;
+    }
+
+    public byte[][] Collect(OnlinePlayer player, int id, byte[] save, Action<byte[]> write, double now)
+    {
+        if (OpenLoot(player, id, save) is not {} npc) return [];
+        var grant = Maps!.PrepareLoot(npc, save);
+        write(grant.Save);
+        npc.Drops = [];
+        instances[(npc.SceneId, npc.Line)].Objects.ClearDrop(npc.Spawn.Id, now);
+        return grant.Packets;
     }
 
     public void Tick(double now, Func<int,int,IEnumerable<NpcFreePosition>> players)
@@ -81,7 +92,7 @@ public sealed class OnlineWorld
             if (objects.RemoveDue(now) != 0)
                 npcs.RemoveAll(n =>
                 {
-                    if (n.SceneId != scene || n.Line != line || n.Spawn == null || objects.Contains(n.Spawn.Id)) return false;
+                    if (n.SceneId != scene || n.Line != line || objects.Contains(n.Spawn.Id)) return false;
                     allocated.Remove(n.ObjectId);
                     n.CorpseRemoved = true;
                     return true;

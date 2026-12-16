@@ -87,6 +87,34 @@ static class OnlineWorldTests
         Check.Equal(new Vec3F(3, 1, 0), again.Position);
     }
 
+    [Test]
+    static void loot_requires_owner_and_range_and_survives_write_failure()
+    {
+        var world = new OnlineWorld { Maps = new FieldMapFixture() };
+        world.Enter(1, 1);
+        var player = new OnlinePlayer { AutoId = world.Allocate(), CharacterId = 3, SceneId = 1, GzsIndex = 1, Position = new(10, 50, 10) };
+        var npc = world.Npcs.Single();
+        npc.Observers.Add(player.AutoId);
+        var save = SaveWriter.EncodePlayerSave(3, 1, "owner");
+        world.Defeat(npc, 1, player, save);
+        player.CharacterId = 2;
+        Check.True(world.OpenLoot(player, npc.ObjectId, save) == null);
+        player.CharacterId = 3;
+        player.Position = new(25, 0, 25);
+        Check.True(world.OpenLoot(player, npc.ObjectId, save) == null);
+        player.Position = new(10, 50, 10);
+        try
+        {
+            world.Collect(player, npc.ObjectId, save, _ => throw new IOException("write failure"), 2);
+            throw new Exception("expected write failure");
+        }
+        catch (IOException) { }
+        Check.Equal(1, npc.Drops.Length);
+        Check.Equal(1, world.Collect(player, npc.ObjectId, save, updated => save = updated, 3).Length);
+        Check.Equal(10, SaveDocument.Parse(save).Cells(10)[35]);
+        Check.Equal(0, world.Collect(player, npc.ObjectId, save, _ => throw new Exception("duplicate"), 4).Length);
+    }
+
     internal static void Verify(ResourceCatalog catalog, string root)
     {
         var tables = catalog.OpenTableManager([82, 83, 88, 121, 123, 500, 505]);

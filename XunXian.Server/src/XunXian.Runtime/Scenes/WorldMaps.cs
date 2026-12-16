@@ -7,12 +7,25 @@ namespace Server;
 
 public sealed record WorldMap(SceneNavigation Navigation, RefreshMarkers Markers, int[] Areas);
 
-public sealed class WorldMaps(ResourceCatalog catalog, TableManager tables, string root)
+public interface IWorldMaps
+{
+    bool Available(int scene);
+    WorldMap Load(int scene);
+    Vec3F StartPosition(int scene);
+    IEnumerable<SceneNpc> Populate(WorldMap map, SceneRefreshObjects objects);
+    SentryProfile Profile(NpcDefinition npc);
+    NpcLifetime Lifetime { get; }
+    LootItem[] Roll(int template);
+    bool WithinLootRange(OnlineNpc npc, OnlinePlayer player, byte[] save, bool reward);
+    LootGrant PrepareLoot(OnlineNpc npc, byte[] save);
+}
+
+public sealed class WorldMaps(ResourceCatalog catalog, TableManager tables, string root) : IWorldMaps
 {
     private readonly SceneAreaIndex index = SceneAreaIndex.FromTables(tables.Table(123), tables.Table(121));
     private readonly Dictionary<int, WorldMap> maps = [];
     internal readonly NpcDefinitions Definitions = new(catalog);
-    internal readonly NpcLifetime Lifetime = WorldDefines.Lifetime(catalog);
+    public NpcLifetime Lifetime { get; } = WorldDefines.Lifetime(catalog);
     private readonly DropRoll drops = new(new DropTables(catalog), Random.Shared.Next);
 
     public ushort? StartScene(int serverType) =>
@@ -45,9 +58,19 @@ public sealed class WorldMaps(ResourceCatalog catalog, TableManager tables, stri
 
     internal static Vec3F Position(RefreshPlacement p) => new((float)p.Point.X, (float)p.Height, (float)p.Point.Z);
 
-    internal LootItem[] Roll(int template) => drops.Roll(template);
+    public bool WithinLootRange(OnlineNpc npc, OnlinePlayer player, byte[] save, bool reward)
+    {
+        var range = Definitions.LootRange(save, npc.TemplateId);
+        float gap = Vec3F.DistanceXZ(npc.Position, player.Position) - range.PlayerRadius - range.TargetRadius;
+        return reward ? gap < WorldDefines.RewardDistance(catalog) : gap <= range.Reach;
+    }
 
-    internal IEnumerable<SceneNpc> Populate(WorldMap map, SceneRefreshObjects objects)
+    public LootGrant PrepareLoot(OnlineNpc npc, byte[] save) => LootGrant.Prepare(catalog, save,
+        DateTimeOffset.UtcNow.ToUnixTimeSeconds(), (ushort)npc.ObjectId, npc.Drops, false);
+
+    public LootItem[] Roll(int template) => drops.Roll(template);
+
+    public IEnumerable<SceneNpc> Populate(WorldMap map, SceneRefreshObjects objects)
     {
         var random = new RefreshRandom(Random.Shared.NextInt64());
         foreach (var area in map.Areas.Distinct())
@@ -68,7 +91,7 @@ public sealed class WorldMaps(ResourceCatalog catalog, TableManager tables, stri
         }
     }
 
-    internal SentryProfile Profile(NpcDefinition npc)
+    public SentryProfile Profile(NpcDefinition npc)
     {
         var row = tables.Table(82).ByKey[npc.Template].Cells;
         int Number(string[] cells, int column) => int.TryParse(cells.ElementAtOrDefault(column), out int n) ? n : 0;

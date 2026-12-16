@@ -2,7 +2,7 @@ namespace Server;
 
 static class TerrainHeightTests
 {
-    static byte[] Plane()
+    internal static byte[] Plane()
     {
         using var stream = new MemoryStream();
         using var w = new BinaryWriter(stream);

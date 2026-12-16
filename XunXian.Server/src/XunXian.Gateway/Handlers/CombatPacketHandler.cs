@@ -13,14 +13,12 @@ namespace XunXian.Gateway.Handlers;
 
 public sealed partial class CombatPacketHandler
 {
-    public const int MoneyTemplateId = LootItem.Money;
 
     private readonly FieldCombatEngine? fieldEngine;
     private readonly OfflineControlPlane? controlPlane;
     private readonly Dictionary<(ulong CharacterId, int SkillId), long> cooldownUntilMs = [];
     public OnlineWorld World { get; } = new();
     private IReadOnlyList<OnlineNpc> npcs => World.Npcs;
-    private ulong nextDropItemId = 9000000000UL;
     public CombatPacketHandler(
         FieldCombatEngine? fieldEngine = null,
         OfflineControlPlane? controlPlane = null)
@@ -77,101 +75,23 @@ public sealed partial class CombatPacketHandler
     {
         if (body.Length < 4) return [];
         ushort targetId = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(2, 2));
-        var npc = npcs.FirstOrDefault(n => n.SceneId == session.SceneId && n.Line == session.GzsIndex && n.ObjectId == targetId && !n.Actor.IsAlive && !n.CorpseRemoved);
-        if (npc == null) return [];
-
-        if (npc.PendingDrops.Count > 0)
-        {
-            session.OpenLootTargetId = targetId;
-            return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeLootDialog(targetId))];
-        }
-
-        npc.CorpseRemoved = true;
-        session.VisibleNpcs.Remove(targetId);
-        return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeCharacterOutOfSight(targetId))];
+        if (session.CombatHealth <= 0 || ReadPlayerSave(session) is not {} save ||
+            World.OpenLoot(session, targetId, save) == null) return [];
+        session.OpenLootTargetId = targetId;
+        return [new(session, 0, GatewayWorldEntry.EncodeLootDialog(targetId))];
     }
 
-    public IReadOnlyList<OutboundDelivery> HandleLootTakeAll(
-        GatewayPeerSession session,
-        IReadOnlyCollection<GatewayPeerSession> allPeers)
+    public IReadOnlyList<OutboundDelivery> HandleLootTakeAll(GatewayPeerSession session)
     {
-        ushort targetId = session.OpenLootTargetId;
-        if (targetId == 0) return [];
-        var npc = npcs.FirstOrDefault(n => n.SceneId == session.SceneId && n.Line == session.GzsIndex && n.ObjectId == targetId && !n.Actor.IsAlive && !n.CorpseRemoved);
-        if (npc == null) return [];
-
-        var deliveries = new List<OutboundDelivery>();
-        var save = ReadPlayerSave(session);
-        var attrs = save != null ? PlayerAttributes.Read(save) : new Dictionary<int, int>();
-        int money = attrs.GetValueOrDefault(35, 0);
-        int moneyDelta = 0;
-        var addedUnits = new List<InventoryUnit>();
-
-        if (save != null)
-        {
-            var (units, _) = SavedInventory.Read(save);
-            var occupied = units.Values.Select(u => (int)u.Position).ToHashSet();
-
-            foreach (var (slot, templateId, quantity) in npc.PendingDrops)
-            {
-                if (templateId == MoneyTemplateId)
-                {
-                    moneyDelta += quantity;
-                }
-                else
-                {
-                    int freePos = Enumerable.Range(200, 30).FirstOrDefault(p => !occupied.Contains(p), -1);
-                    if (freePos >= 0)
-                    {
-                        occupied.Add(freePos);
-                        ulong itemId = Interlocked.Increment(ref nextDropItemId);
-                        addedUnits.Add(InventoryUnit.Create(
-                            (ushort)templateId,
-                            itemId,
-                            (ushort)freePos,
-                            0,
-                            0,
-                            (ushort)Math.Clamp(quantity, 1, ushort.MaxValue),
-                            0,
-                            (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
-                    }
-                }
-            }
-
-            byte[] updated = save;
-            if (moneyDelta > 0)
-            {
-                money += moneyDelta;
-                updated = SavedPlayerState.UpdateAttributes(updated, new Dictionary<int, int> { [35] = money });
-                deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodePlayerAttribute(35, money)));
-            }
-            if (addedUnits.Count > 0)
-            {
-                updated = SavedInventory.Update(updated, [], added: addedUnits);
-            }
-            if (!ReferenceEquals(updated, save))
-            {
-                WritePlayerSave(session, updated);
-            }
-        }
-
-        foreach (var (slot, _, _) in npc.PendingDrops)
-        {
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeDropSlot(targetId, slot, 0, 0)));
-        }
-
-        npc.PendingDrops.Clear();
-        npc.CorpseRemoved = true;
+        if (session.CombatHealth <= 0 || session.OpenLootTargetId == 0 || ReadPlayerSave(session) is not {} save) return [];
+        var target = session.OpenLootTargetId;
         session.OpenLootTargetId = 0;
-
-        byte[] removeCorpse = [0x71, 0x80, (byte)(targetId & 0xff), (byte)(targetId >> 8), 2];
-        foreach (var peer in allPeers.Where(p => p.InWorld && p.SharesScene(session) && p.HandshakeState == PeerHandshakeState.Established))
+        try
         {
-            if (!peer.OriginalClient || peer.VisibleNpcs.Remove(targetId))
-                deliveries.Add(new OutboundDelivery(peer, 0, removeCorpse));
+            var packets = World.Collect(session, target, save, blob => WritePlayerSave(session, blob), Environment.TickCount64 / 1000d);
+            return packets.Select(packet => new OutboundDelivery(session, 0, packet)).ToArray();
         }
-
-        return deliveries;
+        catch (InvalidDataException) { return []; }
     }
 
     public IReadOnlyList<OutboundDelivery> HandleReviveAtPortal(GatewayPeerSession session)
@@ -310,29 +230,12 @@ public sealed partial class CombatPacketHandler
         List<GatewayPeerSession> viewers,
         List<OutboundDelivery> deliveries)
     {
-        IReadOnlyList<(int TemplateId, int Quantity)> drops = [];
         npcCasts.Remove(npc);
         npcProjectiles.RemoveAll(p => p.Npc == npc);
-        if (npc.Spawn != null) World.Defeat(npc, nowSec);
-        else if (fieldEngine != null)
-        {
-            var death = fieldEngine.OnDeath(npc.Actor, nowSec, npc.RespawnSeconds, NextDraw, npc.DropTableId);
-            drops = death.Drops;
-        }
-        else
-        {
-            npc.Actor.Health = 0;
-            npc.Actor.DeadUntil = nowSec + npc.RespawnSeconds;
-            npc.Actor.ThreatTargets.Clear();
-        }
-
-        npc.CorpseRemoved = false;
-        byte slot = 0;
-        foreach (var (tpl, qty) in drops)
-        {
-            if (qty <= 0) continue;
-            npc.PendingDrops.Add((slot++, tpl, qty));
-        }
+        var winner = viewers.FirstOrDefault(v => v.AutoId == npc.Actor.FirstAttackerId)
+            ?? viewers.OrderByDescending(v => npc.Actor.ThreatTargets.GetValueOrDefault(v.AutoId))
+                .FirstOrDefault(v => npc.Actor.ThreatTargets.ContainsKey(v.AutoId));
+        World.Defeat(npc, nowSec, winner, winner == null ? null : ReadPlayerSave(winner));
 
         var fightOff = GatewayWorldEntry.EncodeFightStatus((ushort)npc.ObjectId, false);
         var untarget = GatewayWorldEntry.EncodeUntarget((ushort)npc.ObjectId, 0);
@@ -342,9 +245,12 @@ public sealed partial class CombatPacketHandler
             deliveries.Add(new OutboundDelivery(v, 0, fightOff));
             deliveries.Add(new OutboundDelivery(v, 0, untarget));
             deliveries.Add(new OutboundDelivery(v, 0, corpse));
-            foreach (var (dSlot, dTpl, dQty) in npc.PendingDrops)
+            if (npc.Owner != v.CharacterId) continue;
+            for (int i = 0; i < npc.Drops.Length; i++)
             {
-                deliveries.Add(new OutboundDelivery(v, 0, GatewayWorldEntry.EncodeDropSlot((ushort)npc.ObjectId, dSlot, (uint)dQty, (ushort)dTpl)));
+                var item = npc.Drops[i];
+                deliveries.Add(new(v, 0, GatewayWorldEntry.EncodeDropSlot((ushort)npc.ObjectId, checked((byte)i),
+                    (uint)item.Count, (ushort)item.Template)));
             }
         }
     }
