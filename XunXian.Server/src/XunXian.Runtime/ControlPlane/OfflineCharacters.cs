@@ -17,9 +17,14 @@ public sealed class OfflineCharacters(OfflineControlPlane plane)
     public byte[]? Read(ulong account, ulong character)
     {
         if (account == 0 || character == 0 || plane.ReadSave(character.ToString()) is not {} blob) return null;
+        return IsOwnedSave(blob, account, character) ? blob : null;
+    }
+
+    internal static bool IsOwnedSave(byte[] blob, ulong account, ulong character)
+    {
         var doc = SaveDocument.Parse(blob);
-        return doc.Scalar(4) is ulong id && id == character && doc.Scalar(5) is ulong owner && owner == account
-            ? blob : null;
+        return account != 0 && character != 0 && doc.Scalar(4) is ulong id && id == character &&
+            doc.Scalar(5) is ulong owner && owner == account;
     }
 
     public ulong Resolve(ulong account)

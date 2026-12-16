@@ -2,15 +2,80 @@ using XunXian.Gameplay.Inventory;
 using XunXian.Resources.Tables;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Session;
+using XunXian.Protocol;
 using XunXian.Gateway.Transport;
 using XunXian.Gameplay.Skills;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Scenes;
 using System.Buffers.Binary;
 
 namespace Server;
 
 static class OnlineWorldTests
 {
+    [Test]
+    static void runtime_two_players_approach_kill_loot_and_see_respawn_without_udp()
+    {
+        double now = 100;
+        var saves = new OfflineControlPlane();
+        var game = new OnlineGame(saves, now: () => now, draw: _ => 0);
+        game.Combat.World.Maps = new FieldMapFixture();
+        game.Combat.ConfigureSkills(new GatewaySkillFixture());
+        OnlinePlayer Enter(string account, ulong id, float x)
+        {
+            GatewayCharacters.Seed(saves, account, id, x, 10);
+            GatewayCharacters.Learn(saves, id, 4002);
+            var player = new OnlinePlayer { CharacterId = id, AccountId = OfflineCharacters.AccountId(account) };
+            Check.True(game.Enter(player, saves.ReadSave(id.ToString())!, 60) != null);
+            return player;
+        }
+        var attacker = Enter("fighter", 101, 1);
+        var witness = Enter("witness", 102, 10);
+        var npc = game.Combat.World.Npcs.Single();
+        Check.True(game.Sight.Sees(attacker.CharacterId, witness.AutoId) && attacker.VisibleNpcs.Contains(npc.ObjectId));
+        Check.True(witness.VisibleNpcs.Contains(npc.ObjectId));
+        Check.True(game.Cast(attacker, new(4002, (ushort)npc.ObjectId), 60).Any(d => d.Message is GroundMovement { Mode: 1 }));
+        var before = attacker.Position;
+
+        now += .21;
+        var approach = attacker.SkillApproach!;
+        var reported = approach.Motion.Predict(now, attacker.AutoId);
+        Check.True(reported.X > before.X);
+        long lastUpdate = approach.Motion.LastUpdate;
+        var report = new MovementIntent(true, false, reported, attacker.AreaId, Predicted: true);
+        game.Move(attacker, report, 60);
+        game.Move(attacker, report, 60);
+        Check.Equal(before, attacker.Position);
+        Check.Equal(lastUpdate, approach.Motion.LastUpdate);
+        game.Step(now, 60);
+        Check.Equal(reported.X, attacker.Position.X);
+        Check.Equal(0, game.Step(now, 60).Count);
+
+        now += 1;
+        var result = game.Step(now, 60);
+        Check.True(!npc.Alive);
+        Check.True(result.Any(d => d.Target == attacker && d.Message is CharacterDeath));
+        Check.True(result.Any(d => d.Target == witness && d.Message is CharacterDeath));
+        Check.True(result.Any(d => d.Target == attacker && d.Message is LootSlot));
+        Check.True(result.All(d => d.Target != witness || d.Message is not LootSlot));
+        Check.Equal(487, attacker.CombatMana);
+        Check.Equal(0, game.OpenLoot(witness, (ushort)npc.ObjectId).Count);
+        Check.True(game.OpenLoot(attacker, (ushort)npc.ObjectId).Any(d => d.Message is LootDialog));
+        Check.True(game.TakeLoot(attacker).Any(d => d.Message is LootSlot));
+        Check.Equal(0, game.TakeLoot(attacker).Count);
+        Check.Equal(10, SaveDocument.Parse(saves.ReadSave("101")!).Cells(10)[35]);
+
+        now += 1;
+        result = game.Step(now, 60);
+        Check.True(result.Count(d => d.Message is CharacterOutOfSight left && left.ObjectAutoId == npc.ObjectId) == 2);
+        now += 2;
+        result = game.Step(now, 60);
+        var fresh = game.Combat.World.Npcs.Single();
+        Check.Equal(npc.Spawn.Generation + 1, fresh.Spawn.Generation);
+        Check.True(fresh.ObjectId != npc.ObjectId && fresh.Alive);
+        Check.Equal(2, result.Count(d => d.Message is NpcCreate created && created.ObjectAutoId == fresh.ObjectId));
+    }
+
     [Test]
     static void online_death_and_revival_commit_before_visibility()
     {
@@ -178,38 +243,45 @@ static class OnlineWorldTests
     [Test]
     static void original_motion_broadcasts_and_reenters_sight_on_ground()
     {
-        var server = new NativeGatewayServer();
+        double now = 100;
+        var server = new NativeGatewayServer(now: () => now);
         var combat = server.Handlers.Combat;
         combat.World.Maps = new FieldMapFixture();
         combat.ConfigureSkills(new GatewaySkillFixture());
-        var nav = combat.World.Enter(1, 1)!;
+        combat.World.Enter(1, 1);
         var npc = combat.World.Npcs.Single();
         var peers = new[] { 1, 2 }.Select(i => new GatewayPeerSession(i)
         {
-            CharacterId = (ulong)i, AutoId = combat.World.Allocate(), InWorld = true, OriginalClient = true,
-            HandshakeState = PeerHandshakeState.Established, SceneId = 1, GzsIndex = 1, Navigation = nav,
-            Position = npc.Position, AreaId = npc.NavId, CharacterName = $"hero{i}", CombatHealth = 100
+            CharacterId = (ulong)i, AccountId = (ulong)i, OriginalClient = true,
+            HandshakeState = PeerHandshakeState.Established
         }).ToArray();
-        double now = Environment.TickCount64 / 1000d;
-        server.Handlers.Tick(peers, now, 5);
+        foreach (var peer in peers)
+        {
+            GatewayCharacters.Seed(server.ControlPlane, $"hero{peer.AccountId}", peer.CharacterId, 10, 10);
+            peer.AccountId = OfflineCharacters.AccountId($"hero{peer.AccountId}");
+            Check.True(server.Handlers.Game.Enter(peer, server.ControlPlane.ReadSave(peer.CharacterId.ToString())!, 5) != null);
+        }
+        server.Handlers.Tick(now, 5);
         var a = peers[0];
         var b = peers[1];
         var route = NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs,
             NativeAppCodecs.EncodeWorldMove(20, 0, 10, npc.NavId));
         var move = server.Handlers.DispatchChannel(a, 0, route, peers, 5);
         Check.True(move.Any(d => d.Target == a && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x81));
-        server.Handlers.Tick(peers, now + 1, 5);
+        server.Handlers.Tick(++now, 5);
         Check.True(a.Position.X > 10 && a.Position.X < 20);
-        server.Handlers.Tick(peers, now + 3, 5);
+        now += 2;
+        server.Handlers.Tick(now, 5);
         Check.Equal(new Vec3F(20, 70, 10), a.Position);
         Check.True(!npc.Observers.Contains(a.AutoId) && npc.Observers.Contains(b.AutoId));
         var back = NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs,
             NativeAppCodecs.EncodeWorldMove(10, 0, 10, npc.NavId));
         server.Handlers.DispatchChannel(a, 0, back, peers, 5);
-        var entered = server.Handlers.Tick(peers, now + 4, 5);
+        var entered = server.Handlers.Tick(++now, 5);
         Check.True(entered.Any(d => d.Target == b && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0xB4));
         Check.True(server.SightSync.Sees(a.CharacterId, b.AutoId) && server.SightSync.Sees(b.CharacterId, a.AutoId));
         Check.Equal(2, npc.Observers.Count);
+        server.Handlers.Tick(++now, 5);
         Check.True(a.Walk == null);
     }
 

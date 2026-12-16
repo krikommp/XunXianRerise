@@ -76,10 +76,7 @@ static class GatewayFaultTests
             peer.AccountId = OfflineCharacters.AccountId(account);
             peer.CharacterId = character;
             peer.CharacterName = account;
-            peer.AutoId = server.Handlers.Combat.World.Allocate();
-            peer.InWorld = true;
-            peer.SceneId = peer.GzsIndex = 1;
-            peer.CombatHealth = 10;
+            Check.True(server.Handlers.Game.Enter(peer, server.ControlPlane.ReadSave(character.ToString())!, 60) != null);
             return peer;
         }
 

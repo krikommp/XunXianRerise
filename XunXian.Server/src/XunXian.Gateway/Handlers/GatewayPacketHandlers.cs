@@ -15,10 +15,10 @@ public sealed record OutboundDelivery(GatewayPeerSession Target, int Channel, Se
 public sealed class GatewayPacketHandlers
 {
     private readonly LobbyPacketHandler lobby;
-    private readonly WorldMovementHandler movement;
+    public OnlineGame Game { get; }
 
     public LobbyPacketHandler Lobby => lobby;
-    public CombatPacketHandler Combat { get; }
+    public OnlineCombat Combat => Game.Combat;
     public InventoryQuestHandler InventoryQuest { get; }
     public SocialPacketHandler Social { get; }
 
@@ -30,24 +30,21 @@ public sealed class GatewayPacketHandlers
         IReadOnlySet<int>? clientSyncAttributeIds = null,
         Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null,
         FieldCombatEngine? fieldEngine = null,
-        ItemUseRuntime? itemUseRuntime = null)
+        ItemUseRuntime? itemUseRuntime = null,
+        Func<double>? now = null)
     {
-        Combat = new CombatPacketHandler(fieldEngine, controlPlane);
-        movement = new WorldMovementHandler(sightSync ?? new SceneSightSync(), Combat);
-        lobby = new LobbyPacketHandler(controlPlane, Combat, scene, movement, sceneResolver, clientSyncAttributeIds, tableRowLookup);
+        Game = new OnlineGame(controlPlane, sightSync, fieldEngine, sceneResolver ?? ((_, _) => scene), tableRowLookup, now);
+        lobby = new LobbyPacketHandler(controlPlane, Game, clientSyncAttributeIds, tableRowLookup);
         InventoryQuest = new InventoryQuestHandler(controlPlane, tableRowLookup, itemUseRuntime);
         Social = new SocialPacketHandler();
     }
 
-    public IReadOnlyList<OutboundDelivery> Tick(IReadOnlyCollection<GatewayPeerSession> peers, double now, double sight)
-    {
-        var deliveries = new List<OutboundDelivery>();
-        movement.Advance(peers, now, sight, deliveries);
-        var approaches = peers.Where(p => p.InWorld && p.SkillApproach != null).ToArray();
-        deliveries.AddRange(Combat.TickWorldCombat(peers, now, sight));
-        foreach (var peer in approaches) movement.SyncSightForMove(peer, peers, sight, deliveries);
-        return deliveries;
-    }
+    public IReadOnlyList<OutboundDelivery> Tick(double now, double sight, GameplayRuntime? gameplay = null) =>
+        Deliver(Game.Step(now, sight, gameplay));
+
+    internal static OutboundDelivery[] Deliver(IEnumerable<WorldDelivery> deliveries) =>
+        deliveries.Where(d => d.Target is GatewayPeerSession)
+            .Select(d => new OutboundDelivery((GatewayPeerSession)d.Target, 0, d.Message)).ToArray();
 
     public IReadOnlyList<OutboundDelivery> DispatchChannel(
         GatewayPeerSession session,
@@ -69,14 +66,15 @@ public sealed class GatewayPacketHandlers
             {
                 ILobbyRequest lobbyRequest => lobby.HandleGmsMessage(session, lobbyRequest, allPeers, sightRadius),
                 PrivateChatMessage chat => Social.HandlePrivateChat(session, chat, allPeers),
-                SelectTarget target => Combat.HandleTargetSelection(session, target.TargetId, allPeers, sightRadius),
-                ChangeMoveMethod move => movement.HandleMoveMethod(session, move.Method, allPeers, sightRadius),
-                WorldSkillTaskCommand skill => Combat.HandleSkillCast(session, skill, allPeers, sightRadius),
-                WorldTaskCommand task => Move(task),
-                OpenLoot loot => Combat.HandleLootInteract(session, loot.TargetId),
-                TakeAllLoot => Combat.HandleLootTakeAll(session),
-                ReviveAtPortal => Revive(),
-                CancelState cancel => Combat.HandleCancelState(session, cancel.Serial),
+                SelectTarget target => Deliver(Game.SelectTarget(session, target.TargetId, sightRadius)),
+                ChangeMoveMethod move => Deliver(Game.ChangeMoveMethod(session, move.Method, sightRadius)),
+                WorldSkillTaskCommand skill => Deliver(Game.Cast(session, new(skill.SkillId, skill.TargetId), sightRadius)),
+                WorldTaskCommand task => Deliver(Game.Move(session, new(task.StartsMovement, task.StopsMovement,
+                    new(task.X, task.Y, task.Z), task.AreaId, task.Predicted), sightRadius)),
+                OpenLoot loot => Deliver(Game.OpenLoot(session, loot.TargetId)),
+                TakeAllLoot => Deliver(Game.TakeLoot(session)),
+                ReviveAtPortal => Deliver(Game.Revive(session, sightRadius)),
+                CancelState cancel => Deliver(Game.CancelState(session, cancel.Serial)),
                 MoveItem item => InventoryQuest.HandleMoveOrEquip(session, item.Source, item.Destination, allPeers, sightRadius),
                 ToggleAvatar avatar => InventoryQuest.HandleAvatarToggle(session, avatar.FlagIndex, allPeers, sightRadius),
                 UseItem item => InventoryQuest.HandleItemUse(session, item.Position),
@@ -92,27 +90,5 @@ public sealed class GatewayPacketHandlers
             return request is UseItem item ? [new(session, 0, new InventoryUnlock(item.Position))] : [];
         }
 
-        IReadOnlyList<OutboundDelivery> Move(WorldTaskCommand task)
-        {
-            var moved = movement.HandleMove(session, task, allPeers, sightRadius).ToList();
-            Combat.SyncNpcSight(session, sightRadius, moved);
-            return moved;
-        }
-
-        IReadOnlyList<OutboundDelivery> Revive()
-        {
-            var revived = Combat.HandleReviveAtPortal(session).ToList();
-            if (revived.Count == 0) return [];
-            movement.SyncSightForMove(session, allPeers, sightRadius, revived);
-            Combat.SyncNpcSight(session, sightRadius, revived);
-            foreach (var viewer in allPeers.Where(p => p != session && p.InWorld && p.SharesScene(session) &&
-                Vec3F.DistanceXZ(p.Position, session.Position) <= sightRadius))
-            {
-                revived.Add(new(viewer, 0, new RevivalMove((ushort)session.AutoId,
-                    session.Position.X, session.Position.Y, session.Position.Z, session.AreaId)));
-                revived.Add(new(viewer, 0, new RevivalClear((ushort)session.AutoId)));
-            }
-            return revived;
-        }
     }
 }

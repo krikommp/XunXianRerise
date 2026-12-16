@@ -13,12 +13,9 @@ public sealed class LobbyPacketHandler
 {
     private readonly OfflineCharacters characters;
     private readonly OfflineControlPlane controlPlane;
-    private readonly SavedScene? scene;
-    private readonly Func<ushort, byte, SavedScene?>? sceneResolver;
+    private readonly OnlineGame game;
     private readonly IReadOnlySet<int>? clientSyncAttributeIds;
     private readonly Func<int, int, IReadOnlyList<string>?>? tableRowLookup;
-    private readonly WorldMovementHandler movement;
-    private readonly CombatPacketHandler combat;
     private int nextTransactionId = 1000;
 
 
@@ -26,21 +23,15 @@ public sealed class LobbyPacketHandler
 
     public LobbyPacketHandler(
         OfflineControlPlane controlPlane,
-        CombatPacketHandler combat,
-        SavedScene? scene,
-        WorldMovementHandler movement,
-        Func<ushort, byte, SavedScene?>? sceneResolver = null,
+        OnlineGame game,
         IReadOnlySet<int>? clientSyncAttributeIds = null,
         Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null)
     {
         this.controlPlane = controlPlane;
+        this.game = game;
         characters = new(controlPlane);
-        this.scene = scene;
-        this.movement = movement;
-        this.sceneResolver = sceneResolver;
         this.clientSyncAttributeIds = clientSyncAttributeIds;
         this.tableRowLookup = tableRowLookup;
-        this.combat = combat;
     }
 
     public IReadOnlyList<OutboundDelivery> HandleGmsMessage(
@@ -175,28 +166,9 @@ public sealed class LobbyPacketHandler
                 return deliveries;
             }
             session.PendingStartTransactionId = 0;
-            session.Restore(blob, tableRowLookup);
-            if (combat.World.Maps is {} maps && !maps.Available(session.SceneId))
-                return [new(session, 0, new GmsStartResult(2, 0))];
-            session.Navigation = combat.World.Enter(session.SceneId, session.GzsIndex);
-            session.MoveMethod = 1;
-            if (session.Navigation is { } entryNavigation)
-            {
-                var position = session.Position;
-                var marker = new RefreshMarker("player entry", position.X, position.Y, position.Z, "0");
-                var placement = entryNavigation.ResolveEntry(marker);
-                if (placement == null)
-                {
-                    deliveries.Add(new OutboundDelivery(session, 0, new GmsStartResult(2, 0)));
-                    return deliveries;
-                }
-                session.AreaId = placement.NavigationId;
-                session.Position = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
-                if (session.Position != position) blob = session.LocatedSave(blob);
-            }
-            session.Join(ResolveScene((ushort)session.SceneId, (byte)session.GzsIndex), blob);
-            session.AutoId = combat.World.Allocate();
-            session.InWorld = true;
+            var entry = game.Enter(session, blob, sightRadius);
+            if (entry == null) return [new(session, 0, new GmsStartResult(2, 0))];
+            blob = entry.Save;
 
             if (session.OriginalClient)
             {
@@ -217,11 +189,10 @@ public sealed class LobbyPacketHandler
                     session.Position.X,
                     session.Position.Z,
                     0)));
-                deliveries.Add(new OutboundDelivery(session, 0, WorldMovementHandler.BuildPlayerCreate(session)));
+                deliveries.Add(new OutboundDelivery(session, 0, OnlineMovement.BuildPlayerCreate(session)));
                 deliveries.Add(new OutboundDelivery(session, 0, new CharacterCreateFollowup((ushort)session.AutoId)));
                 deliveries.Add(new OutboundDelivery(session, 0, new GmsStartResult(1, QueueSize: null)));
-                movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
-                combat.SyncNpcSight(session, sightRadius, deliveries);
+                deliveries.AddRange(GatewayPacketHandlers.Deliver(entry.Deliveries));
                 return deliveries;
             }
 
@@ -234,10 +205,9 @@ public sealed class LobbyPacketHandler
                 session.Position.X,
                 session.Position.Z,
                 0)));
-            deliveries.Add(new OutboundDelivery(session, 0, WorldMovementHandler.BuildPlayerCreate(session)));
+            deliveries.Add(new OutboundDelivery(session, 0, OnlineMovement.BuildPlayerCreate(session)));
 
-            movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
-            combat.SyncNpcSight(session, sightRadius, deliveries);
+            deliveries.AddRange(GatewayPacketHandlers.Deliver(entry.Deliveries));
             return deliveries;
         }
 
@@ -257,23 +227,9 @@ public sealed class LobbyPacketHandler
 
     internal void LeaveWorld(GatewayPeerSession session, IReadOnlyCollection<GatewayPeerSession> allPeers, List<OutboundDelivery> deliveries)
     {
-        movement.RemoveFromSight(session, allPeers, deliveries);
-        combat.World.Leave(session);
-        session.AutoId = 0;
-        session.OpenLootTargetId = 0;
+        deliveries.AddRange(GatewayPacketHandlers.Deliver(game.Leave(session)));
         session.SelectedCharacterId = null;
         session.SelectedLineIndex = null;
-        session.InWorld = false;
-        session.Navigation = null;
-        session.RageClock = new();
-        session.InFight = false;
-        session.RecoverySecond = null;
-        session.Yaw = 0;
-        session.OnlineCast = null;
-        session.SkillApproach = null;
-        session.SkillProjectiles.Clear();
-        session.SkillRageStates.Clear();
-        session.ActiveStates.Clear();
     }
 
     public IReadOnlyList<OutboundDelivery> TransferPlayerToScene(
@@ -283,50 +239,10 @@ public sealed class LobbyPacketHandler
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
-        if (!session.InWorld || (combat.World.Maps is {} maps && !maps.Available(targetSceneId))) return [];
-        var nextNavigation = combat.World.Enter(targetSceneId, session.GzsIndex);
-        ulong area = 0;
-        if (nextNavigation != null)
-        {
-            var placement = nextNavigation.ResolveEntry(new RefreshMarker("transfer", targetPos.X, targetPos.Y, targetPos.Z, "0"));
-            if (placement == null) return [];
-            targetPos = new((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
-            area = placement.NavigationId;
-        }
-        var deliveries = new List<OutboundDelivery>();
+        if (!session.InWorld) return [];
         var current = characters.Read(session.AccountId, session.CharacterId) ?? throw new InvalidDataException("missing owned character");
-        var next = ResolveScene(targetSceneId, checked((byte)session.GzsIndex));
-        var actor = combat.World.Allocate();
-        try
-        {
-            session.Transfer(next, targetSceneId, targetPos, current, blob => controlPlane.WriteSave(session.CharacterId.ToString(), blob));
-        }
-        catch
-        {
-            combat.World.Release(actor);
-            throw;
-        }
-        movement.RemoveFromSight(session, allPeers, deliveries);
-        combat.World.Leave(session);
-        session.AutoId = actor;
-        session.Yaw = 0;
-        session.OnlineCast = null;
-        session.SkillApproach = null;
-        session.SkillProjectiles.Clear();
-        session.Navigation = nextNavigation;
-        session.AreaId = area;
-        session.OpenLootTargetId = 0;
-        deliveries.Add(new OutboundDelivery(session, 0, new SceneInit(
-            targetSceneId, 1, (ushort)session.AutoId, targetPos.X, targetPos.Z, 0)));
-        deliveries.Add(new OutboundDelivery(session, 0, WorldMovementHandler.BuildPlayerCreate(session)));
-        if (session.OriginalClient)
-        {
-            deliveries.Add(new OutboundDelivery(session, 0, new CharacterCreateFollowup((ushort)session.AutoId)));
-        }
-        movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
-
-        combat.SyncNpcSight(session, sightRadius, deliveries);
-        return deliveries;
+        return GatewayPacketHandlers.Deliver(game.Transfer(session, targetSceneId, targetPos, current,
+            blob => controlPlane.WriteSave(session.CharacterId.ToString(), blob), sightRadius));
     }
 
     public void PersistSessionSave(GatewayPeerSession session)
@@ -338,6 +254,4 @@ public sealed class LobbyPacketHandler
         session.Detach();
     }
 
-    private SavedScene? ResolveScene(ushort sceneId, byte gzsIndex) =>
-        sceneResolver != null ? sceneResolver(sceneId, gzsIndex) : scene;
 }

@@ -1,26 +1,25 @@
 using Server;
 using XunXian.Gameplay.Skills;
-using XunXian.Gateway.Session;
 using XunXian.Persistence;
 using XunXian.Protocol;
 
-namespace XunXian.Gateway.Handlers;
+namespace XunXian.Runtime.Scenes;
 
-public sealed partial class CombatPacketHandler
+public sealed partial class OnlineCombat
 {
-    private sealed record NpcCast(TimedSkillCast Clock, GatewayPeerSession Target, ushort Yaw, int ObjectId, double End)
+    private sealed record NpcCast(TimedSkillCast Clock, OnlinePlayer Target, ushort Yaw, int ObjectId, double End)
     {
         public int TargetId { get; } = Target.AutoId;
     }
-    private sealed record NpcProjectile(GatewayPeerSession Target, CastContact Hit, ushort Yaw, int ObjectId, double Due)
+    private sealed record NpcProjectile(OnlinePlayer Target, CastContact Hit, ushort Yaw, int ObjectId, double Due)
     {
         public int TargetId { get; } = Target.AutoId;
     }
     private readonly Dictionary<OnlineNpc, NpcCast> npcCasts = [];
     private readonly List<(OnlineNpc Npc, NpcProjectile Projectile)> npcProjectiles = [];
 
-    private void BeginNpcCast(OnlineNpc npc, GatewayPeerSession target, int skillId, double now, double sight,
-        IReadOnlyCollection<GatewayPeerSession> peers, List<OutboundDelivery> deliveries)
+    private void BeginNpcCast(OnlineNpc npc, OnlinePlayer target, int skillId, double now, double sight,
+        IReadOnlyCollection<OnlinePlayer> peers, List<WorldDelivery> deliveries)
     {
         CastProgram program;
         try
@@ -41,11 +40,11 @@ public sealed partial class CombatPacketHandler
         npcCasts[npc] = new(new TimedSkillCast(program, now), target, yaw, npc.ObjectId, now + duration);
         var packet = new SkillStart((ushort)npc.ObjectId, (ushort)skillId, (ushort)target.AutoId, 0,
             (uint)NextDraw(int.MaxValue), yaw, npc.Position.X, npc.Position.Z, npc.NavId);
-        foreach (var viewer in NpcViewers(npc, peers, sight)) deliveries.Add(new(viewer, 0, packet));
+        foreach (var viewer in NpcViewers(npc, peers, sight)) deliveries.Add(new(viewer, packet));
     }
 
     private void AdvanceNpcCast(OnlineNpc npc, NpcCast cast, double now, double sight,
-        IReadOnlyCollection<GatewayPeerSession> peers, List<OutboundDelivery> deliveries)
+        IReadOnlyCollection<OnlinePlayer> peers, List<WorldDelivery> deliveries)
     {
         var target = cast.Target;
         if (npc.ObjectId != cast.ObjectId || target.AutoId != cast.TargetId || !target.InWorld || target.SceneId != npc.SceneId || target.GzsIndex != npc.Line || target.CombatHealth <= 0)
@@ -58,7 +57,7 @@ public sealed partial class CombatPacketHandler
     }
 
     private bool ApplyNpcEffect(OnlineNpc npc, NpcCast cast, CastEffect effect, double now, double sight,
-        IReadOnlyCollection<GatewayPeerSession> peers, List<OutboundDelivery> deliveries)
+        IReadOnlyCollection<OnlinePlayer> peers, List<WorldDelivery> deliveries)
     {
         var target = cast.Target;
         switch (effect)
@@ -69,7 +68,7 @@ public sealed partial class CombatPacketHandler
                 if (serial == 0) return false;
                 npc.Actor.Effects[serial] = (state.Group, now + state.Duration);
                 foreach (var viewer in NpcViewers(npc, peers, sight))
-                    deliveries.Add(new(viewer, 0, new SwordState((ushort)npc.ObjectId, state.Group,
+                    deliveries.Add(new(viewer, new SwordState((ushort)npc.ObjectId, state.Group,
                         serial, Remove: false, Duration: state.Duration)));
                 return true;
             }
@@ -87,8 +86,8 @@ public sealed partial class CombatPacketHandler
         }
     }
 
-    private void PollNpcProjectiles(double now, double sight, IReadOnlyCollection<GatewayPeerSession> peers,
-        List<OutboundDelivery> deliveries)
+    private void PollNpcProjectiles(double now, double sight, IReadOnlyCollection<OnlinePlayer> peers,
+        List<WorldDelivery> deliveries)
     {
         foreach (var (npc, projectile) in npcProjectiles.Where(item => item.Projectile.Due <= now).ToArray())
         {
@@ -99,8 +98,8 @@ public sealed partial class CombatPacketHandler
         }
     }
 
-    private void ResolveNpcHit(OnlineNpc npc, GatewayPeerSession target, CastContact hit, ushort yaw,
-        double sight, IReadOnlyCollection<GatewayPeerSession> peers, double now, List<OutboundDelivery> deliveries)
+    private void ResolveNpcHit(OnlineNpc npc, OnlinePlayer target, CastContact hit, ushort yaw,
+        double sight, IReadOnlyCollection<OnlinePlayer> peers, double now, List<WorldDelivery> deliveries)
     {
         if (Vec3F.DistanceXZ(npc.Position, target.Position) > hit.Reach + onlineSkills!.ActorRadius(target.Appearance.Model) ||
             !SkillMotionMath.InArc(npc.Position, target.Position, yaw, hit.Arc)) return;
@@ -114,18 +113,19 @@ public sealed partial class CombatPacketHandler
         }
         if (damage <= 0) return;
         target.TakeDamage(damage, checked((ushort)npc.Spawn.Source.Area), save, blob => WritePlayerSave(target, blob));
+        target.LastCombatMs = (long)(now * 1000);
         if (target.CombatHealth == 0)
         {
             npc.Actor.ThreatTargets.Remove(target.AutoId);
             foreach (var observer in Viewers(target, peers, sight))
-                deliveries.Add(new(observer, 0, new CharacterDeath((ushort)target.AutoId)));
+                deliveries.Add(new(observer, new CharacterDeath((ushort)target.AutoId)));
         }
-        deliveries.Add(new(target, 0, new PlayerAttribute(PlayerAttributeIds.Health, target.CombatHealth)));
+        deliveries.Add(new(target, new PlayerAttribute(PlayerAttributeIds.Health, target.CombatHealth)));
         var packet = new CombatValue((ushort)target.AutoId, (uint)damage, 3);
-        foreach (var viewer in NpcViewers(npc, peers, sight)) deliveries.Add(new(viewer, 0, packet));
+        foreach (var viewer in NpcViewers(npc, peers, sight)) deliveries.Add(new(viewer, packet));
     }
 
-    private static IEnumerable<GatewayPeerSession> NpcViewers(OnlineNpc npc, IReadOnlyCollection<GatewayPeerSession> peers,
+    private static IEnumerable<OnlinePlayer> NpcViewers(OnlineNpc npc, IReadOnlyCollection<OnlinePlayer> peers,
         double sight) => peers.Where(peer => peer.SceneId == npc.SceneId && peer.GzsIndex == npc.Line && peer.VisibleNpcs.Contains(npc.ObjectId) &&
         Vec3F.DistanceXZ(peer.Position, npc.Position) <= sight);
 }

@@ -99,31 +99,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 long nowMs = Environment.TickCount64;
                 lock (gate)
                 {
-                    if (Gameplay != null)
-                    {
-                        Gameplay.Tick(nowMs / 1000.0);
-                        var notices = Gameplay.DrainNotices();
-                        if (notices.Count > 0)
-                        {
-                            var noticeDeliveries = new List<OutboundDelivery>();
-                            foreach (var notice in notices)
-                            {
-                                var pkt = new SceneText(notice.EventId);
-                                foreach (var peer in Server.Sessions.Values)
-                                {
-                                    if (peer.InWorld && peer.HandshakeState == PeerHandshakeState.Established)
-                                    {
-                                        noticeDeliveries.Add(new OutboundDelivery(peer, 0, pkt));
-                                    }
-                                }
-                            }
-                            EnqueueDeliveries(noticeDeliveries, toSend);
-                        }
-                    }
-                    var combatDeliveries = Server.Handlers.Tick(
-                        Server.Sessions.Values.ToArray(),
-                        nowMs / 1000.0, SightRadius);
-                    EnqueueDeliveries(combatDeliveries, toSend);
+                    EnqueueDeliveries(Server.Handlers.Tick(nowMs / 1000d, SightRadius, Gameplay), toSend);
                     if (nowMs >= nextResend)
                     {
                         nextResend = nowMs + resendIntervalMs;

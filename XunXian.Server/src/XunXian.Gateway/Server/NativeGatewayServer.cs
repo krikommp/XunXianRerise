@@ -23,12 +23,13 @@ public sealed class NativeGatewayServer
         IReadOnlySet<int>? clientSyncAttributeIds = null,
         Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null,
         FieldCombatEngine? fieldEngine = null,
-        ItemUseRuntime? itemUseRuntime = null)
+        ItemUseRuntime? itemUseRuntime = null,
+        Func<double>? now = null)
     {
         ControlPlane = controlPlane ?? new OfflineControlPlane();
         Handlers = new GatewayPacketHandlers(
             ControlPlane, SightSync, scene,
-            sceneResolver, clientSyncAttributeIds, tableRowLookup, fieldEngine, itemUseRuntime);
+            sceneResolver, clientSyncAttributeIds, tableRowLookup, fieldEngine, itemUseRuntime, now);
     }
 
     public void DisconnectSession(int peerSlot)

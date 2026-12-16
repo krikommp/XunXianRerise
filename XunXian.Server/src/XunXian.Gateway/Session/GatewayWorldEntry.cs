@@ -60,7 +60,15 @@ public static class GatewayWorldEntry
         var packet = new byte[61];
         packet[0] = 0x71;
         packet[1] = 0xBA;
-        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(3), (ushort)reason);
+        ushort code = reason switch
+        {
+            SkillRejection.Busy => 0x29,
+            SkillRejection.OutOfRange => 0x8A,
+            SkillRejection.Denied => 0x93,
+            SkillRejection.TargetUnavailable => 0x94,
+            _ => throw new ArgumentOutOfRangeException(nameof(reason))
+        };
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(3), code);
         return packet;
     }
 
@@ -382,12 +390,4 @@ public static class GatewayWorldEntry
         BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(10, 4), value);
         return buf;
     }
-}
-
-public enum SkillRejection : ushort
-{
-    Busy = 0x29,
-    OutOfRange = 0x8A,
-    Denied = 0x93,
-    TargetUnavailable = 0x94
 }

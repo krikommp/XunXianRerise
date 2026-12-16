@@ -1,6 +1,7 @@
 using System.Text;
 using XunXian.Persistence;
 using XunXian.Gameplay.Skills;
+using XunXian.Runtime.Scenes;
 
 namespace Server;
 
@@ -10,6 +11,11 @@ public class OnlinePlayer
         ?? CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
 
     public string CharacterName { get; set; } = "";
+    public bool UsesNativeWorldFeatures { get; set; } = true;
+    internal OnlineCombat.OnlineCast? OnlineCast { get; set; }
+    internal OnlineCombat.SkillApproach? SkillApproach { get; set; }
+    internal List<OnlineCombat.ProjectileImpact> SkillProjectiles { get; } = [];
+    internal Dictionary<ushort, OnlineCombat.PeriodicRage> SkillRageStates { get; } = [];
     public byte MoveMethod { get; set; } = 1;
     public bool InFight { get; set; }
     public int? RecoverySecond { get; set; }

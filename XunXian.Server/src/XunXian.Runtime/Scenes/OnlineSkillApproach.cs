@@ -1,14 +1,13 @@
+using XunXian.Protocol;
 using Server;
 using XunXian.Gameplay.Skills;
-using XunXian.Gateway.Session;
-using XunXian.Gateway.Transport;
 
-namespace XunXian.Gateway.Handlers;
+namespace XunXian.Runtime.Scenes;
 
-public sealed partial class CombatPacketHandler
+public sealed partial class OnlineCombat
 {
-    private IReadOnlyList<OutboundDelivery>? TryBeginApproach(GatewayPeerSession peer, WorldSkillTaskCommand request, Target target,
-        float reach, double now, double sight, IReadOnlyCollection<GatewayPeerSession> peers)
+    private IReadOnlyList<WorldDelivery>? TryBeginApproach(OnlinePlayer peer, CastIntent request, Target target,
+        float reach, double now, double sight, IReadOnlyCollection<OnlinePlayer> peers)
     {
         if (peer.Navigation is not { } navigation || reach <= 0) return null;
         var start = peer.Position;
@@ -30,19 +29,19 @@ public sealed partial class CombatPacketHandler
         peer.StopWalk();
         peer.SkillApproach = new(request, target, motion, destination, sight);
         ushort actor = (ushort)peer.AutoId;
-        var deliveries = new List<OutboundDelivery>
+        var deliveries = new List<WorldDelivery>
         {
-            new(peer, 0, new GroundMovement(actor, 8, start, origin.NavigationId, .21f)),
-            new(peer, 0, new SkillStop(actor, peer.Yaw)),
+            new(peer, new GroundMovement(actor, 8, start, origin.NavigationId, .21f)),
+            new(peer, new SkillStop(actor, peer.Yaw)),
         };
         peer.Yaw = (ushort)SkillMotionMath.WorldHeading(start, end);
         var move = new GroundMovement(actor, 1, end, destination.NavigationId, speed);
-        foreach (var viewer in Viewers(peer, peers, sight)) deliveries.Add(new(viewer, 0, move));
+        foreach (var viewer in Viewers(peer, peers, sight)) deliveries.Add(new(viewer, move));
         return deliveries;
     }
 
-    private void AdvanceSkillApproach(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers,
-        double now, List<OutboundDelivery> deliveries)
+    private void AdvanceSkillApproach(OnlinePlayer peer, IReadOnlyCollection<OnlinePlayer> peers,
+        double now, List<WorldDelivery> deliveries)
     {
         if (peer.SkillApproach is not { } approach) return;
         bool targetPresent = approach.Target.Present(peer);
@@ -59,9 +58,9 @@ public sealed partial class CombatPacketHandler
 
         peer.SkillApproach = null;
         var stop = new GroundMovement((ushort)peer.AutoId, 8, peer.Position, peer.AreaId, .21f);
-        foreach (var viewer in Viewers(peer, peers, approach.Sight)) deliveries.Add(new(viewer, 0, stop));
+        foreach (var viewer in Viewers(peer, peers, approach.Sight)) deliveries.Add(new(viewer, stop));
         if (placement != null && targetPresent)
-            deliveries.AddRange(BeginOnlineCast(peer, approach.Request, peers, approach.Sight));
+            deliveries.AddRange(BeginOnlineCast(peer, approach.Request, peers, approach.Sight, now));
         else
             deliveries.AddRange(RejectSkill(peer, approach.Request.SkillId, "approach interrupted", SkillRejection.TargetUnavailable));
     }

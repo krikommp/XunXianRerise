@@ -3,6 +3,7 @@ using System.Text;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Session;
+using XunXian.Protocol;
 using XunXian.Gateway.Transport;
 using XunXian.Resources.Mount;
 using XunXian.Resources.World;

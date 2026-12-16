@@ -1,4 +1,5 @@
 using XunXian.Gateway.Session;
+using XunXian.Protocol;
 using XunXian.Gateway.Transport;
 
 namespace Server;

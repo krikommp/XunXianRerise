@@ -1,6 +1,5 @@
 using System.Net;
 using Server;
-using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Transport;
 
 namespace XunXian.Gateway.Session;
@@ -17,11 +16,7 @@ public sealed class GatewayPeerSession : OnlinePlayer
 {
     public int PeerSlot { get; }
     public int ClientId { get; set; }
-    internal CombatPacketHandler.OnlineCast? OnlineCast { get; set; }
-    internal CombatPacketHandler.SkillApproach? SkillApproach { get; set; }
-    internal List<CombatPacketHandler.ProjectileImpact> SkillProjectiles { get; } = [];
-    internal Dictionary<ushort, CombatPacketHandler.PeriodicRage> SkillRageStates { get; } = [];
-    public bool OriginalClient { get; set; }
+    public bool OriginalClient { get => UsesNativeWorldFeatures; set => UsesNativeWorldFeatures = value; }
     public IPEndPoint? RemoteEndPoint { get; set; }
     public PeerHandshakeState HandshakeState { get; set; } = PeerHandshakeState.AwaitHello;
     public byte[]? SharedKey { get; set; }
@@ -45,6 +40,7 @@ public sealed class GatewayPeerSession : OnlinePlayer
     public int PendingStartTransactionId { get; set; }
     public GatewayPeerSession(int peerSlot)
     {
+        OriginalClient = false;
         PeerSlot = peerSlot;
         Channel0 = new SafeReceiver(0, peerSlot);
         Channel1 = new SafeReceiver(1, peerSlot);

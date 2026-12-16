@@ -1,26 +1,24 @@
 using XunXian.Protocol;
 using Server;
 using XunXian.Gameplay.Skills;
-using XunXian.Gateway.Session;
-using XunXian.Gateway.Transport;
 using XunXian.Persistence;
 
-namespace XunXian.Gateway.Handlers;
+namespace XunXian.Runtime.Scenes;
 
-public sealed partial class CombatPacketHandler
+public sealed partial class OnlineCombat
 {
-    internal sealed record Target(GatewayPeerSession? Player, OnlineNpc? Npc)
+    internal sealed record Target(OnlinePlayer? Player, OnlineNpc? Npc)
     {
         private readonly int? playerId = Player?.AutoId;
         private readonly int? npcObjectId = Npc?.ObjectId;
         public Vec3F Position => Player?.Position ?? Npc!.Position;
-        public bool Present(GatewayPeerSession source) => Player is { InWorld: true, CombatHealth: > 0 }
+        public bool Present(OnlinePlayer source) => Player is { InWorld: true, CombatHealth: > 0 }
             ? Player.AutoId == playerId && Player.SharesScene(source)
             : Npc is { Actor.IsAlive: true } && Npc.ObjectId == npcObjectId && Npc.SceneId == source.SceneId && Npc.Line == source.GzsIndex;
     }
 
     internal sealed record OnlineCast(TimedSkillCast Clock, int Scene, ushort Skill, double Sight, Target? Target, uint Seed);
-    internal sealed record SkillApproach(WorldSkillTaskCommand Request, Target Target, GroundMotion Motion,
+    internal sealed record SkillApproach(CastIntent Request, Target Target, GroundMotion Motion,
         RefreshPlacement Destination, double Sight);
     internal sealed record ProjectileImpact(Target Target, CastContact Hit, ushort Skill, ushort Yaw, int Scene, double Due, double Sight);
 
@@ -30,22 +28,22 @@ public sealed partial class CombatPacketHandler
     internal IOnlineSkillRules? Rules => onlineSkills;
     public void ConfigureSkills(IOnlineSkillRules rules) => onlineSkills = rules;
 
-    public IReadOnlyList<OutboundDelivery> HandleTargetSelection(GatewayPeerSession peer, ushort targetId,
-        IReadOnlyCollection<GatewayPeerSession> peers, double sight)
+    public IReadOnlyList<WorldDelivery> HandleTargetSelection(OnlinePlayer peer, ushort targetId,
+        IReadOnlyCollection<OnlinePlayer> peers, double sight)
     {
         if (!peer.InWorld) return [];
         bool visible = targetId == 0 || peers.Any(player => player.AutoId == targetId && player != peer &&
             player.InWorld && player.SharesScene(peer) && Vec3F.DistanceXZ(peer.Position, player.Position) <= sight) ||
             FindVisibleNpc(peer, targetId, sight) != null;
-        return visible ? [new(peer, 0, new TargetSelection((ushort)peer.AutoId, targetId))] : [];
+        return visible ? [new(peer, new TargetSelection((ushort)peer.AutoId, targetId))] : [];
     }
 
-    private OnlineNpc? FindVisibleNpc(GatewayPeerSession peer, ushort targetId, double sight) =>
+    private OnlineNpc? FindVisibleNpc(OnlinePlayer peer, ushort targetId, double sight) =>
         npcs.FirstOrDefault(npc => npc.ObjectId == targetId && npc.SceneId == peer.SceneId && npc.Line == peer.GzsIndex && npc.Alive &&
             peer.VisibleNpcs.Contains(targetId) && Vec3F.DistanceXZ(peer.Position, npc.Position) <= sight);
 
-    private IReadOnlyList<OutboundDelivery> BeginOnlineCast(GatewayPeerSession peer, WorldSkillTaskCommand request,
-        IReadOnlyCollection<GatewayPeerSession> peers, double sight)
+    private IReadOnlyList<WorldDelivery> BeginOnlineCast(OnlinePlayer peer, CastIntent request,
+        IReadOnlyCollection<OnlinePlayer> peers, double sight, double? at = null)
     {
         if (!peer.InWorld || onlineSkills == null || ReadPlayerSave(peer) is not { } save)
             return [];
@@ -82,16 +80,16 @@ public sealed partial class CombatPacketHandler
             return RejectSkill(peer, request.SkillId, error.Message);
         }
 
-        long now = Environment.TickCount64;
+        double start = at ?? clock();
+        long now = (long)(start * 1000);
         var key = (peer.CharacterId, program.CooldownGroup);
         if (program.Cooldown > 0 && cooldownUntilMs.TryGetValue(key, out long ready) && now < ready)
-            return peer.OriginalClient ? RejectSkill(peer, request.SkillId, "cooldown active")
-                : [new(peer, 0, new FightStatus((ushort)peer.AutoId, false))];
+            return peer.UsesNativeWorldFeatures ? RejectSkill(peer, request.SkillId, "cooldown active")
+                : [new(peer, new FightStatus((ushort)peer.AutoId, false))];
         foreach (var cost in program.Effects.OfType<CastSpend>().GroupBy(cost => cost.Attribute))
             if (PlayerAttributes.Read(save).GetValueOrDefault(cost.Key) < cost.Sum(x => x.Amount))
                 return RejectSkill(peer, request.SkillId, "insufficient resources");
 
-        double start = now / 1000.0;
         if (program.RequiresTarget && target != null)
         {
             float reach = program.Reach + TargetRadii(peer, target);
@@ -100,12 +98,12 @@ public sealed partial class CombatPacketHandler
                     ? move : RejectSkill(peer, request.SkillId, "target out of cast range", SkillRejection.OutOfRange);
         }
         ushort actor = (ushort)peer.AutoId;
-        uint seed = (uint)Random.Shared.Next();
+        uint seed = (uint)NextDraw(int.MaxValue);
         ushort outgoingTarget = 0;
         var aim = peer.Position;
         ulong aimNavigation = peer.AreaId;
         var viewers = Viewers(peer, peers, sight).ToArray();
-        var deliveries = new List<OutboundDelivery>();
+        var deliveries = new List<WorldDelivery>();
         if (program.RequiresTarget && target != null)
         {
             outgoingTarget = request.TargetId;
@@ -115,7 +113,7 @@ public sealed partial class CombatPacketHandler
             {
                 peer.Yaw = (ushort)SkillMotionMath.WorldHeading(peer.Position, aim);
                 var facing = new Facing(actor, peer.Yaw);
-                foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, facing));
+                foreach (var viewer in viewers) deliveries.Add(new(viewer, facing));
             }
         }
         else if (request.TargetId == actor)
@@ -127,31 +125,31 @@ public sealed partial class CombatPacketHandler
             program.RequiresTarget ? target : null, seed);
         var packet = new SkillStart(actor, request.SkillId, outgoingTarget, 0, seed,
             peer.Yaw, aim.X, aim.Z, aimNavigation);
-        foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, packet));
+        foreach (var viewer in viewers) deliveries.Add(new(viewer, packet));
         if (program.Cooldown > 0)
         {
             cooldownUntilMs[key] = now + 1000L * program.Cooldown;
-            deliveries.Add(new(peer, 0, new SkillCooldown(true, program.CooldownGroup, (uint)program.Cooldown, (uint)program.Cooldown)));
+            deliveries.Add(new(peer, new SkillCooldown(true, program.CooldownGroup, (uint)program.Cooldown, (uint)program.Cooldown)));
         }
         return deliveries;
     }
 
-    private float TargetRadii(GatewayPeerSession peer, Target target) => onlineSkills!.ActorRadius(peer.Appearance.Model) +
+    private float TargetRadii(OnlinePlayer peer, Target target) => onlineSkills!.ActorRadius(peer.Appearance.Model) +
         onlineSkills.ActorRadius(target.Npc?.TemplateId ?? target.Player!.Appearance.Model);
 
-    private static IReadOnlyList<OutboundDelivery> RejectSkill(GatewayPeerSession peer, ushort skill, string reason, SkillRejection code = SkillRejection.Denied)
+    private static IReadOnlyList<WorldDelivery> RejectSkill(OnlinePlayer peer, ushort skill, string reason, SkillRejection code = SkillRejection.Denied)
     {
         var packet = new SkillRejected(code);
-        if (peer.OnlineCast != null) return [new(peer, 0, packet)];
-        return [new(peer, 0, packet), new(peer, 0, new SkillStop((ushort)peer.AutoId, peer.Yaw))];
+        if (peer.OnlineCast != null) return [new(peer, packet)];
+        return [new(peer, packet), new(peer, new SkillStop((ushort)peer.AutoId, peer.Yaw))];
     }
 
-    private static IEnumerable<GatewayPeerSession> Viewers(GatewayPeerSession peer,
-        IReadOnlyCollection<GatewayPeerSession> peers, double sight) => peers.Where(viewer => viewer.InWorld &&
+    private static IEnumerable<OnlinePlayer> Viewers(OnlinePlayer peer,
+        IReadOnlyCollection<OnlinePlayer> peers, double sight) => peers.Where(viewer => viewer.InWorld &&
             viewer.SharesScene(peer) && Vec3F.DistanceXZ(viewer.Position, peer.Position) <= sight);
 
-    private void AdvanceOnlineSkills(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers, double sightRadius,
-        double now, List<OutboundDelivery> deliveries)
+    private void AdvanceOnlineSkills(OnlinePlayer peer, IReadOnlyCollection<OnlinePlayer> peers, double sightRadius,
+        double now, List<WorldDelivery> deliveries)
     {
         if (peer.CombatHealth <= 0)
         {
@@ -189,10 +187,8 @@ public sealed partial class CombatPacketHandler
                 peer.OnlineCast = null;
                 if (OnlineSkillRules.IsMeleeBasic(cast.Skill) && target?.Present(peer) == true && target.Npc?.Actor.IsAlive == true)
                 {
-                    var next = new WorldSkillTaskCommand(cast.Skill, (ushort)target.Npc.ObjectId,
-                        (peer.Position.X, peer.Position.Y, peer.Position.Z), peer.AreaId,
-                        (target.Position.X, target.Position.Y, target.Position.Z), target.Npc.NavId, 0);
-                    deliveries.AddRange(BeginOnlineCast(peer, next, peers, cast.Sight));
+                    var next = new CastIntent(cast.Skill, (ushort)target.Npc.ObjectId);
+                    deliveries.AddRange(BeginOnlineCast(peer, next, peers, cast.Sight, now));
                 }
             }
         }
@@ -214,8 +210,8 @@ public sealed partial class CombatPacketHandler
         }
     }
 
-    private bool ApplyCastEffect(GatewayPeerSession peer, Target? target, OnlineCast cast, CastEffect effect,
-        IReadOnlyList<GatewayPeerSession> viewers, IReadOnlyCollection<GatewayPeerSession> peers, double now, List<OutboundDelivery> deliveries)
+    private bool ApplyCastEffect(OnlinePlayer peer, Target? target, OnlineCast cast, CastEffect effect,
+        IReadOnlyList<OnlinePlayer> viewers, IReadOnlyCollection<OnlinePlayer> peers, double now, List<WorldDelivery> deliveries)
     {
         var save = ReadPlayerSave(peer);
         if (save == null) return false;
@@ -228,7 +224,7 @@ public sealed partial class CombatPacketHandler
                     if (value < 0) return false;
                     WritePlayerSave(peer, SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [cost.Attribute] = value }));
                     if (cost.Attribute == PlayerAttributeIds.Mana) peer.CombatMana = value;
-                    deliveries.Add(new(peer, 0, new PlayerAttribute((ushort)cost.Attribute, value)));
+                    deliveries.Add(new(peer, new PlayerAttribute((ushort)cost.Attribute, value)));
                     break;
                 case CastRage rage:
                     if (!ChangeSkillRage(peer, rage.Amount, viewers, deliveries)) return false;
@@ -258,8 +254,8 @@ public sealed partial class CombatPacketHandler
         }
     }
 
-    private bool AddSkillState(GatewayPeerSession peer, CastState state, double now,
-        IReadOnlyList<GatewayPeerSession> viewers, List<OutboundDelivery> deliveries)
+    private bool AddSkillState(OnlinePlayer peer, CastState state, double now,
+        IReadOnlyList<OnlinePlayer> viewers, List<WorldDelivery> deliveries)
     {
         ushort serial = Enumerable.Range(1, 100).Select(i => (ushort)i).FirstOrDefault(i => !peer.ActiveStates.ContainsKey(i));
         if (serial == 0) return false;
@@ -268,47 +264,48 @@ public sealed partial class CombatPacketHandler
         if (state.Interval > 0 && state.Rage != 0)
             peer.SkillRageStates[serial] = new(state.Group, now + state.Interval, end, state.Interval, state.Rage);
         var packet = new SwordState((ushort)peer.AutoId, state.Group, serial, Remove: false, Duration: state.Duration);
-        foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, packet));
+        foreach (var viewer in viewers) deliveries.Add(new(viewer, packet));
         return true;
     }
 
-    private bool ChangeSkillRage(GatewayPeerSession peer, int amount, IEnumerable<GatewayPeerSession> viewers,
-        List<OutboundDelivery> deliveries)
+    private bool ChangeSkillRage(OnlinePlayer peer, int amount, IEnumerable<OnlinePlayer> viewers,
+        List<WorldDelivery> deliveries)
     {
         if (ReadPlayerSave(peer) is not { } save || RageChange.Apply(save, (ushort)peer.AutoId, amount, 2) is not { } change)
             return false;
         if (change.Attribute != null)
         {
             WritePlayerSave(peer, change.Save);
-            deliveries.Add(new(peer, 0, change.Attribute));
+            deliveries.Add(new(peer, change.Attribute));
         }
         if (change.Broadcast is { } ratio)
-            foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, ratio));
+            foreach (var viewer in viewers) deliveries.Add(new(viewer, ratio));
         return true;
     }
 
-    private int DamageFor(GatewayPeerSession peer, Target target, CastContact hit, byte[] save) =>
+    private int DamageFor(OnlinePlayer peer, Target target, CastContact hit, byte[] save) =>
         onlineSkills!.PhysicalDamage(save, hit, target.Npc?.TemplateId,
             target.Player is { } player ? ReadPlayerSave(player) : null,
-            peer.ActiveStates.Values.Where(state => state.ExpiresAt > Environment.TickCount64 / 1000d).Select(state => state.Group));
+            peer.ActiveStates.Values.Where(state => state.ExpiresAt > clock()).Select(state => state.Group));
 
-    private void ApplyOnlineHit(GatewayPeerSession peer, Target target, int damage, IReadOnlyCollection<GatewayPeerSession> viewers, double sight,
-        double now, List<OutboundDelivery> deliveries)
+    private void ApplyOnlineHit(OnlinePlayer peer, Target target, int damage, IReadOnlyCollection<OnlinePlayer> viewers, double sight,
+        double now, List<WorldDelivery> deliveries)
     {
-        peer.LastCombatMs = Environment.TickCount64;
+        peer.LastCombatMs = (long)(now * 1000);
         if (target.Player is { } player)
         {
             if (ReadPlayerSave(player) is not {} save) return;
             int lost = player.TakeDamage(damage, 0, save, blob => WritePlayerSave(player, blob));
             if (lost == 0) return;
-            deliveries.Add(new(player, 0, new PlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));
-            deliveries.Add(new(player, 0, new FightStatus((ushort)player.AutoId, true)));
-            deliveries.Add(new(peer, 0, peer.OriginalClient
+            player.LastCombatMs = peer.LastCombatMs;
+            deliveries.Add(new(player, new PlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));
+            deliveries.Add(new(player, new FightStatus((ushort)player.AutoId, true)));
+            deliveries.Add(new(peer, peer.UsesNativeWorldFeatures
                 ? new CombatValue((ushort)player.AutoId, (uint)lost, 5)
                 : new PlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));
             if (player.CombatHealth == 0)
                 foreach (var observer in viewers.Where(v => v == player || (v.InWorld && v.SharesScene(player) && Vec3F.DistanceXZ(v.Position, player.Position) <= sight)))
-                    deliveries.Add(new(observer, 0, new CharacterDeath((ushort)player.AutoId)));
+                    deliveries.Add(new(observer, new CharacterDeath((ushort)player.AutoId)));
             return;
         }
         var npc = target.Npc!;
@@ -320,8 +317,8 @@ public sealed partial class CombatPacketHandler
         var hit = new CombatValue((ushort)npc.ObjectId, (uint)applied, 5);
         foreach (var viewer in viewers.Where(v => v.VisibleNpcs.Contains(npc.ObjectId)))
         {
-            deliveries.Add(new(viewer, 0, health));
-            deliveries.Add(new(viewer, 0, hit));
+            deliveries.Add(new(viewer, health));
+            deliveries.Add(new(viewer, hit));
         }
         if (!npc.Actor.IsAlive) HandleNpcDeath(npc, now, viewers.Where(v => v.VisibleNpcs.Contains(npc.ObjectId)).ToList(), deliveries);
     }
