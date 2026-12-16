@@ -38,7 +38,6 @@ public sealed partial class CombatPacketHandler
         peer.Yaw = (ushort)SkillMotionMath.WorldHeading(start, end);
         var move = GatewayWorldEntry.EncodeGroundMove(actor, 1, end, destination.NavigationId, speed);
         foreach (var viewer in Viewers(peer, peers, sight)) deliveries.Add(new(viewer, 0, move));
-        if (TraceSkills) Console.WriteLine($"{DateTimeOffset.Now:O} CAST approach peer={peer.PeerSlot} skill={request.SkillId}");
         return deliveries;
     }
 

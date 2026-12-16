@@ -22,17 +22,10 @@ public sealed class LobbyPacketHandler
     private readonly Func<int, int, IReadOnlyList<string>?>? tableRowLookup;
     private readonly WorldMovementHandler movement;
     private readonly CombatPacketHandler combat;
-    private static readonly bool TraceEntry = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_ENTRY") == "1";
     private int nextTransactionId = 1000;
 
 
     public NewCharacterSetup? CharacterSetup { private get; set; }
-
-    private static void LogEntry(GatewayPeerSession session, FormattableString detail)
-    {
-        if (TraceEntry && session.OriginalClient)
-            Console.WriteLine($"{DateTimeOffset.Now:O} ENTRY peer={session.PeerSlot} {detail.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
-    }
 
     public LobbyPacketHandler(
         OfflineControlPlane controlPlane,
@@ -61,8 +54,6 @@ public sealed class LobbyPacketHandler
     {
         if (body.IsEmpty) return [];
         byte op = body[0];
-        if (op is 0x03 or 0x04 or 0x05 or 0x07 or 0x08 or 0x18)
-            LogEntry(session, $"request op=0x{op:X2} sub={(op == 0x04 && body.Length >= 2 ? body[1] : 0):X2}");
         var deliveries = new List<OutboundDelivery>();
 
         if (op == 0x03)
@@ -73,7 +64,7 @@ public sealed class LobbyPacketHandler
             session.AccountId = OfflineCharacters.AccountId(req.Account);
             session.CharacterId = characters.Resolve(session.AccountId);
             if (characters.Read(session.AccountId, session.CharacterId) is {} owned)
-                HydrateSessionFromSave(session, owned);
+                session.GzsIndex = SaveDocument.Parse(owned).Scalar(36) is byte line ? line : 0;
             else session.GzsIndex = 1;
             session.LoggedIn = true;
             if (session.OriginalClient)
@@ -104,7 +95,6 @@ public sealed class LobbyPacketHandler
                     if (existing != null)
                     {
                         HydrateSessionFromSave(session, existing);
-                        LogEntry(session, $"preview scene={session.SceneId} line={session.GzsIndex} position=({session.Position.X},{session.Position.Y},{session.Position.Z})");
                         deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, existing, originalClient: true)));
                         deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, session.CharacterId)));
                     }
@@ -123,14 +113,13 @@ public sealed class LobbyPacketHandler
             if (sub == 0x03)
             {
                 var req = NativeAppCodecs.DecodeGmsCreateCharReq(body);
-                if (session.SelectedCharacterId.HasValue || req.Line != (session.GzsIndex == 0 ? 1 : session.GzsIndex))
+                if (session.SelectedCharacterId.HasValue || req.Line == 0 || req.Line != session.GzsIndex)
                 {
                     deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x01]));
                     return deliveries;
                 }
                 if (CharacterSetup == null || controlPlane.ReadSave(session.CharacterId.ToString()) != null)
                 {
-                    LogEntry(session, $"creation rejected: missing starter configuration or occupied character slot");
                     deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x01]));
                     return deliveries;
                 }
@@ -143,7 +132,6 @@ public sealed class LobbyPacketHandler
                 }
                 catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
                 {
-                    LogEntry(session, $"creation failed: {error.Message}");
                     deliveries.Add(new OutboundDelivery(session, 0, [0x70, 0x04, 0x03, 0x01]));
                     return deliveries;
                 }
@@ -167,7 +155,7 @@ public sealed class LobbyPacketHandler
         if (op == 0x08)
         {
             byte requestedLine = body.Length >= 2 ? body[1] : (byte)0;
-            byte expectedLine = (byte)(session.GzsIndex == 0 ? 1 : session.GzsIndex);
+            byte expectedLine = (byte)session.GzsIndex;
             if (requestedLine == expectedLine && session.SelectedCharacterId.HasValue)
             {
                 session.SelectedLineIndex = requestedLine;
@@ -195,15 +183,13 @@ public sealed class LobbyPacketHandler
             if (tid == 0 || tid != session.PendingStartTransactionId || blob == null ||
                 session.SelectedCharacterId != session.CharacterId ||
                 allPeers.Any(p => p.InWorld && p.CharacterId == session.CharacterId) ||
-                (session.OriginalClient && (!session.SelectedCharacterId.HasValue || session.SelectedLineIndex != (byte)(session.GzsIndex == 0 ? 1 : session.GzsIndex))))
+                (session.OriginalClient && (!session.SelectedCharacterId.HasValue || session.SelectedLineIndex != (byte)session.GzsIndex)))
             {
-                LogEntry(session, $"start rejected ticketMatches={tid == session.PendingStartTransactionId} characterSelected={session.SelectedCharacterId.HasValue} line={session.SelectedLineIndex}/{session.GzsIndex}");
                 deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(session.OriginalClient ? (byte)2 : (byte)1, session.OriginalClient ? (ushort)0 : null)));
                 return deliveries;
             }
             session.PendingStartTransactionId = 0;
             HydrateSessionFromSave(session, blob);
-            LogEntry(session, $"start scene={session.SceneId} line={session.GzsIndex} position=({session.Position.X},{session.Position.Y},{session.Position.Z})");
             if (combat.World.Maps is {} maps && !maps.Available(session.SceneId))
                 return [new(session, 0, NativeAppCodecs.EncodeGmsStartResult(2, 0))];
             session.Navigation = combat.World.Enter(session.SceneId, session.GzsIndex);
@@ -215,14 +201,12 @@ public sealed class LobbyPacketHandler
                 var placement = entryNavigation.ResolveEntry(marker);
                 if (placement == null)
                 {
-                    LogEntry(session, $"start rejected: unresolved navigation or ground height");
                     deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(2, 0)));
                     return deliveries;
                 }
                 session.AreaId = placement.NavigationId;
                 session.Position = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
                 if (session.Position != position) blob = session.LocatedSave(blob);
-                LogEntry(session, $"start navigation=0x{session.AreaId:X16} resolvedPosition=({session.Position.X},{session.Position.Y},{session.Position.Z})");
             }
             session.Join(ResolveScene((ushort)session.SceneId, (byte)session.GzsIndex), blob);
             session.AutoId = combat.World.Allocate();
@@ -253,7 +237,6 @@ public sealed class LobbyPacketHandler
                 deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(1, queueSize: null)));
                 movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
                 combat.SyncNpcSight(session, sightRadius, deliveries);
-                LogEntry(session, $"prepared world entry scene={session.SceneId} messages={deliveries.Count}");
                 return deliveries;
             }
 

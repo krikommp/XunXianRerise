@@ -14,7 +14,6 @@ public sealed record OutboundDelivery(GatewayPeerSession Target, int Channel, by
 
 public sealed class GatewayPacketHandlers
 {
-    private static readonly bool TraceWorld = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_WORLD") == "1";
     private readonly LobbyPacketHandler lobby;
     private readonly WorldMovementHandler movement;
 
@@ -36,7 +35,7 @@ public sealed class GatewayPacketHandlers
         Combat = new CombatPacketHandler(fieldEngine, controlPlane);
         movement = new WorldMovementHandler(sightSync ?? new GatewaySightSync(), Combat);
         lobby = new LobbyPacketHandler(controlPlane, Combat, scene, movement, sceneResolver, clientSyncAttributeIds, tableRowLookup);
-        InventoryQuest = new InventoryQuestHandler(scene, controlPlane, tableRowLookup, itemUseRuntime);
+        InventoryQuest = new InventoryQuestHandler(controlPlane, tableRowLookup, itemUseRuntime);
         Social = new SocialPacketHandler();
     }
 
@@ -57,7 +56,7 @@ public sealed class GatewayPacketHandlers
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius = 60.0)
     {
-        if (channel == 1 && message.Length >= 2 && message[0] == 0x01 && message[1] == 0x01)
+        if (session.InWorld && channel == 1 && message.Length >= 2 && message[0] == 0x01 && message[1] == 0x01)
         {
             return Social.HandlePrivateChat(session, message, allPeers);
         }
@@ -70,17 +69,8 @@ public sealed class GatewayPacketHandlers
             {
                 return lobby.HandleGmsMessage(session, body, allPeers, sightRadius);
             }
-            if (!TraceWorld || !session.OriginalClient || !session.InWorld || body.Length == 0 ||
-                (body.Length == 8 && body[0] == 0x48 && body[1] == 0))
-                return HandleWorldMessage(session, body, allPeers, sightRadius);
-
-            bool expression = body.Length == 8 && body[0] == 0x48 && body[1] == 2;
-            int detailLength = expression || body[0] is 0x29 or 0x47 or 0x49 or 0x4A ? Math.Min(body.Length, 52) : Math.Min(body.Length, 2);
-            Console.WriteLine($"{DateTimeOffset.Now:O} WORLD IN peer={session.PeerSlot} route={routeIdx:X2} len={body.Length} data={Convert.ToHexString(body[..detailLength])}");
-            var replies = HandleWorldMessage(session, body, allPeers, sightRadius);
-            var codes = string.Join(',', replies.Select(reply => Convert.ToHexString(reply.Payload.AsSpan(0, Math.Min(3, reply.Payload.Length)))));
-            Console.WriteLine($"{DateTimeOffset.Now:O} WORLD OUT peer={session.PeerSlot} count={replies.Count} codes={codes}");
-            return replies;
+            if (routeIdx != NativeAppCodecs.RouteCurrentGzs && routeIdx != session.GzsIndex) return [];
+            return HandleWorldMessage(session, body, allPeers, sightRadius);
         }
 
         return [];

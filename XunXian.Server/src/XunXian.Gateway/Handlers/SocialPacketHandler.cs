@@ -12,7 +12,7 @@ public sealed class SocialPacketHandler
     {
         var req = NativeAppCodecs.DecodePrivateChatReq(body);
         var target = allPeers.FirstOrDefault(p =>
-            p.HandshakeState == PeerHandshakeState.Established &&
+            p.InWorld && p.HandshakeState == PeerHandshakeState.Established &&
             string.Equals(p.CharacterName, req.PeerName, StringComparison.Ordinal));
         if (target == null) return [];
 

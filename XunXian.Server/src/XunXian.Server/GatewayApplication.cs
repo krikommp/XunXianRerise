@@ -119,12 +119,12 @@ public sealed class GatewayApplication : IDisposable
                         throw new InvalidDataException($"navigation directory does not match scene {id}");
                     server.Handlers.Combat.World.Enter(id, 1);
                 }
-                if (maps.StartScene(opts.ServerType) is ushort start && !maps.Available(start))
-                    Console.Error.WriteLine($"Missing initial scene {start}, character creation unavailable");
-                else if (maps.StartScene(opts.ServerType) is ushort initial)
-                    server.Handlers.Lobby.CharacterSetup = new(initial, maps.StartPosition(initial),
-                        new TableSet(dpkTables, new Dictionary<int, int>(), new Dictionary<string, string>(),
-                            new Dictionary<int, IReadOnlyList<string>>()));
+                if (maps.StartScene(opts.ServerType) is ushort start)
+                {
+                    if (maps.Available(start))
+                        server.Handlers.Lobby.CharacterSetup = NewCharacterSetup.FromTables(start, maps.StartPosition(start), dpkTables);
+                    else Console.Error.WriteLine($"Missing initial scene {start}, character creation unavailable");
+                }
             }
         }
         return server;

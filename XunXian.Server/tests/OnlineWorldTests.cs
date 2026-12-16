@@ -1,3 +1,5 @@
+using XunXian.Gameplay.Inventory;
+using XunXian.Resources.Tables;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
@@ -171,13 +173,35 @@ static class OnlineWorldTests
         Check.Equal(actors.Length, world.Npcs.Count);
         world.Enter(300, 2);
         Check.Equal(world.Npcs.Count, world.Npcs.Select(n => n.ObjectId).Distinct().Count());
-        var target = actors.First(n => n.Attackable && n.RespawnSeconds > 0);
+        var target = actors.First(n => n.Attackable && n.RespawnSeconds > 0 &&
+            world.Maps!.Load(300).Navigation.ResolveEntry(new RefreshMarker("entry", n.Position.X, n.Position.Y, n.Position.Z, "0")) != null);
         var clients = new[] { 1, 2 }.Select(slot => new GatewayPeerSession(slot)
         {
-            HandshakeState = PeerHandshakeState.Established, AutoId = world.Allocate(), CharacterId = (ulong)slot,
-            SceneId = 300, GzsIndex = 1, InWorld = true, Position = target.Position, CombatHealth = 100
+            HandshakeState = PeerHandshakeState.Established, OriginalClient = true
         }).ToArray();
-        var first = combat.TickWorldCombat(clients, 9);
+        var tables = ResourceCatalog.Read(opts.DpkPath!).OpenTableManager([StarterInventory.BoxTable,
+            KnownTableIds.Item, KnownTableIds.Model, KnownTableIds.Career, KnownTableIds.GlobalSetting]);
+        var setup = NewCharacterSetup.FromTables(300, target.Position, tables);
+        var first = new List<XunXian.Gateway.Handlers.OutboundDelivery>();
+        foreach (var peer in clients)
+        {
+            var id = (ulong)peer.PeerSlot;
+            var account = $"member{id}";
+            var blob = setup.Create(id, OfflineCharacters.AccountId(account), account, 1, 4, 3);
+            server.ControlPlane.WriteSave(id.ToString(), blob);
+            void Send(byte[] body) => first.AddRange(server.Handlers.DispatchChannel(peer, 0,
+                NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, body), clients, 60));
+            Send(NativeAppCodecs.EncodeGmsLoginReq(account, "pw"));
+            Send(NativeAppCodecs.EncodeGmsCharInfoReq());
+            Send(NativeAppCodecs.EncodeGmsSelectCharReq((long)id));
+            Send([0x08, 1]);
+            Send(NativeAppCodecs.EncodeGmsStartGameReq());
+            Send(NativeAppCodecs.EncodeGmsConfirmStartReq(peer.PendingStartTransactionId));
+            Check.True(peer.InWorld);
+            Check.Equal(300, peer.SceneId);
+            Check.True(peer.Navigation != null && peer.AreaId != 0);
+        }
+        Check.True(server.SightSync.Sees(1, clients[1].AutoId) && server.SightSync.Sees(2, clients[0].AutoId));
         foreach (var client in clients)
         {
             var create = first.Single(d => d.Target == client && d.Payload[1] == 0xB4 &&

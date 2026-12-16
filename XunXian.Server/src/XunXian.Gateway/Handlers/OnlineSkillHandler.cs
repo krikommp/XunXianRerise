@@ -9,7 +9,6 @@ namespace XunXian.Gateway.Handlers;
 
 public sealed partial class CombatPacketHandler
 {
-    private static readonly bool TraceSkills = Environment.GetEnvironmentVariable("XUNXIAN_TRACE_WORLD") == "1";
     internal sealed record Target(GatewayPeerSession? Player, OnlineNpc? Npc)
     {
         private readonly int? playerId = Player?.AutoId;
@@ -30,12 +29,6 @@ public sealed partial class CombatPacketHandler
 
     internal IOnlineSkillRules? Rules => onlineSkills;
     public void ConfigureSkills(IOnlineSkillRules rules) => onlineSkills = rules;
-
-    private static void TraceNpcCreate(GatewayPeerSession peer, OnlineNpc npc, byte[] packet)
-    {
-        if (TraceSkills)
-            Console.WriteLine($"{DateTimeOffset.Now:O} NPC visible peer={peer.PeerSlot} actor={npc.ObjectId} template={npc.TemplateId} level={npc.Level} wireLevel={packet[9]} nav=0x{npc.NavId:X16}");
-    }
 
     public IReadOnlyList<OutboundDelivery> HandleTargetSelection(GatewayPeerSession peer, ReadOnlySpan<byte> body,
         IReadOnlyCollection<GatewayPeerSession> peers, double sight)
@@ -136,7 +129,6 @@ public sealed partial class CombatPacketHandler
         var packet = GatewayWorldEntry.EncodeSkillStart(actor, request.SkillId, outgoingTarget, 0, seed,
             peer.Yaw, aim.X, aim.Z, aimNavigation);
         foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, packet));
-        if (TraceSkills) Console.WriteLine($"{DateTimeOffset.Now:O} CAST start peer={peer.PeerSlot} skill={request.SkillId} target={outgoingTarget} yaw={peer.Yaw}");
         if (program.Cooldown > 0)
         {
             cooldownUntilMs[key] = now + 1000L * program.Cooldown;
@@ -150,7 +142,6 @@ public sealed partial class CombatPacketHandler
 
     private static IReadOnlyList<OutboundDelivery> RejectSkill(GatewayPeerSession peer, ushort skill, string reason, ushort code = 0x93)
     {
-        if (TraceSkills) Console.WriteLine($"{DateTimeOffset.Now:O} CAST rejected peer={peer.PeerSlot} skill={skill} reason={reason}");
         var packet = new byte[61];
         packet[0] = 0x71;
         packet[1] = 0xBA;
@@ -182,11 +173,9 @@ public sealed partial class CombatPacketHandler
             if (Vec3F.DistanceXZ(peer.Position, impact.Target.Position) > impact.Hit.Reach + TargetRadii(peer, impact.Target) ||
                 !SkillMotionMath.InArc(peer.Position, impact.Target.Position, impact.Yaw, impact.Hit.Arc))
                 continue;
-            var viewers = Viewers(peer, peers, impact.Sight).ToArray();
             try
             {
                 ApplyOnlineHit(peer, impact.Target, DamageFor(peer, impact.Target, impact.Hit, save), peers, now, deliveries);
-                if (TraceSkills) Console.WriteLine($"{DateTimeOffset.Now:O} CAST projectile impact peer={peer.PeerSlot} skill={impact.Skill}");
             }
             catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
             {
@@ -264,7 +253,6 @@ public sealed partial class CombatPacketHandler
                         ApplyOnlineHit(peer, target, DamageFor(peer, target, hit, save), peers, now, deliveries);
                     break;
             }
-            if (TraceSkills) Console.WriteLine($"{DateTimeOffset.Now:O} CAST effect peer={peer.PeerSlot} skill={cast.Skill} type={effect.GetType().Name}");
             return true;
         }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)
@@ -333,8 +321,6 @@ public sealed partial class CombatPacketHandler
         int applied = Math.Min(npc.Actor.Health, damage);
         if (fieldEngine != null) fieldEngine.OnDamaged(npc.Actor, peer.AutoId, applied, applied, percentageThreat: false);
         else npc.Actor.Health -= applied;
-        if (TraceSkills)
-            Console.WriteLine($"{DateTimeOffset.Now:O} CAST hit peer={peer.PeerSlot} target={npc.ObjectId} damage={applied} health={npc.Actor.Health}");
         ushort ratio = (ushort)Math.Ceiling(npc.Actor.Health * 100.0 / Math.Max(1, npc.Actor.MaxHealth));
         var health = GatewayWorldEntry.EncodeHealthRatio((ushort)npc.ObjectId, ratio);
         var hit = GatewayWorldEntry.EncodeCombatValue((ushort)npc.ObjectId, (uint)applied, 5);

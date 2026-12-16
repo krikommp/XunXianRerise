@@ -5,11 +5,16 @@ using XunXian.Gameplay.Inventory;
 using XunXian.Gameplay.Skills;
 using XunXian.Persistence;
 using XunXian.Resources.World;
+using XunXian.Resources.Tables;
 
 namespace Server;
 
 public sealed record NewCharacterSetup(ushort SceneId, Vec3F Position, TableSet Tables)
 {
+    public static NewCharacterSetup FromTables(ushort scene, Vec3F position, TableManager tables) =>
+        new(scene, position, new TableSet(tables, new Dictionary<int, int>(),
+            new Dictionary<string, string>(), new Dictionary<int, IReadOnlyList<string>>()));
+
     public byte[] Create(ulong characterId, ulong accountId, string name, byte line, int model, int career)
     {
         var blob = CreatePlayerData(characterId, accountId, name, SceneId, line,

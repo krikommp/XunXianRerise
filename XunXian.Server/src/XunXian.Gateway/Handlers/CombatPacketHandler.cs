@@ -15,13 +15,13 @@ public sealed partial class CombatPacketHandler
 {
 
     private readonly FieldCombatEngine? fieldEngine;
-    private readonly OfflineControlPlane? controlPlane;
+    private readonly OfflineControlPlane controlPlane;
     private readonly Dictionary<(ulong CharacterId, int SkillId), long> cooldownUntilMs = [];
     public OnlineWorld World { get; } = new();
     private IReadOnlyList<OnlineNpc> npcs => World.Npcs;
     public CombatPacketHandler(
-        FieldCombatEngine? fieldEngine = null,
-        OfflineControlPlane? controlPlane = null)
+        FieldCombatEngine? fieldEngine,
+        OfflineControlPlane controlPlane)
     {
         this.fieldEngine = fieldEngine;
         this.controlPlane = controlPlane;
@@ -46,7 +46,6 @@ public sealed partial class CombatPacketHandler
                 (ushort)npc.TemplateId, (byte)npc.Level, (npc.Position.X, npc.Position.Y, npc.Position.Z), npc.NavId, npc.Name,
                 healthRatio: npc.Attackable ? (int)Math.Ceiling(npc.Actor.Health * 100.0 / npc.Actor.MaxHealth) : 100,
                 manaRatio: npc.Spawn?.Definition.ManaRatio ?? 0, yaw: (ushort)(npc.Spawn?.PortalYaw ?? 0));
-            TraceNpcCreate(peer, npc, packet);
             deliveries.Add(new(peer, 0, packet));
             deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)npc.ObjectId)));
         }
@@ -268,6 +267,12 @@ public sealed partial class CombatPacketHandler
             return;
         }
         if (ReadPlayerSave(peer) is not { } save) return;
+        var attributes = PlayerAttributes.Read(save);
+        if (!attributes.ContainsKey(4) || !attributes.ContainsKey(5) || !attributes.ContainsKey(6) || !attributes.ContainsKey(PlayerAttributeIds.Career))
+        {
+            peer.RecoverySecond = second;
+            return;
+        }
         var recovered = NaturalRecovery.Apply(save, (ushort)peer.AutoId, previous, second, onlineSkills!.Recovery, peer.InFight);
         if (recovered.Changes.Count > 0)
         {
@@ -307,11 +312,10 @@ public sealed partial class CombatPacketHandler
     }
 
     private byte[]? ReadPlayerSave(GatewayPeerSession session) =>
-        controlPlane?.ReadSave(session.CharacterId.ToString());
+        controlPlane.ReadSave(session.CharacterId.ToString());
 
     private void WritePlayerSave(GatewayPeerSession session, byte[] updated)
     {
-        if (controlPlane == null) return;
         controlPlane.WriteSave(session.CharacterId.ToString(), updated);
     }
 

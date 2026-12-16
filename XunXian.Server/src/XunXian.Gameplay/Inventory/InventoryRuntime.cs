@@ -4,6 +4,15 @@ public sealed record InventoryMove(IReadOnlyDictionary<ulong, InventoryUnit> Uni
 
 public static class InventoryRuntime
 {
+    public static int StackLimit(IReadOnlyList<string>? row)
+    {
+        var raw = row?.ElementAtOrDefault(ItemColumns.StackLimit)?.Trim();
+        if (raw == "") return 0;
+        if (KeyIndex.Decimal(raw ?? "") is not int value || value > ushort.MaxValue)
+            throw new InvalidDataException("invalid stack limit");
+        return value;
+    }
+
     public const int PositionStride = 200;
 
     public static bool BagCellExists(ushort position, IReadOnlyDictionary<int, int> capacities)

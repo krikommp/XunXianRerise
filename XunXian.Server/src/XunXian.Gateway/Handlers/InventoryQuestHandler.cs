@@ -10,19 +10,16 @@ namespace XunXian.Gateway.Handlers;
 
 public sealed class InventoryQuestHandler
 {
-    private readonly SavedScene? scene;
-    private readonly OfflineControlPlane? controlPlane;
+    private readonly OfflineControlPlane controlPlane;
     private readonly Func<int, int, IReadOnlyList<string>?>? tableRowLookup;
     private readonly ItemUseRuntime? itemUseRuntime;
     private ulong nextQuestUnitOnlyId = 1;
 
     public InventoryQuestHandler(
-        SavedScene? scene,
-        OfflineControlPlane? controlPlane = null,
+        OfflineControlPlane controlPlane,
         Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null,
         ItemUseRuntime? itemUseRuntime = null)
     {
-        this.scene = scene;
         this.controlPlane = controlPlane;
         this.tableRowLookup = tableRowLookup;
         this.itemUseRuntime = itemUseRuntime;
@@ -59,7 +56,8 @@ public sealed class InventoryQuestHandler
         if (save == null) return [];
 
         bool isEquip = source >= 1800 || destination < 200 || destination >= 1800;
-        if (isEquip && tableRowLookup != null)
+        if (tableRowLookup == null) return [];
+        if (isEquip)
         {
             var prevEq = session.VisibleEquipment.ToArray();
             var eqMove = EquipmentRuntime.MoveSavedEquipment(tableRowLookup, save, source, destination);
@@ -83,10 +81,8 @@ public sealed class InventoryQuestHandler
 
         int StackLimit(ushort templateId)
         {
-            if (tableRowLookup == null) return 1;
             var row = tableRowLookup(TableIds.Item, templateId);
-            if (row == null || row.Count <= 34) return 1;
-            return int.TryParse(row[34].Trim(), out int limit) && limit > 0 ? limit : 1;
+            return InventoryRuntime.StackLimit(row);
         }
 
         var bagMove = SavedInventory.Move(save, source, destination, 0, StackLimit);
@@ -245,21 +241,8 @@ public sealed class InventoryQuestHandler
         }
     }
 
-    private byte[]? ReadSave(GatewayPeerSession session)
-    {
-        var fromPlane = controlPlane?.ReadSave(session.CharacterId.ToString());
-        if (fromPlane != null) return fromPlane;
-        var activeScene = session.ActiveScene ?? scene;
-        if (activeScene != null && session.SceneMember != null)
-            return activeScene.Snapshot(session.SceneMember);
-        return null;
-    }
+    private byte[]? ReadSave(GatewayPeerSession session) => controlPlane.ReadSave(session.CharacterId.ToString());
 
-    private void WriteSave(GatewayPeerSession session, byte[] updated)
-    {
-        if (controlPlane != null)
-        {
-            controlPlane.WriteSave(session.CharacterId.ToString(), updated);
-        }
-    }
+    private void WriteSave(GatewayPeerSession session, byte[] updated) =>
+        controlPlane.WriteSave(session.CharacterId.ToString(), updated);
 }
