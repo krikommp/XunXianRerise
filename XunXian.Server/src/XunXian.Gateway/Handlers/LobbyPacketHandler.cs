@@ -5,6 +5,7 @@ using XunXian.Gateway.Transport;
 using XunXian.Persistence;
 using XunXian.Runtime.ControlPlane;
 using XunXian.Runtime.Scenes;
+using XunXian.Protocol;
 
 namespace XunXian.Gateway.Handlers;
 
@@ -61,18 +62,18 @@ public sealed class LobbyPacketHandler
             session.LoggedIn = true;
             if (session.OriginalClient)
             {
-                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsLoginReply(1, (uint)session.ClientId, session.AccountId)));
+                deliveries.Add(new OutboundDelivery(session, 0, new GmsLoginReply(1, (uint)session.ClientId, session.AccountId)));
                 return deliveries;
             }
-            deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsLoginReply(0, (uint)session.ClientId, session.AccountId)));
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.LineList(session.GzsIndex)));
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsLoginReply(0, (uint)session.ClientId, session.AccountId)));
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsLineList(session.GzsIndex)));
             return deliveries;
         }
 
         if (!session.LoggedIn || session.InWorld) return [];
         if (request is ListLines)
         {
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.LineList(session.GzsIndex)));
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsLineList(session.GzsIndex)));
             return deliveries;
         }
 
@@ -84,31 +85,31 @@ public sealed class LobbyPacketHandler
                 if (existing != null)
                 {
                     session.Restore(existing, tableRowLookup);
-                    deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, existing, originalClient: true)));
-                    deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, session.CharacterId)));
+                    deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(session.CharacterId, new(existing), OriginalClient: true)));
+                    deliveries.Add(new OutboundDelivery(session, 0, new GmsCharInfoReply(0, session.CharacterId)));
                 }
                 else
                 {
-                    deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, 0)));
+                    deliveries.Add(new OutboundDelivery(session, 0, new GmsCharInfoReply(0, 0)));
                 }
                 return deliveries;
             }
             var blob = characters.Read(session.AccountId, session.CharacterId);
-            if (blob == null) return [new(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, 0))];
-            deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsCharInfoReply(0, session.CharacterId)));
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, blob)));
+            if (blob == null) return [new(session, 0, new GmsCharInfoReply(0, 0))];
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsCharInfoReply(0, session.CharacterId)));
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(session.CharacterId, new(blob))));
             return deliveries;
         }
         if (request is GmsCreateCharRequest req)
         {
             if (session.SelectedCharacterId.HasValue || req.Line == 0 || req.Line != session.GzsIndex)
             {
-                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeCreateCharacterResult(false)));
+                deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(false)));
                 return deliveries;
             }
             if (CharacterSetup == null || controlPlane.ReadSave(session.CharacterId.ToString()) != null)
             {
-                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeCreateCharacterResult(false)));
+                deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(false)));
                 return deliveries;
             }
 
@@ -120,21 +121,21 @@ public sealed class LobbyPacketHandler
             }
             catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
             {
-                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeCreateCharacterResult(false)));
+                deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(false)));
                 return deliveries;
             }
             session.Restore(blob, tableRowLookup);
-            deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeCreateCharacterResult(true)));
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayLobby.CharacterPreview(session.CharacterId, blob, originalClient: session.OriginalClient)));
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(true)));
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(session.CharacterId, new(blob), OriginalClient: session.OriginalClient)));
             return deliveries;
         }
         if (request is GmsSelectCharRequest select)
         {
             if ((ulong)select.CharacterId != session.CharacterId || characters.Read(session.AccountId, session.CharacterId) == null)
-                return [new(session, 0, NativeAppCodecs.EncodeGmsSelectCharReply(1, select.CharacterId))];
+                return [new(session, 0, new GmsSelectCharReply(1, select.CharacterId))];
             session.SelectedCharacterId = session.CharacterId;
             session.SelectedLineIndex = null;
-            deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsSelectCharReply(0, select.CharacterId)));
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsSelectCharReply(0, select.CharacterId)));
             return deliveries;
         }
 
@@ -144,11 +145,11 @@ public sealed class LobbyPacketHandler
             if (requestedLine == expectedLine && session.SelectedCharacterId.HasValue)
             {
                 session.SelectedLineIndex = requestedLine;
-                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeSelectLineResult(true)));
+                deliveries.Add(new OutboundDelivery(session, 0, new GmsSelectLineResult(true)));
             }
             else
             {
-                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeSelectLineResult(false)));
+                deliveries.Add(new OutboundDelivery(session, 0, new GmsSelectLineResult(false)));
             }
             return deliveries;
         }
@@ -157,7 +158,7 @@ public sealed class LobbyPacketHandler
         {
             int tid = Interlocked.Increment(ref nextTransactionId);
             session.PendingStartTransactionId = tid;
-            deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartVerify(tid)));
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsStartVerification(tid)));
             return deliveries;
         }
 
@@ -170,13 +171,13 @@ public sealed class LobbyPacketHandler
                 allPeers.Any(p => p.InWorld && p.CharacterId == session.CharacterId) ||
                 (session.OriginalClient && (!session.SelectedCharacterId.HasValue || session.SelectedLineIndex != (byte)session.GzsIndex)))
             {
-                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(session.OriginalClient ? (byte)2 : (byte)1, session.OriginalClient ? (ushort)0 : null)));
+                deliveries.Add(new OutboundDelivery(session, 0, new GmsStartResult(session.OriginalClient ? (byte)2 : (byte)1, session.OriginalClient ? (ushort)0 : null)));
                 return deliveries;
             }
             session.PendingStartTransactionId = 0;
             session.Restore(blob, tableRowLookup);
             if (combat.World.Maps is {} maps && !maps.Available(session.SceneId))
-                return [new(session, 0, NativeAppCodecs.EncodeGmsStartResult(2, 0))];
+                return [new(session, 0, new GmsStartResult(2, 0))];
             session.Navigation = combat.World.Enter(session.SceneId, session.GzsIndex);
             session.MoveMethod = 1;
             if (session.Navigation is { } entryNavigation)
@@ -186,7 +187,7 @@ public sealed class LobbyPacketHandler
                 var placement = entryNavigation.ResolveEntry(marker);
                 if (placement == null)
                 {
-                    deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(2, 0)));
+                    deliveries.Add(new OutboundDelivery(session, 0, new GmsStartResult(2, 0)));
                     return deliveries;
                 }
                 session.AreaId = placement.NavigationId;
@@ -199,42 +200,41 @@ public sealed class LobbyPacketHandler
 
             if (session.OriginalClient)
             {
-                var clientLoadBlob = CharacterPreview.EncodeWorldLoad(blob);
-                deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeLoadData(clientLoadBlob, mode: 1, flag: 0, value: 0)));
+                deliveries.Add(new OutboundDelivery(session, 0, new WorldLoad(new(blob), WorldLoadMode.ClientSnapshot)));
 
                 var attrs = PlayerAttributes.Read(blob);
                 foreach (int attrId in attrs.Keys.OrderBy(k => k))
                 {
                     if (clientSyncAttributeIds != null && !clientSyncAttributeIds.Contains(attrId))
                         continue;
-                    deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodePlayerAttribute((ushort)attrId, attrs[attrId])));
+                    deliveries.Add(new OutboundDelivery(session, 0, new PlayerAttribute((ushort)attrId, attrs[attrId])));
                 }
 
-                deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeSceneInit(
+                deliveries.Add(new OutboundDelivery(session, 0, new SceneInit(
                     (ushort)session.SceneId,
                     1,
                     (ushort)session.AutoId,
                     session.Position.X,
                     session.Position.Z,
                     0)));
-                deliveries.Add(new OutboundDelivery(session, 0, WorldMovementHandler.BuildPlayerCreatePacket(session)));
-                deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)session.AutoId)));
-                deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(1, queueSize: null)));
+                deliveries.Add(new OutboundDelivery(session, 0, WorldMovementHandler.BuildPlayerCreate(session)));
+                deliveries.Add(new OutboundDelivery(session, 0, new CharacterCreateFollowup((ushort)session.AutoId)));
+                deliveries.Add(new OutboundDelivery(session, 0, new GmsStartResult(1, QueueSize: null)));
                 movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
                 combat.SyncNpcSight(session, sightRadius, deliveries);
                 return deliveries;
             }
 
-            deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsStartResult(0, 0)));
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeLoadData(blob, mode: 0, flag: 0, value: 0)));
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeSceneInit(
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsStartResult(0, 0)));
+            deliveries.Add(new OutboundDelivery(session, 0, new WorldLoad(new(blob), WorldLoadMode.SavedSnapshot)));
+            deliveries.Add(new OutboundDelivery(session, 0, new SceneInit(
                 (ushort)session.SceneId,
                 (ushort)session.SceneId,
                 (ushort)session.AutoId,
                 session.Position.X,
                 session.Position.Z,
                 0)));
-            deliveries.Add(new OutboundDelivery(session, 0, WorldMovementHandler.BuildPlayerCreatePacket(session)));
+            deliveries.Add(new OutboundDelivery(session, 0, WorldMovementHandler.BuildPlayerCreate(session)));
 
             movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
             combat.SyncNpcSight(session, sightRadius, deliveries);
@@ -251,7 +251,7 @@ public sealed class LobbyPacketHandler
         var deliveries = new List<OutboundDelivery>();
         PersistSessionSave(session);
         LeaveWorld(session, allPeers, deliveries);
-        deliveries.Add(new OutboundDelivery(session, 0, NativeAppCodecs.EncodeGmsEndGameReply(true)));
+        deliveries.Add(new OutboundDelivery(session, 0, new GmsEndGameReply(true)));
         return deliveries;
     }
 
@@ -316,12 +316,12 @@ public sealed class LobbyPacketHandler
         session.Navigation = nextNavigation;
         session.AreaId = area;
         session.OpenLootTargetId = 0;
-        deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeSceneInit(
+        deliveries.Add(new OutboundDelivery(session, 0, new SceneInit(
             targetSceneId, 1, (ushort)session.AutoId, targetPos.X, targetPos.Z, 0)));
-        deliveries.Add(new OutboundDelivery(session, 0, WorldMovementHandler.BuildPlayerCreatePacket(session)));
+        deliveries.Add(new OutboundDelivery(session, 0, WorldMovementHandler.BuildPlayerCreate(session)));
         if (session.OriginalClient)
         {
-            deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)session.AutoId)));
+            deliveries.Add(new OutboundDelivery(session, 0, new CharacterCreateFollowup((ushort)session.AutoId)));
         }
         movement.SyncSightForMove(session, allPeers, sightRadius, deliveries);
 

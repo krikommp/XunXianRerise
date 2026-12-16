@@ -6,10 +6,11 @@ using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
 using XunXian.Runtime.Inventory;
 using XunXian.Runtime.Scenes;
+using XunXian.Protocol;
 
 namespace XunXian.Gateway.Handlers;
 
-public sealed record OutboundDelivery(GatewayPeerSession Target, int Channel, byte[] Payload);
+public sealed record OutboundDelivery(GatewayPeerSession Target, int Channel, ServerMessage Message);
 
 public sealed class GatewayPacketHandlers
 {
@@ -99,9 +100,9 @@ public sealed class GatewayPacketHandlers
             foreach (var viewer in allPeers.Where(p => p != session && p.InWorld && p.SharesScene(session) &&
                 Vec3F.DistanceXZ(p.Position, session.Position) <= sightRadius))
             {
-                revived.Add(new(viewer, 0, GatewayWorldEntry.EncodeRevivalMove((ushort)session.AutoId,
+                revived.Add(new(viewer, 0, new RevivalMove((ushort)session.AutoId,
                     session.Position.X, session.Position.Y, session.Position.Z, session.AreaId)));
-                revived.Add(new(viewer, 0, GatewayWorldEntry.EncodeRevivalClear((ushort)session.AutoId)));
+                revived.Add(new(viewer, 0, new RevivalClear((ushort)session.AutoId)));
             }
             return revived;
         }

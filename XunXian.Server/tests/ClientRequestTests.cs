@@ -51,13 +51,17 @@ static class ClientRequestTests
     [Test]
     static void original_client_envelope_does_not_change_shared_packet()
     {
-        byte[] packet = GatewayWorldEntry.EncodeMoveMethod(0x1234, 2);
+        var move = new MoveMethod(0x1234, 2);
+        byte[] packet = NativeAppCodecs.EncodeServerMessage(move);
+        Check.True(NativeAppCodecs.EncodeForClient(move, 0, true).SequenceEqual(new byte[] { 0x70, 0x84, 0x34, 0x12, 2 }));
+        Check.True(NativeAppCodecs.EncodeForClient(move, 0, false).SequenceEqual(packet));
+        Check.True(NativeAppCodecs.EncodeForClient(move, 1, true).SequenceEqual(packet));
         byte[] original = NativeAppCodecs.EncodeForClient(packet, 0, true);
         Check.True(original.SequenceEqual(new byte[] { 0x70, 0x84, 0x34, 0x12, 2 }));
         Check.True(packet.SequenceEqual(new byte[] { 0x71, 0x84, 0x34, 0x12, 2 }));
         Check.True(ReferenceEquals(packet, NativeAppCodecs.EncodeForClient(packet, 1, true)));
         Check.True(ReferenceEquals(packet, NativeAppCodecs.EncodeForClient(packet, 0, false)));
-        var rejection = GatewayWorldEntry.EncodeSkillRejection(SkillRejection.OutOfRange);
+        var rejection = NativeAppCodecs.EncodeServerMessage(new SkillRejected(SkillRejection.OutOfRange));
         Check.Equal(61, rejection.Length);
         Check.True(rejection.Take(5).SequenceEqual(new byte[] { 0x71, 0xBA, 0, 0x8A, 0 }));
     }

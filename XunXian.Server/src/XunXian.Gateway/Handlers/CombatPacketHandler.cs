@@ -31,15 +31,15 @@ public sealed partial class CombatPacketHandler
         if (!peer.InWorld) return;
         var (entered, left) = World.SyncSight(peer, radius);
         foreach (int removed in left)
-            deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCharacterOutOfSight((ushort)removed)));
+            deliveries.Add(new(peer, 0, new CharacterOutOfSight((ushort)removed)));
         foreach (var npc in entered)
         {
-            var packet = GatewayWorldEntry.EncodeNpcCreate((ushort)npc.ObjectId,
+            var packet = new NpcCreate((ushort)npc.ObjectId,
                 (ushort)npc.TemplateId, (byte)npc.Level, (npc.Position.X, npc.Position.Y, npc.Position.Z), npc.NavId, npc.Name,
-                healthRatio: npc.Attackable ? (int)Math.Ceiling(npc.Actor.Health * 100.0 / npc.Actor.MaxHealth) : 100,
-                manaRatio: npc.Spawn.Definition.ManaRatio ?? 0, yaw: (ushort)(npc.Spawn.PortalYaw ?? 0));
+                HealthRatio: npc.Attackable ? (int)Math.Ceiling(npc.Actor.Health * 100.0 / npc.Actor.MaxHealth) : 100,
+                ManaRatio: npc.Spawn.Definition.ManaRatio ?? 0, Yaw: (ushort)(npc.Spawn.PortalYaw ?? 0));
             deliveries.Add(new(peer, 0, packet));
-            deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)npc.ObjectId)));
+            deliveries.Add(new(peer, 0, new CharacterCreateFollowup((ushort)npc.ObjectId)));
         }
     }
 
@@ -55,7 +55,7 @@ public sealed partial class CombatPacketHandler
     public IReadOnlyList<OutboundDelivery> HandleCancelState(GatewayPeerSession session, ushort serial)
     {
         if (!session.ActiveStates.Remove(serial, out var state)) return [];
-        return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeSwordState((ushort)session.AutoId, state.Group, serial, remove: true))];
+        return [new OutboundDelivery(session, 0, new SwordState((ushort)session.AutoId, state.Group, serial, Remove: true))];
     }
 
     public IReadOnlyList<OutboundDelivery> HandleLootInteract(GatewayPeerSession session, ushort targetId)
@@ -63,7 +63,7 @@ public sealed partial class CombatPacketHandler
         if (session.CombatHealth <= 0 || ReadPlayerSave(session) is not {} save ||
             World.OpenLoot(session, targetId, save) == null) return [];
         session.OpenLootTargetId = targetId;
-        return [new(session, 0, GatewayWorldEntry.EncodeLootDialog(targetId))];
+        return [new(session, 0, new LootDialog(targetId))];
     }
 
     public IReadOnlyList<OutboundDelivery> HandleLootTakeAll(GatewayPeerSession session)
@@ -74,7 +74,7 @@ public sealed partial class CombatPacketHandler
         try
         {
             var packets = World.Collect(session, target, save, blob => WritePlayerSave(session, blob), Environment.TickCount64 / 1000d);
-            return packets.Select(packet => new OutboundDelivery(session, 0, WorldNoticeCodec.Encode(packet))).ToArray();
+            return packets.Select(packet => new OutboundDelivery(session, 0, packet)).ToArray();
         }
         catch (InvalidDataException) { return []; }
     }
@@ -92,11 +92,11 @@ public sealed partial class CombatPacketHandler
 
         return
         [
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeRevivalMove((ushort)session.AutoId, portal.X, portal.Y, portal.Z, navigationId)),
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeRevivalClear((ushort)session.AutoId)),
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, session.CombatHealth)),
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Mana, session.CombatMana)),
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodePlayerAttribute(10, session.Stamina)),
+            new OutboundDelivery(session, 0, new RevivalMove((ushort)session.AutoId, portal.X, portal.Y, portal.Z, navigationId)),
+            new OutboundDelivery(session, 0, new RevivalClear((ushort)session.AutoId)),
+            new OutboundDelivery(session, 0, new PlayerAttribute(PlayerAttributeIds.Health, session.CombatHealth)),
+            new OutboundDelivery(session, 0, new PlayerAttribute(PlayerAttributeIds.Mana, session.CombatMana)),
+            new OutboundDelivery(session, 0, new PlayerAttribute(10, session.Stamina)),
         ];
     }
 
@@ -153,7 +153,7 @@ public sealed partial class CombatPacketHandler
                 if (fighting != peer.InFight)
                 {
                     peer.InFight = fighting;
-                    var status = GatewayWorldEntry.EncodeFightStatus((ushort)peer.AutoId, fighting);
+                    var status = new FightStatus((ushort)peer.AutoId, fighting);
                     foreach (var viewer in Viewers(peer, peersInWorld, sightRadius)) deliveries.Add(new(viewer, 0, status));
                 }
                 PollNaturalRecovery(peer, peersInWorld, nowSec, sightRadius, deliveries);
@@ -169,7 +169,7 @@ public sealed partial class CombatPacketHandler
                 if (nowSec >= kv.Value.ExpiresAt)
                 {
                     peer.ActiveStates.Remove(kv.Key);
-                    deliveries.Add(new OutboundDelivery(peer, 0, GatewayWorldEntry.EncodeSwordState((ushort)peer.AutoId, kv.Value.Group, kv.Key, remove: true)));
+                    deliveries.Add(new OutboundDelivery(peer, 0, new SwordState((ushort)peer.AutoId, kv.Value.Group, kv.Key, Remove: true)));
                 }
             }
         }
@@ -190,9 +190,9 @@ public sealed partial class CombatPacketHandler
                 .FirstOrDefault(v => npc.Actor.ThreatTargets.ContainsKey(v.AutoId));
         World.Defeat(npc, nowSec, winner, winner == null ? null : ReadPlayerSave(winner));
 
-        var fightOff = GatewayWorldEntry.EncodeFightStatus((ushort)npc.ObjectId, false);
-        var untarget = GatewayWorldEntry.EncodeUntarget((ushort)npc.ObjectId, 0);
-        var corpse = GatewayWorldEntry.EncodeCharacterDeath((ushort)npc.ObjectId);
+        var fightOff = new FightStatus((ushort)npc.ObjectId, false);
+        var untarget = new TargetSelection((ushort)npc.ObjectId, 0);
+        var corpse = new CharacterDeath((ushort)npc.ObjectId);
         foreach (var v in viewers)
         {
             deliveries.Add(new OutboundDelivery(v, 0, fightOff));
@@ -202,7 +202,7 @@ public sealed partial class CombatPacketHandler
             for (int i = 0; i < npc.Drops.Length; i++)
             {
                 var item = npc.Drops[i];
-                deliveries.Add(new(v, 0, GatewayWorldEntry.EncodeDropSlot((ushort)npc.ObjectId, checked((byte)i),
+                deliveries.Add(new(v, 0, new LootSlot((ushort)npc.ObjectId, checked((byte)i),
                     (uint)item.Count, (ushort)item.Template)));
             }
         }
@@ -236,9 +236,8 @@ public sealed partial class CombatPacketHandler
             peer.Stamina = recovered.Changes.GetValueOrDefault(10, peer.Stamina);
             foreach (var (message, ownerOnly) in recovered.Notices)
             {
-                var packet = WorldNoticeCodec.Encode(message);
-                if (ownerOnly) deliveries.Add(new(peer, 0, packet));
-                else foreach (var viewer in Viewers(peer, peers, sight)) deliveries.Add(new(viewer, 0, packet));
+                if (ownerOnly) deliveries.Add(new(peer, 0, message));
+                else foreach (var viewer in Viewers(peer, peers, sight)) deliveries.Add(new(viewer, 0, message));
             }
         }
         peer.RecoverySecond = second;
@@ -257,11 +256,11 @@ public sealed partial class CombatPacketHandler
             if (change.Attribute != null)
             {
                 WritePlayerSave(peer, change.Save);
-                deliveries.Add(new(peer, 0, WorldNoticeCodec.Encode(change.Attribute)));
+                deliveries.Add(new(peer, 0, change.Attribute));
             }
             if (change.Broadcast is { } ratio)
                 foreach (var viewer in Viewers(peer, peers, sight))
-                    deliveries.Add(new(viewer, 0, WorldNoticeCodec.Encode(ratio)));
+                    deliveries.Add(new(viewer, 0, ratio));
             return true;
         });
     }

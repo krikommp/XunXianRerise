@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.RegularExpressions;
+using XunXian.Protocol;
 
 namespace XunXian.Gateway.Transport;
 
@@ -13,17 +14,17 @@ public sealed record GmsLoginRequest(
     string UserInfo,
     bool NewVersion) : ILobbyRequest;
 
-public sealed record GmsLoginReply(byte ResultCode, uint? ClientId, ulong? AccountId);
+public sealed record GmsLoginReply(byte ResultCode, uint? ClientId, ulong? AccountId) : ServerMessage;
 
-public sealed record GmsCharInfoReply(byte ResultCode, ulong? CharacterId);
+public sealed record GmsCharInfoReply(byte ResultCode, ulong? CharacterId) : ServerMessage;
 
 public sealed record GmsCreateCharRequest(string Name, byte Career, ushort Model, ushort Reserved, byte Line) : ILobbyRequest;
 
 public sealed record GmsSelectCharRequest(long CharacterId, string CharacterPasswordMd5) : ILobbyRequest;
 
-public sealed record GmsSelectCharReply(byte ResultCode, long CharacterId);
+public sealed record GmsSelectCharReply(byte ResultCode, long CharacterId) : ServerMessage;
 
-public sealed record GmsStartResult(byte ResultCode, ushort? QueueSize);
+public sealed record GmsStartResult(byte ResultCode, ushort? QueueSize) : ServerMessage;
 
 public sealed record WorldTaskCommand(byte Task, ushort WPara, float X, float Y, float Z, ulong AreaId, bool Predicted = false) : IClientRequest
 {

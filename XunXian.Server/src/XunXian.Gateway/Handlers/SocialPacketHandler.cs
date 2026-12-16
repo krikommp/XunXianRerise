@@ -15,7 +15,7 @@ public sealed class SocialPacketHandler
             string.Equals(p.CharacterName, req.PeerName, StringComparison.Ordinal));
         if (target == null) return [];
 
-        var packet = NativeAppCodecs.EncodePrivateChatDelivery(session.CharacterName, req.Text, vip: 0);
+        var packet = new PrivateChatDelivery(session.CharacterName, req.Text, Vip: 0);
         return [new OutboundDelivery(target, 1, packet)];
     }
 }

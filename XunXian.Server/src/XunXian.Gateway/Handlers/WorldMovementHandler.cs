@@ -35,7 +35,7 @@ public sealed class WorldMovementHandler
         if (task.StopsMovement && session.SkillApproach != null)
         {
             session.SkillApproach = null;
-            deliveries.Add(new(session, 0, GatewayWorldEntry.EncodeGroundMove((ushort)session.AutoId,
+            deliveries.Add(new(session, 0, new GroundMovement((ushort)session.AutoId,
                 8, session.Position, session.AreaId, .21f)));
         }
         if (task.StartsMovement)
@@ -73,7 +73,7 @@ public sealed class WorldMovementHandler
                 {
                     session.OnlineCast = null;
                     session.SkillProjectiles.Clear();
-                    var stop = GatewayWorldEntry.EncodeSkillStop((ushort)session.AutoId, session.Yaw, cast.Seed);
+                    var stop = new SkillStop((ushort)session.AutoId, session.Yaw, cast.Seed);
                     foreach (var viewer in allPeers.Where(viewer => viewer.InWorld && viewer.SharesScene(session) &&
                         Vec3F.DistanceXZ(viewer.Position, session.Position) <= sightRadius))
                         deliveries.Add(new(viewer, 0, stop));
@@ -82,8 +82,8 @@ public sealed class WorldMovementHandler
             if (session.Walk is {} motion)
             {
                 var id = (ushort)session.AutoId;
-                var facingPacket = GatewayWorldEntry.EncodeFacing(id, session.Yaw);
-                var route = GatewayWorldEntry.EncodeGroundMove(id, 1, motion.Destination, session.DestinationArea, motion.Speed);
+                var facingPacket = new Facing(id, session.Yaw);
+                var route = new GroundMovement(id, 1, motion.Destination, session.DestinationArea, motion.Speed);
                 foreach (var viewer in allPeers.Where(p => p.InWorld && p.SharesScene(session) &&
                     (p == session ? !task.Predicted : sightSync.Sees(p.CharacterId, id))))
                 {
@@ -95,7 +95,7 @@ public sealed class WorldMovementHandler
             if (interruptedApproach)
             {
                 // The destination belongs to the player's new input. Acknowledge it without a facing packet.
-                deliveries.Add(new(session, 0, GatewayWorldEntry.EncodeGroundMove((ushort)session.AutoId,
+                deliveries.Add(new(session, 0, new GroundMovement((ushort)session.AutoId,
                     8, position, area == 0 ? session.AreaId : area, .21f)));
             }
             session.MoveTo(position, area);
@@ -103,8 +103,8 @@ public sealed class WorldMovementHandler
         if (session.Position != previous)
         {
             var actor = (ushort)session.AutoId;
-            var facing = GatewayWorldEntry.EncodeFacing(actor, session.Yaw);
-            var move = GatewayWorldEntry.EncodeGroundMove(actor, 8, session.Position, session.AreaId, 0);
+            var facing = new Facing(actor, session.Yaw);
+            var move = new GroundMovement(actor, 8, session.Position, session.AreaId, 0);
             foreach (var viewer in allPeers.Where(v => v.InWorld && v.SharesScene(session) &&
                 sightSync.Sees(v.CharacterId, actor) && Vec3F.DistanceXZ(v.Position, session.Position) <= sightRadius))
             {
@@ -120,7 +120,7 @@ public sealed class WorldMovementHandler
     private void BroadcastStop(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers,
         List<OutboundDelivery> deliveries)
     {
-        var packet = GatewayWorldEntry.EncodeGroundMove((ushort)peer.AutoId, 8, peer.Position, peer.AreaId, 0);
+        var packet = new GroundMovement((ushort)peer.AutoId, 8, peer.Position, peer.AreaId, 0);
         foreach (var viewer in peers.Where(p => p.InWorld && p.SharesScene(peer) &&
             (p == peer || sightSync.Sees(p.CharacterId, peer.AutoId)))) deliveries.Add(new(viewer, 0, packet));
     }
@@ -141,7 +141,7 @@ public sealed class WorldMovementHandler
     {
         if (!session.InWorld || !session.OriginalClient) return [];
         ushort actor = (ushort)session.AutoId;
-        var packet = GatewayWorldEntry.EncodeMoveMethod(actor, method);
+        var packet = new MoveMethod(actor, method);
         if (method == 6) return [new(session, 0, packet)];
         session.MoveMethod = method;
         return allPeers.Where(peer => peer.InWorld && peer.SharesScene(session) &&
@@ -171,19 +171,19 @@ public sealed class WorldMovementHandler
             {
                 if (byAutoId.TryGetValue(enteredAutoId, out var enteredPeer))
                 {
-                    deliveries.Add(new OutboundDelivery(peer, 0, BuildPlayerCreatePacket(enteredPeer)));
+                    deliveries.Add(new OutboundDelivery(peer, 0, BuildPlayerCreate(enteredPeer)));
                     if (peer.OriginalClient)
                     {
-                        deliveries.Add(new OutboundDelivery(peer, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)enteredPeer.AutoId)));
+                        deliveries.Add(new OutboundDelivery(peer, 0, new CharacterCreateFollowup((ushort)enteredPeer.AutoId)));
                     }
                     if (enteredPeer.Walk is {} motion)
-                        deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeGroundMove((ushort)enteredPeer.AutoId,
+                        deliveries.Add(new(peer, 0, new GroundMovement((ushort)enteredPeer.AutoId,
                             1, motion.Destination, enteredPeer.DestinationArea, motion.Speed)));
                 }
             }
             foreach (int leftAutoId in diff.LeftPlayers)
             {
-                deliveries.Add(new OutboundDelivery(peer, 0, GatewayWorldEntry.EncodeCharacterOutOfSight((ushort)leftAutoId)));
+                deliveries.Add(new OutboundDelivery(peer, 0, new CharacterOutOfSight((ushort)leftAutoId)));
             }
         }
     }
@@ -196,11 +196,11 @@ public sealed class WorldMovementHandler
         sightSync.RemoveObserver(leaving.CharacterId);
         foreach (var viewer in allPeers.Where(p => p.InWorld && p != leaving))
             if (sightSync.Forget(viewer.CharacterId, leaving.AutoId))
-                deliveries.Add(new(viewer, 0, GatewayWorldEntry.EncodeCharacterOutOfSight((ushort)leaving.AutoId)));
+                deliveries.Add(new(viewer, 0, new CharacterOutOfSight((ushort)leaving.AutoId)));
     }
 
-    public static byte[] BuildPlayerCreatePacket(GatewayPeerSession peer) =>
-        GatewayWorldEntry.EncodePlayerCreate(
+    public static PlayerCreate BuildPlayerCreate(GatewayPeerSession peer) =>
+        new PlayerCreate(
             (ushort)peer.AutoId,
             (ushort)peer.Appearance.Model,
             (byte)peer.Appearance.Level,

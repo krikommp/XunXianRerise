@@ -32,11 +32,11 @@ public sealed partial class CombatPacketHandler
         ushort actor = (ushort)peer.AutoId;
         var deliveries = new List<OutboundDelivery>
         {
-            new(peer, 0, GatewayWorldEntry.EncodeGroundMove(actor, 8, start, origin.NavigationId, .21f)),
-            new(peer, 0, GatewayWorldEntry.EncodeSkillStop(actor, peer.Yaw)),
+            new(peer, 0, new GroundMovement(actor, 8, start, origin.NavigationId, .21f)),
+            new(peer, 0, new SkillStop(actor, peer.Yaw)),
         };
         peer.Yaw = (ushort)SkillMotionMath.WorldHeading(start, end);
-        var move = GatewayWorldEntry.EncodeGroundMove(actor, 1, end, destination.NavigationId, speed);
+        var move = new GroundMovement(actor, 1, end, destination.NavigationId, speed);
         foreach (var viewer in Viewers(peer, peers, sight)) deliveries.Add(new(viewer, 0, move));
         return deliveries;
     }
@@ -58,7 +58,7 @@ public sealed partial class CombatPacketHandler
         if (placement != null && targetPresent && !arrived) return;
 
         peer.SkillApproach = null;
-        var stop = GatewayWorldEntry.EncodeGroundMove((ushort)peer.AutoId, 8, peer.Position, peer.AreaId, .21f);
+        var stop = new GroundMovement((ushort)peer.AutoId, 8, peer.Position, peer.AreaId, .21f);
         foreach (var viewer in Viewers(peer, peers, approach.Sight)) deliveries.Add(new(viewer, 0, stop));
         if (placement != null && targetPresent)
             deliveries.AddRange(BeginOnlineCast(peer, approach.Request, peers, approach.Sight));

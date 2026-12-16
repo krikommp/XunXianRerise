@@ -109,7 +109,7 @@ static class OnlineWorldTests
         Check.True(server.SightSync.Sees(a.CharacterId, b.AutoId) && server.SightSync.Sees(b.CharacterId, a.AutoId));
         var old = b.AutoId;
         var transfer = handlers.Lobby.TransferPlayerToScene(b, 2, new(0, 1, 0), server.Sessions.Values, 20);
-        Check.True(transfer.Any(d => d.Target == a && d.Payload[1] == 0x80));
+        Check.True(transfer.Any(d => d.Target == a && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x80));
         Check.True(!server.SightSync.Sees(a.CharacterId, old) && !server.SightSync.Sees(a.CharacterId, c.AutoId));
         Check.True(!server.SightSync.Sees(b.CharacterId, a.AutoId));
         handlers.Lobby.TransferPlayerToScene(b, 1, new(3, 1, 0), server.Sessions.Values, 20);
@@ -173,7 +173,7 @@ static class OnlineWorldTests
         var route = NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs,
             NativeAppCodecs.EncodeWorldMove(20, 0, 10, npc.NavId));
         var move = server.Handlers.DispatchChannel(a, 0, route, peers, 5);
-        Check.True(move.Any(d => d.Target == a && d.Payload[1] == 0x81));
+        Check.True(move.Any(d => d.Target == a && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x81));
         server.Handlers.Tick(peers, now + 1, 5);
         Check.True(a.Position.X > 10 && a.Position.X < 20);
         server.Handlers.Tick(peers, now + 3, 5);
@@ -183,7 +183,7 @@ static class OnlineWorldTests
             NativeAppCodecs.EncodeWorldMove(10, 0, 10, npc.NavId));
         server.Handlers.DispatchChannel(a, 0, back, peers, 5);
         var entered = server.Handlers.Tick(peers, now + 4, 5);
-        Check.True(entered.Any(d => d.Target == b && d.Payload[1] == 0xB4));
+        Check.True(entered.Any(d => d.Target == b && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0xB4));
         Check.True(server.SightSync.Sees(a.CharacterId, b.AutoId) && server.SightSync.Sees(b.CharacterId, a.AutoId));
         Check.Equal(2, npc.Observers.Count);
         Check.True(a.Walk == null);
@@ -228,7 +228,7 @@ static class OnlineWorldTests
             Check.True(server.ControlPlane.ReadSave(id.ToString()) == null);
             var name = System.Text.Encoding.ASCII.GetBytes(account);
             Send([0x04, 0x03, (byte)name.Length, .. name, 3, 4, 0, 0, 0, 1]);
-            Check.True(first.Any(d => d.Target == peer && d.Payload.AsSpan().SequenceEqual(
+            Check.True(first.Any(d => d.Target == peer && NativeAppCodecs.EncodeServerMessage(d.Message).AsSpan().SequenceEqual(
                 new byte[] { 0x70, 4, 3, 0 })));
             var createdSave = new OfflineCharacters(server.ControlPlane).Read(OfflineCharacters.AccountId(account), id);
             Check.True(createdSave != null);
@@ -247,19 +247,21 @@ static class OnlineWorldTests
             server.SightSync.Sees(clients[1].CharacterId, clients[0].AutoId));
         foreach (var client in clients)
         {
-            var create = first.Single(d => d.Target == client && d.Payload[1] == 0xB4 &&
-                BinaryPrimitives.ReadUInt16LittleEndian(d.Payload.AsSpan(2)) == target.ObjectId).Payload;
+            var creation = first.Single(d => d.Target == client && d.Message is NpcCreate npc && npc.ObjectAutoId == target.ObjectId);
+            var create = NativeAppCodecs.EncodeServerMessage(creation.Message);
+            Check.Equal((byte)0xB4, create[1]);
+            Check.Equal(target.ObjectId, (int)BinaryPrimitives.ReadUInt16LittleEndian(create.AsSpan(2)));
             Check.Equal(target.TemplateId, (int)BinaryPrimitives.ReadUInt16LittleEndian(create.AsSpan(4)));
             Check.Equal(target.NavId, BinaryPrimitives.ReadUInt64LittleEndian(create.AsSpan(25)));
             Check.Equal(target.Position.X, BinaryPrimitives.ReadSingleLittleEndian(create.AsSpan(13)));
             Check.Equal(target.Level, (int)create[9]);
             Check.True(target.Observers.Contains(client.AutoId));
         }
-        Check.True(!combat.TickWorldCombat(clients, 9.1).Any(d => d.Payload[1] == 0xB4));
+        Check.True(!combat.TickWorldCombat(clients, 9.1).Any(d => NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0xB4));
         clients[1].Position = new(target.Position.X + 100, target.Position.Y, target.Position.Z);
         var leave = combat.TickWorldCombat(clients, 9.2);
-        Check.True(leave.Any(d => d.Target == clients[1] && d.Payload[1] == 0x80 &&
-            BinaryPrimitives.ReadUInt16LittleEndian(d.Payload.AsSpan(2)) == target.ObjectId));
+        Check.True(leave.Any(d => d.Target == clients[1] && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x80 &&
+            BinaryPrimitives.ReadUInt16LittleEndian(NativeAppCodecs.EncodeServerMessage(d.Message).AsSpan(2)) == target.ObjectId));
         Check.Equal(1, target.Observers.Count);
         clients[1].Position = target.Position;
         combat.TickWorldCombat(clients, 9.3);
@@ -267,14 +269,14 @@ static class OnlineWorldTests
         world.Defeat(target, 10);
         Check.True(!target.Alive);
         var removed = combat.TickWorldCombat(clients, 10 + target.RespawnSeconds - .01);
-        Check.Equal(2, removed.Count(d => d.Payload[1] == 0x80 &&
-            BinaryPrimitives.ReadUInt16LittleEndian(d.Payload.AsSpan(2)) == target.ObjectId));
+        Check.Equal(2, removed.Count(d => NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x80 &&
+            BinaryPrimitives.ReadUInt16LittleEndian(NativeAppCodecs.EncodeServerMessage(d.Message).AsSpan(2)) == target.ObjectId));
         Check.True(!world.Npcs.Any(n => n.Line == 1 && n.Spawn!.Source == target.Spawn!.Source && n.Alive));
         var created = combat.TickWorldCombat(clients, 10 + target.RespawnSeconds);
         var spawned = world.Npcs.Single(n => n.Line == 1 && n.Spawn!.Source == target.Spawn!.Source && n.Alive);
         Check.Equal(target.Actor.Generation + 1, spawned.Actor.Generation);
         Check.True(spawned.ObjectId != target.ObjectId);
-        Check.Equal(2, created.Count(d => d.Payload[1] == 0xB4 &&
-            BinaryPrimitives.ReadUInt16LittleEndian(d.Payload.AsSpan(2)) == spawned.ObjectId));
+        Check.Equal(2, created.Count(d => NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0xB4 &&
+            BinaryPrimitives.ReadUInt16LittleEndian(NativeAppCodecs.EncodeServerMessage(d.Message).AsSpan(2)) == spawned.ObjectId));
     }
 }

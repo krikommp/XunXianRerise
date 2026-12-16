@@ -37,7 +37,7 @@ public sealed partial class CombatPacketHandler
         bool visible = targetId == 0 || peers.Any(player => player.AutoId == targetId && player != peer &&
             player.InWorld && player.SharesScene(peer) && Vec3F.DistanceXZ(peer.Position, player.Position) <= sight) ||
             FindVisibleNpc(peer, targetId, sight) != null;
-        return visible ? [new(peer, 0, GatewayWorldEntry.EncodeUntarget((ushort)peer.AutoId, targetId))] : [];
+        return visible ? [new(peer, 0, new TargetSelection((ushort)peer.AutoId, targetId))] : [];
     }
 
     private OnlineNpc? FindVisibleNpc(GatewayPeerSession peer, ushort targetId, double sight) =>
@@ -86,7 +86,7 @@ public sealed partial class CombatPacketHandler
         var key = (peer.CharacterId, program.CooldownGroup);
         if (program.Cooldown > 0 && cooldownUntilMs.TryGetValue(key, out long ready) && now < ready)
             return peer.OriginalClient ? RejectSkill(peer, request.SkillId, "cooldown active")
-                : [new(peer, 0, GatewayWorldEntry.EncodeFightStatus((ushort)peer.AutoId, false))];
+                : [new(peer, 0, new FightStatus((ushort)peer.AutoId, false))];
         foreach (var cost in program.Effects.OfType<CastSpend>().GroupBy(cost => cost.Attribute))
             if (PlayerAttributes.Read(save).GetValueOrDefault(cost.Key) < cost.Sum(x => x.Amount))
                 return RejectSkill(peer, request.SkillId, "insufficient resources");
@@ -114,7 +114,7 @@ public sealed partial class CombatPacketHandler
             if (peer.Position.X != aim.X || peer.Position.Z != aim.Z)
             {
                 peer.Yaw = (ushort)SkillMotionMath.WorldHeading(peer.Position, aim);
-                var facing = GatewayWorldEntry.EncodeFacing(actor, peer.Yaw);
+                var facing = new Facing(actor, peer.Yaw);
                 foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, facing));
             }
         }
@@ -125,13 +125,13 @@ public sealed partial class CombatPacketHandler
         peer.StopWalk();
         peer.OnlineCast = new(new TimedSkillCast(program, start), peer.SceneId, request.SkillId, sight,
             program.RequiresTarget ? target : null, seed);
-        var packet = GatewayWorldEntry.EncodeSkillStart(actor, request.SkillId, outgoingTarget, 0, seed,
+        var packet = new SkillStart(actor, request.SkillId, outgoingTarget, 0, seed,
             peer.Yaw, aim.X, aim.Z, aimNavigation);
         foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, packet));
         if (program.Cooldown > 0)
         {
             cooldownUntilMs[key] = now + 1000L * program.Cooldown;
-            deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeCooldown(true, program.CooldownGroup, (uint)program.Cooldown, (uint)program.Cooldown)));
+            deliveries.Add(new(peer, 0, new SkillCooldown(true, program.CooldownGroup, (uint)program.Cooldown, (uint)program.Cooldown)));
         }
         return deliveries;
     }
@@ -141,9 +141,9 @@ public sealed partial class CombatPacketHandler
 
     private static IReadOnlyList<OutboundDelivery> RejectSkill(GatewayPeerSession peer, ushort skill, string reason, SkillRejection code = SkillRejection.Denied)
     {
-        var packet = GatewayWorldEntry.EncodeSkillRejection(code);
+        var packet = new SkillRejected(code);
         if (peer.OnlineCast != null) return [new(peer, 0, packet)];
-        return [new(peer, 0, packet), new(peer, 0, GatewayWorldEntry.EncodeSkillStop((ushort)peer.AutoId, peer.Yaw))];
+        return [new(peer, 0, packet), new(peer, 0, new SkillStop((ushort)peer.AutoId, peer.Yaw))];
     }
 
     private static IEnumerable<GatewayPeerSession> Viewers(GatewayPeerSession peer,
@@ -228,7 +228,7 @@ public sealed partial class CombatPacketHandler
                     if (value < 0) return false;
                     WritePlayerSave(peer, SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [cost.Attribute] = value }));
                     if (cost.Attribute == PlayerAttributeIds.Mana) peer.CombatMana = value;
-                    deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodePlayerAttribute((ushort)cost.Attribute, value)));
+                    deliveries.Add(new(peer, 0, new PlayerAttribute((ushort)cost.Attribute, value)));
                     break;
                 case CastRage rage:
                     if (!ChangeSkillRage(peer, rage.Amount, viewers, deliveries)) return false;
@@ -267,7 +267,7 @@ public sealed partial class CombatPacketHandler
         peer.ActiveStates[serial] = (state.Group, end);
         if (state.Interval > 0 && state.Rage != 0)
             peer.SkillRageStates[serial] = new(state.Group, now + state.Interval, end, state.Interval, state.Rage);
-        byte[] packet = GatewayWorldEntry.EncodeSwordState((ushort)peer.AutoId, state.Group, serial, remove: false, duration: state.Duration);
+        var packet = new SwordState((ushort)peer.AutoId, state.Group, serial, Remove: false, Duration: state.Duration);
         foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, packet));
         return true;
     }
@@ -280,10 +280,10 @@ public sealed partial class CombatPacketHandler
         if (change.Attribute != null)
         {
             WritePlayerSave(peer, change.Save);
-            deliveries.Add(new(peer, 0, WorldNoticeCodec.Encode(change.Attribute)));
+            deliveries.Add(new(peer, 0, change.Attribute));
         }
         if (change.Broadcast is { } ratio)
-            foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, WorldNoticeCodec.Encode(ratio)));
+            foreach (var viewer in viewers) deliveries.Add(new(viewer, 0, ratio));
         return true;
     }
 
@@ -301,14 +301,14 @@ public sealed partial class CombatPacketHandler
             if (ReadPlayerSave(player) is not {} save) return;
             int lost = player.TakeDamage(damage, 0, save, blob => WritePlayerSave(player, blob));
             if (lost == 0) return;
-            deliveries.Add(new(player, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));
-            deliveries.Add(new(player, 0, GatewayWorldEntry.EncodeFightStatus((ushort)player.AutoId, true)));
+            deliveries.Add(new(player, 0, new PlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));
+            deliveries.Add(new(player, 0, new FightStatus((ushort)player.AutoId, true)));
             deliveries.Add(new(peer, 0, peer.OriginalClient
-                ? GatewayWorldEntry.EncodeCombatValue((ushort)player.AutoId, (uint)lost, 5)
-                : GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));
+                ? new CombatValue((ushort)player.AutoId, (uint)lost, 5)
+                : new PlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));
             if (player.CombatHealth == 0)
                 foreach (var observer in viewers.Where(v => v == player || (v.InWorld && v.SharesScene(player) && Vec3F.DistanceXZ(v.Position, player.Position) <= sight)))
-                    deliveries.Add(new(observer, 0, GatewayWorldEntry.EncodeCharacterDeath((ushort)player.AutoId)));
+                    deliveries.Add(new(observer, 0, new CharacterDeath((ushort)player.AutoId)));
             return;
         }
         var npc = target.Npc!;
@@ -316,8 +316,8 @@ public sealed partial class CombatPacketHandler
         int applied = Math.Min(npc.Actor.Health, damage);
         XunXian.Runtime.Combat.FieldCombatEngine.OnDamaged(npc.Actor, peer.AutoId, applied, applied, percentageThreat: false);
         ushort ratio = (ushort)Math.Ceiling(npc.Actor.Health * 100.0 / Math.Max(1, npc.Actor.MaxHealth));
-        var health = GatewayWorldEntry.EncodeHealthRatio((ushort)npc.ObjectId, ratio);
-        var hit = GatewayWorldEntry.EncodeCombatValue((ushort)npc.ObjectId, (uint)applied, 5);
+        var health = new ActorRatio((ushort)npc.ObjectId, 8, ratio);
+        var hit = new CombatValue((ushort)npc.ObjectId, (uint)applied, 5);
         foreach (var viewer in viewers.Where(v => v.VisibleNpcs.Contains(npc.ObjectId)))
         {
             deliveries.Add(new(viewer, 0, health));

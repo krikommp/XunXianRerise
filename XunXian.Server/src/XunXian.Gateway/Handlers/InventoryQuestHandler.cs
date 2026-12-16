@@ -47,7 +47,7 @@ public sealed class InventoryQuestHandler
 
             var deliveries = new List<OutboundDelivery>
             {
-                new(session, 0, GatewayWorldEntry.EncodeItemMove(source, eqMove.Destination))
+                new(session, 0, new InventoryRelocate(source, eqMove.Destination))
             };
             BroadcastEquipmentChanges(session, prevEq, session.VisibleEquipment, allPeers, sightRadius, deliveries);
             return deliveries;
@@ -63,7 +63,7 @@ public sealed class InventoryQuestHandler
         if (bagMove == null) return [];
 
         WriteSave(session, bagMove.Blob);
-        return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeItemMove(source, destination))];
+        return [new OutboundDelivery(session, 0, new InventoryRelocate(source, destination))];
     }
 
     internal IReadOnlyList<OutboundDelivery> HandleAvatarToggle(
@@ -89,7 +89,7 @@ public sealed class InventoryQuestHandler
 
         var deliveries = new List<OutboundDelivery>
         {
-            new(session, 0, GatewayWorldEntry.EncodePlayerBitFlag(flagIndex, newState))
+            new(session, 0, new PlayerBitFlag(flagIndex, newState))
         };
         if (tableRowLookup != null)
         {
@@ -108,27 +108,27 @@ public sealed class InventoryQuestHandler
             var pending = itemUseRuntime.Begin(save, position, session.SceneId);
             if (pending == null)
             {
-                return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeItemUnlock(position))];
+                return [new OutboundDelivery(session, 0, new InventoryUnlock(position))];
             }
             var finish = itemUseRuntime.Finish(save, pending, (int)session.CharacterId, session.SceneId, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             if (finish == null)
             {
-                return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeItemUnlock(position))];
+                return [new OutboundDelivery(session, 0, new InventoryUnlock(position))];
             }
             WriteSave(session, finish.SaveBlob);
             var deliveries = new List<OutboundDelivery>
             {
-                new(session, 0, GatewayWorldEntry.EncodeItemUnlock(position))
+                new(session, 0, new InventoryUnlock(position))
             };
             foreach (var message in finish.Messages)
             {
-                deliveries.Add(new OutboundDelivery(session, 0, WorldNoticeCodec.Encode(message)));
+                deliveries.Add(new OutboundDelivery(session, 0, message));
             }
             return deliveries;
         }
 
         // The client locks the slot until the server replies. Preserve the item if no use rules are mounted.
-        return [new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeItemUnlock(position))];
+        return [new OutboundDelivery(session, 0, new InventoryUnlock(position))];
     }
 
     internal IReadOnlyList<OutboundDelivery> HandleQuestAccept(GatewayPeerSession session, ushort questId)
@@ -153,8 +153,8 @@ public sealed class InventoryQuestHandler
 
         return
         [
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeQuestAdded(questId)),
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeQuestStatus(questId, 2)),
+            new OutboundDelivery(session, 0, new QuestEntry(questId)),
+            new OutboundDelivery(session, 0, new QuestStatus(questId, 2)),
         ];
     }
 
@@ -174,8 +174,8 @@ public sealed class InventoryQuestHandler
 
         return
         [
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeQuestRemoved(questId)),
-            new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeQuestStatus(questId, 1)),
+            new OutboundDelivery(session, 0, new QuestEntry(questId, 0xFF)),
+            new OutboundDelivery(session, 0, new QuestStatus(questId, 1)),
         ];
     }
 
@@ -199,7 +199,7 @@ public sealed class InventoryQuestHandler
         for (byte slot = 0; slot < 8; slot++)
         {
             if (prevEq[slot] == nextEq[slot] && !(forceSlot0 && slot == 0)) continue;
-            var pkt = GatewayWorldEntry.EncodeEquipmentAppearance((ushort)session.AutoId, slot, nextEq[slot]);
+            var pkt = new EquipmentAppearanceChanged((ushort)session.AutoId, slot, nextEq[slot]);
             deliveries.Add(new OutboundDelivery(session, 0, pkt));
             foreach (int nearbyId in query.NearbyPlayers.Keys)
             {

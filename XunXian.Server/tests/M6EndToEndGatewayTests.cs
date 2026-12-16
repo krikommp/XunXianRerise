@@ -516,7 +516,8 @@ static class M6EndToEndGatewayTests
             var transferDeliveries = server.Handlers.Lobby.TransferPlayerToScene(
                 session, 133, new XunXian.Gameplay.Skills.Vec3F(660f, 348f, 463f), [session], 60.0);
             Check.Equal(133, session.SceneId);
-            Check.True(transferDeliveries.Any(d => d.Payload[1] == 0xCA && BinaryPrimitives.ReadUInt16LittleEndian(d.Payload.AsSpan(3, 2)) == 133));
+            Check.True(transferDeliveries.Select(d => NativeAppCodecs.EncodeServerMessage(d.Message))
+                .Any(packet => packet[1] == 0xCA && BinaryPrimitives.ReadUInt16LittleEndian(packet.AsSpan(3, 2)) == 133));
             var saved = plane.ReadSave(session.CharacterId.ToString())!;
             Check.Equal((ushort)133, (ushort)SaveDocument.Parse(saved).Scalar(28)!);
         }

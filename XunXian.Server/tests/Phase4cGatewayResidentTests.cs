@@ -64,18 +64,18 @@ static class Phase4cGatewayResidentTests
         server.ControlPlane.WriteSave("9001", SaveWriter.EncodePlayerSave(9001, XunXian.Runtime.ControlPlane.OfflineCharacters.AccountId(account), "测试剑客",
             sceneId: 1, gzsIndex: 1, positionXyz: [10, 0, 10]));
         server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsLoginReq(account, "pw")), server.Sessions.Values, 60);
-        var lineReplies = server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, [0x07]), server.Sessions.Values, 60).Select(d => d.Payload).ToList();
+        var lineReplies = server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, [0x07]), server.Sessions.Values, 60).Select(d => NativeAppCodecs.EncodeServerMessage(d.Message)).ToList();
         Check.Equal(1, lineReplies.Count);
-        Check.Equal(GatewayLobby.LineList(1).Length, lineReplies[0].Length);
+        Check.Equal(NativeAppCodecs.EncodeServerMessage(new GmsLineList(1)).Length, lineReplies[0].Length);
         Check.Equal((byte)7, lineReplies[0][1]);
         var previewReplies = server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsCharInfoReq()), server.Sessions.Values, 60)
-            .Select(d => d.Payload).Where(packet => packet[2] == 0).ToList();
+            .Select(d => NativeAppCodecs.EncodeServerMessage(d.Message)).Where(packet => packet[2] == 0).ToList();
         Check.Equal(1, previewReplies.Count);
         Check.Equal((byte)0x70, previewReplies[0][0]);
         Check.Equal((byte)0x04, previewReplies[0][1]);
 
-        var create = GatewayWorldEntry.EncodePlayerCreate(
-            1, 4, 1, 3, (10f, 0f, 10f), 1UL, 9001UL, "测试剑客");
+        var create = NativeAppCodecs.EncodeServerMessage(new PlayerCreate(
+            1, 4, 1, 3, (10f, 0f, 10f), 1UL, 9001UL, "测试剑客"));
         Check.Equal(112, create.Length);
         Check.Equal((byte)0x71, create[0]);
         Check.Equal((byte)0xB4, create[1]);

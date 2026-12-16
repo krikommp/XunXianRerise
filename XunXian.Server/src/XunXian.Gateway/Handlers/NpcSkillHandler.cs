@@ -2,6 +2,7 @@ using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
 using XunXian.Persistence;
+using XunXian.Protocol;
 
 namespace XunXian.Gateway.Handlers;
 
@@ -38,7 +39,7 @@ public sealed partial class CombatPacketHandler
         npc.Actor.BusyUntil = now + duration;
         npc.Actor.NextActionAt = now + duration;
         npcCasts[npc] = new(new TimedSkillCast(program, now), target, yaw, npc.ObjectId, now + duration);
-        var packet = GatewayWorldEntry.EncodeSkillStart((ushort)npc.ObjectId, (ushort)skillId, (ushort)target.AutoId, 0,
+        var packet = new SkillStart((ushort)npc.ObjectId, (ushort)skillId, (ushort)target.AutoId, 0,
             (uint)NextDraw(int.MaxValue), yaw, npc.Position.X, npc.Position.Z, npc.NavId);
         foreach (var viewer in NpcViewers(npc, peers, sight)) deliveries.Add(new(viewer, 0, packet));
     }
@@ -68,8 +69,8 @@ public sealed partial class CombatPacketHandler
                 if (serial == 0) return false;
                 npc.Actor.Effects[serial] = (state.Group, now + state.Duration);
                 foreach (var viewer in NpcViewers(npc, peers, sight))
-                    deliveries.Add(new(viewer, 0, GatewayWorldEntry.EncodeSwordState((ushort)npc.ObjectId, state.Group,
-                        serial, remove: false, duration: state.Duration)));
+                    deliveries.Add(new(viewer, 0, new SwordState((ushort)npc.ObjectId, state.Group,
+                        serial, Remove: false, Duration: state.Duration)));
                 return true;
             }
             case CastContact hit:
@@ -117,10 +118,10 @@ public sealed partial class CombatPacketHandler
         {
             npc.Actor.ThreatTargets.Remove(target.AutoId);
             foreach (var observer in Viewers(target, peers, sight))
-                deliveries.Add(new(observer, 0, GatewayWorldEntry.EncodeCharacterDeath((ushort)target.AutoId)));
+                deliveries.Add(new(observer, 0, new CharacterDeath((ushort)target.AutoId)));
         }
-        deliveries.Add(new(target, 0, GatewayWorldEntry.EncodePlayerAttribute(PlayerAttributeIds.Health, target.CombatHealth)));
-        var packet = GatewayWorldEntry.EncodeCombatValue((ushort)target.AutoId, (uint)damage, 3);
+        deliveries.Add(new(target, 0, new PlayerAttribute(PlayerAttributeIds.Health, target.CombatHealth)));
+        var packet = new CombatValue((ushort)target.AutoId, (uint)damage, 3);
         foreach (var viewer in NpcViewers(npc, peers, sight)) deliveries.Add(new(viewer, 0, packet));
     }
 

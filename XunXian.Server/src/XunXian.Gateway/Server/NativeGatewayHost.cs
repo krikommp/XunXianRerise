@@ -111,7 +111,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                             var noticeDeliveries = new List<OutboundDelivery>();
                             foreach (var notice in notices)
                             {
-                                var pkt = GatewayWorldEntry.EncodeSceneText(notice.EventId);
+                                var pkt = new SceneText(notice.EventId);
                                 foreach (var peer in Server.Sessions.Values)
                                 {
                                     if (peer.InWorld && peer.HandshakeState == PeerHandshakeState.Established)
@@ -334,7 +334,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         {
             var crypt = d.Channel == 1 ? d.Target.SendCrypt1 : d.Target.SendCrypt0;
             if (d.Target.RemoteEndPoint == null || crypt == null) continue;
-            var payload = NativeAppCodecs.EncodeForClient(d.Payload, d.Channel, d.Target.OriginalClient);
+            var payload = NativeAppCodecs.EncodeForClient(d.Message, d.Channel, d.Target.OriginalClient);
             var sender = d.Channel == 1 ? d.Target.SendChannel1 : d.Target.SendChannel0;
             var datagrams = sender.Queue(payload, s => crypt.Transform(s, decrypt: false));
             foreach (var dg in datagrams)

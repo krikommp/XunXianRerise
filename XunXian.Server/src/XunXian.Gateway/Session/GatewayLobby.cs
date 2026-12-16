@@ -1,13 +1,13 @@
 using System.Buffers.Binary;
-using Server;
-using XunXian.Persistence;
+using XunXian.Gateway.Transport;
 
 namespace XunXian.Gateway.Session;
 
 public static class GatewayLobby
 {
-    public static byte[] LineList(int line)
+    internal static byte[] EncodeLineList(GmsLineList message)
     {
+        int line = message.Line;
         var name = System.Text.CodePagesEncodingProvider.Instance.GetEncoding(936)!.GetBytes($"{line}线");
         using var bytes = new MemoryStream();
         using var writer = new BinaryWriter(bytes);
@@ -24,16 +24,19 @@ public static class GatewayLobby
         return bytes.ToArray();
     }
 
-    public static byte[] CharacterPreview(ulong characterId, byte[] playerBlob, bool originalClient = false)
+    internal static byte[] EncodeCharacterPreview(GmsCharacterPreview message)
     {
-        var payload = originalClient ? global::Server.CharacterPreview.Encode(playerBlob) : playerBlob;
+        var snapshot = message.Snapshot.Data;
+        ReadOnlySpan<byte> payload = message.OriginalClient
+            ? global::Server.CharacterPreview.Encode(snapshot)
+            : snapshot;
         var frame = new byte[12 + payload.Length];
         frame[0] = 0x70;
         frame[1] = 0x04;
         frame[2] = 0x00;
         frame[3] = 0x00;
-        BinaryPrimitives.WriteUInt64LittleEndian(frame.AsSpan(4, 8), characterId);
-        payload.CopyTo(frame, 12);
+        BinaryPrimitives.WriteUInt64LittleEndian(frame.AsSpan(4, 8), message.CharacterId);
+        payload.CopyTo(frame.AsSpan(12));
         return frame;
     }
 }
