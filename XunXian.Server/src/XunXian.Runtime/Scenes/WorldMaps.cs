@@ -20,19 +20,22 @@ public interface IWorldMaps
     LootGrant PrepareLoot(OnlineNpc npc, byte[] save);
 }
 
-public sealed class WorldMaps(ResourceCatalog catalog, TableManager tables, string root) : IWorldMaps
+public sealed class WorldMaps(ResourceCatalog catalog, TableManager tables, string root, Func<long>? refreshSeed = null,
+    Func<int, int>? dropDraw = null) : IWorldMaps
 {
     private readonly SceneAreaIndex index = SceneAreaIndex.FromTables(tables.Table(123), tables.Table(121));
     private readonly Dictionary<int, WorldMap> maps = [];
     internal readonly NpcDefinitions Definitions = new(catalog);
     public NpcLifetime Lifetime { get; } = WorldDefines.Lifetime(catalog);
-    private readonly DropRoll drops = new(new DropTables(catalog), Random.Shared.Next);
+    private readonly DropRoll drops = new(new DropTables(catalog), dropDraw ?? Random.Shared.Next);
 
     public ushort? StartScene(int serverType) =>
         ushort.TryParse(catalog.Lookup(137, serverType, 1).Text, out ushort id) && id > 0 ? id : null;
 
     private string DirectoryFor(int scene) => ResourceCatalog.MemberPath(Path.GetFullPath(root),
-        TableReader.ResourcePath(index.Scenes[scene].SceneRow.Cells[0]));
+        SourceDirectory(scene));
+
+    internal string SourceDirectory(int scene) => TableReader.ResourcePath(index.Scenes[scene].SceneRow.Cells[0]);
 
     public bool MatchesNavigation(int scene, string directory) => index.Scenes.ContainsKey(scene) &&
         string.Equals(Path.Combine(DirectoryFor(scene), "area"), Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)),
@@ -88,7 +91,7 @@ public sealed class WorldMaps(ResourceCatalog catalog, TableManager tables, stri
     public IEnumerable<SceneNpc> Populate(WorldMap map, SceneRefreshObjects objects)
     {
         var missing = new List<int>();
-        var random = new RefreshRandom(Random.Shared.NextInt64());
+        var random = new RefreshRandom(refreshSeed?.Invoke() ?? Random.Shared.NextInt64());
         foreach (var area in map.Areas.Distinct())
         {
             var batch = AreaRefreshTable.ReadAll(catalog, area, map.Markers, map.Navigation.Resolver.Resolve, true);

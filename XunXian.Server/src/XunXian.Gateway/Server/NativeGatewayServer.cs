@@ -32,11 +32,5 @@ public sealed class NativeGatewayServer
             sceneResolver, clientSyncAttributeIds, tableRowLookup, fieldEngine, itemUseRuntime, now);
     }
 
-    public void DisconnectSession(int peerSlot)
-    {
-        if (Sessions.Remove(peerSlot, out var session))
-        {
-            SightSync.RemoveObserver(session.CharacterId);
-        }
-    }
+    public void DisconnectSession(int peerSlot) => Sessions.Remove(peerSlot);
 }

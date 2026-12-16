@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Server;
+using XunXian.Persistence;
 
 namespace XunXian.Runtime.ControlPlane;
 
@@ -187,6 +189,9 @@ public sealed class OfflineControlPlane
     }
 
     private readonly string? saveDir;
+    private readonly SqliteCharacterStore? database;
+    private readonly long clockOriginMs = Environment.TickCount64;
+    private readonly long checkpointMs;
     private readonly Dictionary<int, ClsRouteEntry> clsRoutes = [];
     private readonly Dictionary<int, GmsSession> gmsSessions = [];
     private readonly Dictionary<long, long> accountOwners = [];
@@ -195,6 +200,9 @@ public sealed class OfflineControlPlane
     private uint nextCorrId = 100;
 
     public string? SaveDir => saveDir;
+    public bool UsesDatabase => database != null;
+    public double GameTime => (database == null ? Environment.TickCount64 :
+        checkpointMs + (Environment.TickCount64 - clockOriginMs)) / 1000d;
     public IReadOnlyDictionary<int, ClsRouteEntry> ClsRoutes => clsRoutes;
     public IReadOnlyDictionary<int, GmsSession> GmsSessions => gmsSessions;
 
@@ -206,9 +214,12 @@ public sealed class OfflineControlPlane
     public int ResolveGzsForScene(int sceneId, int fallbackGzs = 1) =>
         sceneToGzs.TryGetValue(sceneId, out int gzs) ? gzs : fallbackGzs;
 
-    public OfflineControlPlane(string? saveDir = null)
+    public OfflineControlPlane(string? saveDir = null, SqliteCharacterStore? database = null)
     {
+        if (saveDir != null && database != null) throw new ArgumentException("choose one character storage");
         this.saveDir = saveDir;
+        this.database = database;
+        checkpointMs = database?.GameTick() ?? 0;
         if (this.saveDir != null)
         {
             Directory.CreateDirectory(this.saveDir);
@@ -257,6 +268,15 @@ public sealed class OfflineControlPlane
 
     public string WriteSave(string onlyId, byte[] blob)
     {
+        if (database != null)
+        {
+            ulong id = ulong.Parse(onlyId);
+            var snapshot = database.Read(id);
+            ulong account = SaveDocument.Parse(blob).Scalar(5) is ulong owner ? owner
+                : throw new InvalidDataException("missing save owner");
+            database.Commit(new(id, account, snapshot?.Revision ?? 0, Guid.NewGuid(), blob, GameTick: TimeTick()));
+            return Convert.ToHexStringLower(SHA256.HashData(blob));
+        }
         if (saveDir != null)
         {
             var target = Path.Combine(saveDir, $"{onlyId}.v11.bin");
@@ -268,11 +288,13 @@ public sealed class OfflineControlPlane
         return Convert.ToHexStringLower(SHA256.HashData(blob));
     }
 
-    internal IEnumerable<string> CharacterKeys() => saveDir == null ? memorySaves.Keys :
+    internal IEnumerable<string> CharacterKeys() => database != null ? database.Characters().Select(id => id.ToString()) :
+        saveDir == null ? memorySaves.Keys :
         Directory.EnumerateFiles(saveDir, "*.v11.bin").Select(path => Path.GetFileName(path)[..^8]);
 
     public byte[]? ReadSave(string onlyId)
     {
+        if (database != null) return ulong.TryParse(onlyId, out var id) ? database.Read(id)?.Save : null;
         if (saveDir != null)
         {
             var target = Path.Combine(saveDir, $"{onlyId}.v11.bin");
@@ -280,6 +302,37 @@ public sealed class OfflineControlPlane
         }
         return memorySaves.GetValueOrDefault(onlyId);
     }
+
+    public CharacterSnapshot? ReadCharacter(ulong account, ulong id)
+    {
+        if (database != null)
+            return database.Read(id) is { } snapshot && snapshot.Account == account ? snapshot : null;
+        var blob = new OfflineCharacters(this).Read(account, id);
+        return blob == null ? null : new(id, account, 0, blob);
+    }
+
+    public void CreateCharacter(ulong account, ulong id, byte[] blob)
+    {
+        if (database != null) database.Commit(new(id, account, 0, Guid.NewGuid(), blob, GameTick: TimeTick()));
+        else WriteSave(id.ToString(), blob);
+    }
+
+    public void UpdateCharacter(CharacterSnapshot expected, byte[] blob, CharacterResidence? residence = null,
+        CharacterTiming? timing = null)
+    {
+        if (database != null)
+            database.Commit(new(expected.Id, expected.Account, expected.Revision, Guid.NewGuid(), blob, residence, TimeTick(), timing));
+        else
+        {
+            var current = ReadSave(expected.Id.ToString());
+            if (current == null || !current.SequenceEqual(expected.Save))
+                throw new CharacterConflictException("character file changed before write");
+            WriteSave(expected.Id.ToString(), blob);
+        }
+    }
+
+    private long TimeTick() => (long)(GameTime * 1000);
+    public void CheckpointTime() => database?.Checkpoint(TimeTick());
 
     public string DispatchGms(int clientId, ReadOnlySpan<byte> appPacket, long ownerGeneration = 1)
     {

@@ -14,6 +14,7 @@ public static class PlayerAttributeIds
     public const int Mana = 8;
     public const int Stamina = 9;
     public const int ResourceKind = 33;
+    public const int Money = 35;
     public const int Experience = 41;
     public const int Career = 42;
     public const int LineFlag = 58;

@@ -76,7 +76,8 @@ static class GatewayFaultTests
             peer.AccountId = OfflineCharacters.AccountId(account);
             peer.CharacterId = character;
             peer.CharacterName = account;
-            Check.True(server.Handlers.Game.Enter(peer, server.ControlPlane.ReadSave(character.ToString())!, 60) != null);
+            Check.True(server.Handlers.Game.Enter(peer.Player, server.ControlPlane.ReadSave(character.ToString())!, 60) != null);
+            peer.WorldEpoch = peer.Player.SessionEpoch;
             return peer;
         }
 

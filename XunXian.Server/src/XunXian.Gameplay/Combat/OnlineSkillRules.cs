@@ -8,6 +8,7 @@ public sealed record CastSpend(double At, int Attribute, int Amount) : CastEffec
 public sealed record CastRage(double At, int Amount) : CastEffect(At);
 public sealed record CastState(double At, ushort Group, int Duration, int Interval, int Rage) : CastEffect(At);
 public sealed record CastContact(double At, float Reach, uint Flat, ushort Percent, float TravelPerStep = 0, int Arc = 180) : CastEffect(At);
+public sealed record CastSummon(double At) : CastEffect(At);
 
 public sealed record CastProgram(ushort CooldownGroup, int Cooldown, int WeaponFlags, float Reach, bool AutoApproach,
     double Duration, IReadOnlyList<CastEffect> Effects)

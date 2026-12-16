@@ -1,5 +1,6 @@
 using XunXian.Gameplay.Inventory;
 using XunXian.Gameplay.Skills;
+using XunXian.Persistence;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Session;
 using XunXian.Resources.Mount;
@@ -9,11 +10,21 @@ using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
 using XunXian.Runtime.Inventory;
 using XunXian.Runtime.Scenes;
+using System.Text.Json;
 
 namespace Server;
 
 public sealed class GatewayApplication : IDisposable
 {
+    internal static readonly int[] OnlineTableIds = [
+        StarterInventory.BoxTable, KnownTableIds.Item, KnownTableIds.Model, KnownTableIds.Career, KnownTableIds.GlobalSetting,
+        KnownTableIds.Drop, GatewayWorldEntry.PlayerAttributeTable, 33, 82, 83, 88, 121, 123, 500, 505, 204, 205, 206, 209,
+        .. MethodUnitIndex.MethodUnitInputs, .. SkillCatalog.GroupTables.SelectMany(group => new[] { group, group + 1, group + 2 }),
+    ];
+    private sealed record LineConfiguration(byte Default, WorldLine[] Lines, TravelRule[]? Travel);
+    private sealed record GameplayConfiguration(QuestRule[]? Quests, NpcMotionRule[]? Npcs, SummonRule[]? Summons,
+        KillExperienceRule[]? Experience);
+    private static readonly JsonSerializerOptions ConfigurationJson = new() { PropertyNameCaseInsensitive = true };
     private WorldResources? resources;
     private ResidentSceneService? service;
     private OnlineScenes? scenes;
@@ -24,6 +35,13 @@ public sealed class GatewayApplication : IDisposable
     {
         try
         {
+            if (opts.WorldPackPath != null)
+            {
+                var pack = WorldPack.Verify(opts.WorldPackPath);
+                if (opts.SceneId != null && opts.SceneId != pack.Scene) throw new InvalidDataException("scene is outside this world pack");
+                opts = opts with { DpkPath = Path.Combine(opts.WorldPackPath, "mb"), SceneRoot = Path.Combine(opts.WorldPackPath, "scn"),
+                    SceneId = pack.Scene };
+            }
             ResourceCatalog? catalog = string.IsNullOrWhiteSpace(opts.DpkPath) ? null : ResourceCatalog.Read(opts.DpkPath);
             ItemUseRuntime? items = null;
             if (!string.IsNullOrWhiteSpace(opts.WorldRoot))
@@ -38,6 +56,25 @@ public sealed class GatewayApplication : IDisposable
             }
             scenes = new(opts.SaveDir, (ushort)Math.Clamp(opts.SightRadius, 1, 65535), service);
             Server = CreateServer(opts, scenes, items, catalog);
+            foreach (string module in opts.Modules ?? []) Server.Handlers.Game.Modules.Stage(module);
+            Server.Handlers.Game.Combat.SkillModule = opts.SkillModule;
+            Server.Handlers.Game.Quests.ModuleId = opts.QuestModule;
+            if (opts.WorldLinesPath != null)
+            {
+                var topology = JsonSerializer.Deserialize<LineConfiguration>(File.ReadAllBytes(opts.WorldLinesPath),
+                    ConfigurationJson)
+                    ?? throw new InvalidDataException("missing world line configuration");
+                Server.Handlers.Game.Lines = new WorldLines(topology.Lines, topology.Default, topology.Travel);
+            }
+            if (opts.GameplayRulesPath != null)
+            {
+                var rules = JsonSerializer.Deserialize<GameplayConfiguration>(File.ReadAllBytes(opts.GameplayRulesPath), ConfigurationJson)
+                    ?? throw new InvalidDataException("missing gameplay configuration");
+                Server.Handlers.Game.Quests.Rules = new OnlineQuestRules(rules.Quests ?? []);
+                Server.Handlers.Combat.ConfigureNpcMotion(rules.Npcs ?? []);
+                Server.Handlers.Combat.ConfigureSummons(rules.Summons ?? []);
+                Server.Handlers.Game.Parties.ConfigureExperience(rules.Experience ?? []);
+            }
         }
         catch
         {
@@ -58,18 +95,7 @@ public sealed class GatewayApplication : IDisposable
 
         if (dpkCatalog != null)
         {
-            dpkTables = dpkCatalog.OpenTableManager([
-                StarterInventory.BoxTable,
-                KnownTableIds.Item,
-                KnownTableIds.Model,
-                KnownTableIds.Career,
-                KnownTableIds.GlobalSetting,
-                KnownTableIds.Drop,
-                GatewayWorldEntry.PlayerAttributeTable,
-                33, 82, 83, 88, 121, 123, 500, 505, 204, 205, 206, 209,
-                .. MethodUnitIndex.MethodUnitInputs,
-                .. SkillCatalog.GroupTables.SelectMany(group => new[] { group, group + 1, group + 2 }),
-            ]);
+            dpkTables = dpkCatalog.OpenTableManager(OnlineTableIds);
             fieldCombat = new FieldCombatEngine(dpkTables);
 
             var syncTable = dpkTables.Table(GatewayWorldEntry.PlayerAttributeTable);
@@ -85,8 +111,9 @@ public sealed class GatewayApplication : IDisposable
                 dpkTables.Table(tableId).ByKey.TryGetValue(rowKey, out var r) ? r.Cells : null;
         }
 
+        var database = opts.CharacterDatabase == null ? null : new SqliteCharacterStore(opts.CharacterDatabase);
         var server = new NativeGatewayServer(
-            new OfflineControlPlane(opts.SaveDir),
+            new OfflineControlPlane(opts.SaveDir, database),
             sceneResolver: scenes.Resolve,
             clientSyncAttributeIds: syncAttributeIds,
             tableRowLookup: tableRowLookup,
@@ -126,6 +153,7 @@ public sealed class GatewayApplication : IDisposable
 
     public void Dispose()
     {
+        Server?.Handlers.Game.Dispose();
         scenes?.Dispose();
         service?.Dispose();
         resources?.Dispose();

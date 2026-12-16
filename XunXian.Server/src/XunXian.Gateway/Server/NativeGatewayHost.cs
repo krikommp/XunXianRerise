@@ -24,6 +24,8 @@ public sealed class NativeGatewayHost : IAsyncDisposable
     public GameplayRuntime? Gameplay { get; }
     public uint NoopIntervalMs { get; init; } = 5000;
     public uint DropTimeoutMs { get; init; } = 30000;
+    public double DisconnectRetentionSeconds { get; init; } = 60;
+    public LineTickets? Tickets { get; init; }
     public uint AddressWindowMs { get; init; } = 30000;
     public double SightRadius { get; init; } = 60.0;
     public int BoundPort { get; private set; }
@@ -52,14 +54,14 @@ public sealed class NativeGatewayHost : IAsyncDisposable
 
     private async Task ReceiveLoopAsync(CancellationToken ct)
     {
-        if (udp == null) return;
+        if (udp is not { } socket) return;
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                var result = await udp.ReceiveAsync(ct);
+                var result = await socket.ReceiveAsync(ct);
                 var replies = ProcessDatagram(result.RemoteEndPoint, result.Buffer);
-                await SendBatchAsync(udp, replies, ct);
+                await SendBatchAsync(socket, replies, ct);
             }
             catch (OperationCanceledException)
             {
@@ -99,20 +101,23 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 long nowMs = Environment.TickCount64;
                 lock (gate)
                 {
-                    EnqueueDeliveries(Server.Handlers.Tick(nowMs / 1000d, SightRadius, Gameplay), toSend);
+                    EnqueueDeliveries(Server.Handlers.Tick(Server.Sessions.Values, Server.Handlers.Game.Time, SightRadius, Gameplay), toSend);
                     if (nowMs >= nextResend)
                     {
                         nextResend = nowMs + resendIntervalMs;
                         foreach (var kv in sessionsByEndpoint.ToArray())
                         {
                             var session = kv.Value;
+                            if (nowMs - session.LastActivityMs > DropTimeoutMs)
+                            {
+                                EnqueueDeliveries(RemovePeerLocked(kv.Key, session, preserve: true), toSend);
+                                continue;
+                            }
                             if (session.HandshakeState != PeerHandshakeState.Established) continue;
                             foreach (var (_, dg) in session.SendChannel0.UnackedDatagrams())
                                 toSend.Add((kv.Key, dg));
                             foreach (var (_, dg) in session.SendChannel1.UnackedDatagrams())
                                 toSend.Add((kv.Key, dg));
-                            if (nowMs - session.LastActivityMs > DropTimeoutMs)
-                                DisconnectPeerLocked(kv.Key, session, toSend);
                         }
                     }
                 }
@@ -163,8 +168,15 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             if (kind == NativeTransport.FrameHello)
             {
                 var hello = NativeTransport.DecodeHello(raw);
+                byte? line = null;
+                if (Tickets != null && !Tickets.TryUse(hello.ClientId, hello.RoutePassword, remote.Address, nowMs, out line) &&
+                    hello.OriginalClient)
+                {
+                    outbound.Add((remote, NativeTransport.EncodeClose(0, 2)));
+                    return outbound;
+                }
                 if (sessionsByEndpoint.TryGetValue(remote, out var previous))
-                    DisconnectPeerLocked(remote, previous, outbound);
+                    EnqueueDeliveries(RemovePeerLocked(remote, previous, preserve: true), outbound);
                 if (Server.Sessions.Count >= 8191) return outbound;
                 while (Server.Sessions.ContainsKey(nextSlot)) nextSlot = nextSlot % 8191 + 1;
                 int assignedSlot = nextSlot;
@@ -184,6 +196,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                     SendCrypt0 = new NativeQuickCrypt(shared),
                     SendCrypt1 = new NativeQuickCrypt(shared),
                     LastActivityMs = nowMs,
+                    RoutedLine = line,
                 };
                 sessionsByEndpoint[remote] = session;
                 Server.Sessions[assignedSlot] = session;
@@ -277,6 +290,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
 
             if (kind == NativeTransport.FrameClose)
             {
+                if (header.PeerSlot != peer.PeerSlot) return outbound;
                 DisconnectPeerLocked(remote, peer, outbound);
                 return outbound;
             }
@@ -317,6 +331,13 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             {
                 var deliveries = Server.Handlers.DispatchChannel(peer, channel, message, Server.Sessions.Values.ToArray(), SightRadius);
                 EnqueueDeliveries(deliveries, outbound);
+                foreach (var superseded in Server.Sessions.Values.Where(s => s.Replaced && s.RemoteEndPoint != null).ToArray())
+                {
+                    var endpoint = superseded.RemoteEndPoint!;
+                    outbound.RemoveAll(item => item.Item1.Equals(endpoint));
+                    outbound.Add((endpoint, NativeTransport.EncodeClose(0, 2)));
+                    RemovePeerLocked(endpoint, superseded);
+                }
             }
             catch (WireException error)
             {
@@ -348,7 +369,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 Console.Error.WriteLine($"GATEWAY send window full for slot {d.Target.PeerSlot}, channel {d.Channel}");
                 outbound.RemoveAll(item => item.Item1.Equals(endpoint));
                 outbound.Add((endpoint, NativeTransport.EncodeClose(0, 2)));
-                pending.Enqueue(RemovePeerLocked(endpoint, d.Target));
+                pending.Enqueue(RemovePeerLocked(endpoint, d.Target, preserve: true));
             }
         }
     }
@@ -356,19 +377,22 @@ public sealed class NativeGatewayHost : IAsyncDisposable
     private void DisconnectPeerLocked(IPEndPoint remote, GatewayPeerSession peer, List<(IPEndPoint, byte[])> outbound)
         => EnqueueDeliveries(RemovePeerLocked(remote, peer), outbound);
 
-    private List<OutboundDelivery> RemovePeerLocked(IPEndPoint remote, GatewayPeerSession peer)
+    private List<OutboundDelivery> RemovePeerLocked(IPEndPoint remote, GatewayPeerSession peer, bool preserve = false)
     {
         var deliveries = new List<OutboundDelivery>();
         if (!sessionsByEndpoint.TryGetValue(remote, out var current) || current != peer) return deliveries;
         peer.HandshakeState = PeerHandshakeState.Closed;
         sessionsByEndpoint.Remove(remote);
-        if (peer.InWorld)
+        if (peer.InWorld && !((preserve || peer.Player.InFight) &&
+            Server.Handlers.Game.Hold(peer.Player, peer.WorldEpoch, DisconnectRetentionSeconds)))
         {
             try { Server.Handlers.Lobby.PersistSessionSave(peer); }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
             {
-                peer.Detach();
+                Server.Handlers.Game.Hold(peer.Player, peer.WorldEpoch, 1);
                 Console.Error.WriteLine($"Disconnect save failed for slot {peer.PeerSlot}: {error.Message}");
+                Server.DisconnectSession(peer.PeerSlot);
+                return deliveries;
             }
             Server.Handlers.Lobby.LeaveWorld(peer, Server.Sessions.Values.ToArray(), deliveries);
         }
@@ -393,6 +417,8 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         {
             DisconnectPeerLocked(address, peer, []);
         }
+        Server.Handlers.Game.ExpireDisconnected(double.PositiveInfinity);
+        Server.ControlPlane.CheckpointTime();
     }
 
     public async ValueTask DisposeAsync()

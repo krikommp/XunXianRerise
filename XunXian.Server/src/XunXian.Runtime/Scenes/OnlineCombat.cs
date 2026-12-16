@@ -17,6 +17,9 @@ public sealed partial class OnlineCombat
     private readonly Func<int, int> draw;
     private readonly Dictionary<(ulong CharacterId, int SkillId), long> cooldownUntilMs = [];
     public OnlineWorld World { get; } = new();
+    internal Func<OnlinePlayer, OnlinePlayer, bool>? Hostile { get; set; }
+    internal Action<OnlinePlayer, OnlineNpc>? RecordKill { get; set; }
+    internal OnlineParties? Parties { get; set; }
     private IReadOnlyList<OnlineNpc> npcs => World.Npcs;
     public OnlineCombat(
         FieldCombatEngine? fieldEngine,
@@ -72,12 +75,12 @@ public sealed partial class OnlineCombat
 
     public IReadOnlyList<WorldDelivery> HandleLootTakeAll(OnlinePlayer session)
     {
-        if (session.CombatHealth <= 0 || session.OpenLootTargetId == 0 || ReadPlayerSave(session) is not {} save) return [];
+        if (session.CombatHealth <= 0 || session.OpenLootTargetId == 0 || ReadPlayerState(session) is not {} snapshot) return [];
         var target = session.OpenLootTargetId;
         session.OpenLootTargetId = 0;
         try
         {
-            var packets = World.Collect(session, target, save, blob => WritePlayerSave(session, blob), clock());
+            var packets = World.Collect(session, target, snapshot.Save, blob => WritePlayerSave(snapshot, blob), clock());
             return packets.Select(packet => new WorldDelivery(session, packet)).ToArray();
         }
         catch (InvalidDataException) { return []; }
@@ -86,13 +89,13 @@ public sealed partial class OnlineCombat
     public IReadOnlyList<WorldDelivery> HandleReviveAtPortal(OnlinePlayer session)
     {
         if (session.CombatHealth > 0 || World.Maps is not {} maps || session.Navigation is not {} navigation ||
-            ReadPlayerSave(session) is not {} save) return [];
+            ReadPlayerState(session) is not {} snapshot) return [];
         var start = maps.StartPosition(session.SceneId);
         var landing = navigation.ResolveEntry(new RefreshMarker("revival", start.X, start.Y, start.Z, "0"));
         if (landing == null) return [];
         var portal = WorldMaps.Position(landing);
         var navigationId = landing.NavigationId;
-        if (!session.Revive(portal, navigationId, save, blob => WritePlayerSave(session, blob))) return [];
+        if (!session.Revive(portal, navigationId, snapshot.Save, blob => WritePlayerSave(snapshot, blob))) return [];
 
         return
         [
@@ -120,6 +123,13 @@ public sealed partial class OnlineCombat
 
         foreach (var npc in npcs.ToArray())
         {
+            if (OnlineParties.ResolveRoll(npc, nowSec) is ulong recipient)
+                deliveries.AddRange(NotifyLoot(npc, recipient, peersInWorld));
+            if (npc.Summoner is { } owner)
+            {
+                StepSummon(npc, owner, peersInWorld, nowSec, sightRadius, deliveries);
+                continue;
+            }
             if (npc.Actor.IsAlive)
             {
                 if (npcCasts.TryGetValue(npc, out var activeCast))
@@ -127,6 +137,8 @@ public sealed partial class OnlineCombat
                     AdvanceNpcCast(npc, activeCast, nowSec, sightRadius, peersInWorld, deliveries);
                     continue;
                 }
+                npcMotion.TryGetValue(npc.TemplateId, out var motion);
+                if (motion != null && StepNpcBeforeAttack(npc, motion, peersInWorld, sightRadius, deliveries)) continue;
                 if (fieldEngine == null || npc.Actor.ThreatTargets.Count == 0) continue;
                 var step = fieldEngine.StepAi(
                     npc.Actor,
@@ -134,15 +146,12 @@ public sealed partial class OnlineCombat
                     nowSec,
                     NextDraw);
 
-                if (step.State == "cast" && step.SelectedTargetId.HasValue && step.SelectedSkillId.HasValue &&
-                    byAutoId.TryGetValue(step.SelectedTargetId.Value, out var targetPeer) && targetPeer.CombatHealth > 0)
-                {
-                    if (onlineSkills != null)
-                    {
-                        BeginNpcCast(npc, targetPeer, step.SelectedSkillId.Value, nowSec, sightRadius, peersInWorld, deliveries);
-                        continue;
-                    }
-                }
+                if (step.SelectedTargetId is not int targetId || !byAutoId.TryGetValue(targetId, out var targetPeer) ||
+                    targetPeer.CombatHealth <= 0) continue;
+                if (step.State == "cast" && step.SelectedSkillId is int skill &&
+                    BeginNpcCast(npc, targetPeer, skill, nowSec, sightRadius, peersInWorld, deliveries)) continue;
+                if (motion != null && step.State is "cast" or "pursue")
+                    MoveActor(npc, targetPeer.Position, motion.MetresPerSecond, peersInWorld, sightRadius, deliveries);
             }
         }
 
@@ -187,12 +196,33 @@ public sealed partial class OnlineCombat
         List<OnlinePlayer> viewers,
         List<WorldDelivery> deliveries)
     {
-        npcCasts.Remove(npc);
-        npcProjectiles.RemoveAll(p => p.Npc == npc);
+        EndNpcCast(npc);
+        EndNpcProjectiles(npc);
         var winner = viewers.FirstOrDefault(v => v.AutoId == npc.Actor.FirstAttackerId)
             ?? viewers.OrderByDescending(v => npc.Actor.ThreatTargets.GetValueOrDefault(v.AutoId))
                 .FirstOrDefault(v => npc.Actor.ThreatTargets.ContainsKey(v.AutoId));
-        World.Defeat(npc, nowSec, winner, winner == null ? null : () => ReadPlayerSave(winner));
+        var members = winner == null ? [] : Parties?.Members(winner, npc, viewers) ?? [winner];
+        List<OnlinePlayer> eligible = [];
+        foreach (var member in members)
+        {
+            try
+            {
+                if (ReadPlayerSave(member) is { } save && World.Maps!.WithinLootRange(npc, member, save, reward: true))
+                    eligible.Add(member);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or KeyNotFoundException)
+            { Console.Error.WriteLine($"Loot eligibility failed for character {member.CharacterId}: {error.Message}"); }
+        }
+        var roller = eligible.FirstOrDefault();
+        World.Defeat(npc, nowSec, roller, roller == null ? null : () => ReadPlayerSave(roller));
+        if (winner != null)
+        {
+            Parties?.AssignInitial(npc, winner, eligible.ToArray(), nowSec);
+            Parties?.GrantExperience(npc, members, deliveries);
+            try { RecordKill?.Invoke(winner, npc); }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            { Console.Error.WriteLine($"Quest kill progress failed for character {winner.CharacterId}: {error.Message}"); }
+        }
 
         var fightOff = new FightStatus((ushort)npc.ObjectId, false);
         var untarget = new TargetSelection((ushort)npc.ObjectId, 0);
@@ -202,17 +232,86 @@ public sealed partial class OnlineCombat
             deliveries.Add(new WorldDelivery(v, fightOff));
             deliveries.Add(new WorldDelivery(v, untarget));
             deliveries.Add(new WorldDelivery(v, corpse));
-            if (npc.Owner != v.CharacterId) continue;
-            for (int i = 0; i < npc.Drops.Length; i++)
-            {
-                var item = npc.Drops[i];
-                deliveries.Add(new(v, new LootSlot((ushort)npc.ObjectId, checked((byte)i),
-                    (uint)item.Count, (ushort)item.Template)));
-            }
+            if (OnlineParties.MayInspect(npc, v.CharacterId)) deliveries.AddRange(LootSlots(npc, v));
         }
     }
 
+    private IEnumerable<WorldDelivery> LootSlots(OnlineNpc npc, OnlinePlayer player) =>
+        npc.Drops.Select((item, slot) => new WorldDelivery(player, new LootSlot((ushort)npc.ObjectId, checked((byte)slot),
+            (uint)item.Count, (ushort)item.Template)));
+
+    private IEnumerable<WorldDelivery> NotifyLoot(OnlineNpc npc, ulong recipient, IEnumerable<OnlinePlayer> peers) =>
+        peers.Where(peer => peer.CharacterId == recipient && peer.VisibleNpcs.Contains(npc.ObjectId)).SelectMany(peer => LootSlots(npc, peer));
+
+    internal IReadOnlyList<WorldDelivery> AssignLoot(OnlinePlayer leader, int corpse, ulong recipient,
+        IReadOnlyCollection<OnlinePlayer> peers)
+    {
+        var npc = npcs.FirstOrDefault(candidate => candidate.ObjectId == corpse && candidate.SceneId == leader.SceneId &&
+            candidate.Line == leader.GzsIndex && !candidate.Alive);
+        return npc != null && OnlineParties.Assign(npc, leader.CharacterId, recipient) ? NotifyLoot(npc, recipient, peers).ToArray() : [];
+    }
+
+    internal IReadOnlyList<WorldDelivery> RollLoot(OnlinePlayer player, int corpse, IReadOnlyCollection<OnlinePlayer> peers)
+    {
+        var npc = npcs.FirstOrDefault(candidate => candidate.ObjectId == corpse && candidate.SceneId == player.SceneId &&
+            candidate.Line == player.GzsIndex && !candidate.Alive);
+        double now = clock();
+        return npc != null && OnlineParties.Roll(npc, player.CharacterId, now, NextDraw) &&
+            OnlineParties.ResolveRoll(npc, now) is ulong recipient ? NotifyLoot(npc, recipient, peers).ToArray() : [];
+    }
+
     private int NextDraw(int maxExclusive) => draw(maxExclusive);
+
+    internal CharacterTiming TimingFor(OnlinePlayer player, double time)
+    {
+        long stamp = (long)(time * 1000);
+        var buffs = player.ActiveStates.Where(state => state.Value.ExpiresAt > time).OrderBy(state => state.Key)
+            .Select(state =>
+            {
+                var pulse = player.SkillRageStates.GetValueOrDefault(state.Key);
+                return new SavedBuff(state.Key, state.Value.Group, (long)(state.Value.ExpiresAt * 1000),
+                    pulse != null && pulse.Next <= pulse.End ? (long)(pulse.Next * 1000) : null,
+                    pulse?.Interval ?? 0, pulse?.Amount ?? 0);
+            }).ToArray();
+        var cooldowns = cooldownUntilMs.Where(entry => entry.Key.CharacterId == player.CharacterId && entry.Value > stamp)
+            .OrderBy(entry => entry.Key.SkillId).Select(entry => new SavedCooldown(entry.Key.SkillId, entry.Value)).ToArray();
+        return new(buffs, cooldowns);
+    }
+
+    internal void RestoreTiming(OnlinePlayer player, CharacterTiming timing, double time)
+    {
+        long stamp = (long)(time * 1000);
+        foreach (var buff in timing.Buffs.Where(buff => buff.Expires > stamp))
+        {
+            double expires = buff.Expires / 1000d;
+            player.ActiveStates[buff.Serial] = (buff.Group, expires);
+            if (buff.NextPulse is long pulse)
+            {
+                double next = pulse / 1000d;
+                if (next < time) next += Math.Ceiling((time - next) / buff.Interval) * buff.Interval;
+                if (next <= expires) player.SkillRageStates[buff.Serial] = new(buff.Group, next, expires, buff.Interval, buff.Amount);
+            }
+        }
+        foreach (var cooldown in timing.Cooldowns.Where(cooldown => cooldown.Ready > stamp))
+            cooldownUntilMs[(player.CharacterId, cooldown.Group)] = cooldown.Ready;
+    }
+
+    internal void SyncTiming(OnlinePlayer player, double time, List<WorldDelivery> deliveries)
+    {
+        if (!player.UsesNativeWorldFeatures) return;
+        var states = TimingFor(player, time);
+        long now = (long)(time * 1000);
+        foreach (var buff in states.Buffs)
+        {
+            int remaining = (int)Math.Min(int.MaxValue, (buff.Expires - now + 999) / 1000);
+            deliveries.Add(new(player, new SwordState((ushort)player.AutoId, buff.Group, buff.Serial, Remove: false, remaining)));
+        }
+        foreach (var cooldown in states.Cooldowns)
+        {
+            uint remaining = (uint)Math.Min(uint.MaxValue, (cooldown.Ready - now + 999) / 1000);
+            deliveries.Add(new(player, new SkillCooldown(true, checked((ushort)cooldown.Group), remaining, remaining)));
+        }
+    }
 
     private void PollNaturalRecovery(OnlinePlayer peer, IReadOnlyCollection<OnlinePlayer> peers,
         double now, double sight, List<WorldDelivery> deliveries)
@@ -224,7 +323,8 @@ public sealed partial class OnlineCombat
             peer.RecoverySecond = second;
             return;
         }
-        if (ReadPlayerSave(peer) is not { } save) return;
+        if (ReadPlayerState(peer) is not { } snapshot) return;
+        var save = snapshot.Save;
         var attributes = PlayerAttributes.Read(save);
         if (!attributes.ContainsKey(4) || !attributes.ContainsKey(5) || !attributes.ContainsKey(6) || !attributes.ContainsKey(PlayerAttributeIds.Career))
         {
@@ -234,7 +334,7 @@ public sealed partial class OnlineCombat
         var recovered = NaturalRecovery.Apply(save, (ushort)peer.AutoId, previous, second, onlineSkills!.Recovery, peer.InFight);
         if (recovered.Changes.Count > 0)
         {
-            WritePlayerSave(peer, recovered.Save);
+            WritePlayerSave(snapshot, recovered.Save);
             peer.CombatHealth = recovered.Changes.GetValueOrDefault(PlayerAttributeIds.Health, peer.CombatHealth);
             peer.CombatMana = recovered.Changes.GetValueOrDefault(PlayerAttributeIds.Mana, peer.CombatMana);
             peer.Stamina = recovered.Changes.GetValueOrDefault(10, peer.Stamina);
@@ -255,11 +355,11 @@ public sealed partial class OnlineCombat
         bool fighting = peer.InFight;
         peer.RageClock.Poll(now, actor, peer.Appearance.Career, fighting, double.NegativeInfinity, amount =>
         {
-            if (ReadPlayerSave(peer) is not { } save) return true;
-            if (RageChange.Apply(save, actor, amount, 2) is not { } change) return false;
+            if (ReadPlayerState(peer) is not { } snapshot) return true;
+            if (RageChange.Apply(snapshot.Save, actor, amount, 2) is not { } change) return false;
             if (change.Attribute != null)
             {
-                WritePlayerSave(peer, change.Save);
+                WritePlayerSave(snapshot, change.Save);
                 deliveries.Add(new(peer, change.Attribute));
             }
             if (change.Broadcast is { } ratio)
@@ -269,11 +369,11 @@ public sealed partial class OnlineCombat
         });
     }
 
-    private byte[]? ReadPlayerSave(OnlinePlayer session) =>
-        controlPlane.ReadSave(session.CharacterId.ToString());
+    private CharacterSnapshot? ReadPlayerState(OnlinePlayer player) =>
+        controlPlane.ReadCharacter(player.AccountId, player.CharacterId);
 
-    private void WritePlayerSave(OnlinePlayer session, byte[] updated)
-    {
-        controlPlane.WriteSave(session.CharacterId.ToString(), updated);
-    }
+    private byte[]? ReadPlayerSave(OnlinePlayer player) => ReadPlayerState(player)?.Save;
+
+    private void WritePlayerSave(CharacterSnapshot previous, byte[] updated) =>
+        controlPlane.UpdateCharacter(previous, updated);
 }

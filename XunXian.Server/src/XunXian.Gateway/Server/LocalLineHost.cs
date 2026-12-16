@@ -22,15 +22,19 @@ public sealed class LocalLineHost : IDisposable
     private readonly Dictionary<IPEndPoint, Peer> peers = [];
     private readonly UdpClient socket;
     private readonly ushort world;
+    private readonly LineTickets? tickets;
+    private readonly byte? line;
     private readonly CancellationTokenSource stop = new();
     private readonly Task loop;
     private static int nextId = 65535;
     public int Port { get; }
 
-    public LocalLineHost(int port, int worldPort)
+    public LocalLineHost(int port, int worldPort, LineTickets? tickets = null, byte? line = null)
     {
         if (port % 4 != 0 || worldPort is < 1 or > 65535) throw new ArgumentException("Invalid local line ports");
         world = (ushort)worldPort;
+        this.tickets = tickets;
+        this.line = line;
         socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
         Port = ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
         loop = Run(stop.Token);
@@ -40,7 +44,8 @@ public sealed class LocalLineHost : IDisposable
 
     private void Route(IPEndPoint endpoint, Peer peer)
     {
-        var ticket = new LineTicket((uint)Interlocked.Increment(ref nextId), IPAddress.Loopback, world);
+        var ticket = tickets?.Issue(endpoint.Address, world, line, Environment.TickCount64)
+            ?? new LineTicket((uint)Interlocked.Increment(ref nextId), IPAddress.Loopback, world);
         Send(endpoint, LineProtocol.EncodeData(default, 1, peer.Tx.Transform(LineProtocol.EncodeTicket(ticket))));
         peer.TicketAt = long.MaxValue;
         Console.WriteLine($"LINE {Port} routed to {world}");

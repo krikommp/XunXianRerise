@@ -8,7 +8,6 @@ public sealed record GmsCharacterPreview(ulong CharacterId, CharacterSaveSnapsho
 public sealed record GmsCreateCharacterResult(bool Success) : ServerMessage;
 public sealed record GmsSelectLineResult(bool Success) : ServerMessage;
 public sealed record GmsStartVerification(int TransactionId) : ServerMessage;
-public sealed record GmsEndGameReply(bool Ok) : ServerMessage;
 public sealed record PrivateChatDelivery(string Sender, string Text, int Vip = 0) : ServerMessage;
 
 public static partial class NativeAppCodecs

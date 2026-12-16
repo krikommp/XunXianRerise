@@ -32,6 +32,7 @@ static class M6EndToEndGatewayTests
             GatewayCharacters.Seed(plane, "m6hero2", 201002);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene"), new SceneTemplate(1, 1, 30), 1);
             var server = new NativeGatewayServer(plane, scene);
+            server.Handlers.Game.Quests.Rules = new([new(501)]);
             GatewayCharacters.Learn(plane, 201001, 2045);
             server.Handlers.Combat.ConfigureSkills(new GatewaySkillFixture());
 

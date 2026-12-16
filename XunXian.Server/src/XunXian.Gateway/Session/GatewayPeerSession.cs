@@ -1,5 +1,6 @@
 using System.Net;
 using Server;
+using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Transport;
 
 namespace XunXian.Gateway.Session;
@@ -12,11 +13,27 @@ public enum PeerHandshakeState
     Closed = 3,
 }
 
-public sealed class GatewayPeerSession : OnlinePlayer
+public sealed class GatewayPeerSession
 {
+    public OnlinePlayer Player { get; internal set; } = new();
+    internal long WorldEpoch { get; set; }
+    internal bool Replaced { get; set; }
+    public bool InWorld => !Replaced && Player.InWorld && (WorldEpoch == 0 || WorldEpoch == Player.SessionEpoch);
+    public ulong CharacterId { get => Player.CharacterId; set => Player.CharacterId = value; }
+    public ulong AccountId { get => Player.AccountId; set => Player.AccountId = value; }
+    public int GzsIndex { get => Player.GzsIndex; set => Player.GzsIndex = value; }
+    public int SceneId => Player.SceneId;
+    public int AutoId => Player.AutoId;
+    public Vec3F Position => Player.Position;
+    public ulong AreaId => Player.AreaId;
+    public string CharacterName { get => Player.CharacterName; set => Player.CharacterName = value; }
+    public int CombatHealth => Player.CombatHealth;
+    public GroundMotion? Walk => Player.Walk;
+    public IReadOnlySet<int> VisibleNpcs => Player.VisibleNpcs;
+    public bool SharesScene(GatewayPeerSession other) => Player.SharesScene(other.Player);
     public int PeerSlot { get; }
     public int ClientId { get; set; }
-    public bool OriginalClient { get => UsesNativeWorldFeatures; set => UsesNativeWorldFeatures = value; }
+    public bool OriginalClient { get; set; }
     public IPEndPoint? RemoteEndPoint { get; set; }
     public PeerHandshakeState HandshakeState { get; set; } = PeerHandshakeState.AwaitHello;
     public byte[]? SharedKey { get; set; }
@@ -27,6 +44,7 @@ public sealed class GatewayPeerSession : OnlinePlayer
     public bool LoggedIn { get; set; }
     public ulong? SelectedCharacterId { get; set; }
     public byte? SelectedLineIndex { get; set; }
+    public byte? RoutedLine { get; init; }
 
     public SafeReceiver Channel0 { get; }
     public SafeReceiver Channel1 { get; }

@@ -12,10 +12,25 @@ public class OnlinePlayer
 
     public string CharacterName { get; set; } = "";
     public bool UsesNativeWorldFeatures { get; set; } = true;
-    internal OnlineCombat.OnlineCast? OnlineCast { get; set; }
-    internal OnlineCombat.SkillApproach? SkillApproach { get; set; }
+    private OnlineCombat.OnlineCast? onlineCast;
+    private OnlineCombat.SkillApproach? skillApproach;
+    internal OnlineCombat.OnlineCast? OnlineCast
+    {
+        get => onlineCast;
+        set { onlineCast?.Selection.Dispose(); onlineCast = value; }
+    }
+    internal OnlineCombat.SkillApproach? SkillApproach
+    {
+        get => skillApproach;
+        set { skillApproach?.Selection.Dispose(); skillApproach = value; }
+    }
     internal List<OnlineCombat.ProjectileImpact> SkillProjectiles { get; } = [];
     internal Dictionary<ushort, OnlineCombat.PeriodicRage> SkillRageStates { get; } = [];
+    internal void ClearSkillProjectiles()
+    {
+        foreach (var projectile in SkillProjectiles) projectile.Selection.Dispose();
+        SkillProjectiles.Clear();
+    }
     public byte MoveMethod { get; set; } = 1;
     public bool InFight { get; set; }
     public int? RecoverySecond { get; set; }
@@ -32,12 +47,13 @@ public class OnlinePlayer
     public int Stamina { get; set; }
     public int MaxStamina { get; set; }
     public ushort DeadAreaId { get; set; }
-    public long LastCombatMs { get; set; }
+    public long LastCombatMs { get; set; } = -2000;
     public ushort OpenLootTargetId { get; set; }
     public Dictionary<ushort, (ushort Group, double ExpiresAt)> ActiveStates { get; } = [];
 
     public ulong AccountId { get; set; }
     public ulong CharacterId { get; set; }
+    public long SessionEpoch { get; internal set; }
     public int SceneId { get; set; }
     public int GzsIndex { get; set; }
     public int AutoId { get; set; }
@@ -102,11 +118,12 @@ public class OnlinePlayer
         SceneMember = member;
     }
 
-    public void Transfer(SavedScene? destination, ushort sceneId, Vec3F point, byte[] current, Action<byte[]> persist)
+    public void Transfer(SavedScene? destination, ushort sceneId, Vec3F point, byte[] current, Action<byte[]> persist,
+        byte? targetLine = null)
     {
         var next = new OnlinePlayer
         {
-            SceneId = sceneId, GzsIndex = GzsIndex, CharacterId = CharacterId, AccountId = AccountId, Position = point
+            SceneId = sceneId, GzsIndex = targetLine ?? GzsIndex, CharacterId = CharacterId, AccountId = AccountId, Position = point
         };
         var blob = next.LocatedSave(current);
         if (destination != ActiveScene)
@@ -130,6 +147,7 @@ public class OnlinePlayer
         StopWalk();
         Position = point;
         SceneId = sceneId;
+        GzsIndex = next.GzsIndex;
     }
 
     public int TakeDamage(int damage, ushort area, byte[] save, Action<byte[]> persist)
@@ -208,12 +226,10 @@ public class OnlinePlayer
         var doc = SaveDocument.Parse(blob);
         var attrs = PlayerAttributes.Read(doc);
         if (doc.Scalar(7) is byte[] nameBytes && nameBytes.Length > 0) CharacterName = Gbk.GetString(nameBytes);
-        if (doc.Scalar(28) is ushort sid && sid > 0) SceneId = sid;
-        if (doc.Scalar(36) is byte gzs && gzs > 0) GzsIndex = gzs;
-        float px = doc.Scalar(1) is float fx ? fx : Position.X;
-        float py = doc.Scalar(2) is float fy ? fy : Position.Y;
-        float pz = doc.Scalar(3) is float fz ? fz : Position.Z;
-        Position = new Vec3F(px, py, pz);
+        var location = SavedLocation.Read(doc);
+        if (location.Scene is ushort sid && sid > 0) SceneId = sid;
+        if (location.Line is byte gzs && gzs > 0) GzsIndex = gzs;
+        Position = new Vec3F(location.X ?? Position.X, location.Y ?? Position.Y, location.Z ?? Position.Z);
 
         int model = attrs.GetValueOrDefault(PlayerAttributeIds.Model, Appearance.Model);
         int level = attrs.GetValueOrDefault(PlayerAttributeIds.Level, Appearance.Level);

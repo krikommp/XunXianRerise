@@ -60,7 +60,7 @@ internal sealed class OnlineMovement
                 if (session.OnlineCast is { } cast && OnlineSkillRules.IsMeleeBasic(cast.Skill))
                 {
                     session.OnlineCast = null;
-                    session.SkillProjectiles.Clear();
+                    session.ClearSkillProjectiles();
                     var stop = new SkillStop((ushort)session.AutoId, session.Yaw, cast.Seed);
                     foreach (var viewer in allPeers.Where(viewer => viewer.InWorld && viewer.SharesScene(session) &&
                         Vec3F.DistanceXZ(viewer.Position, session.Position) <= sightRadius))
