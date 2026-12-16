@@ -10,10 +10,12 @@ namespace XunXian.Gateway.Handlers;
 public sealed class WorldMovementHandler
 {
     private readonly GatewaySightSync sightSync;
+    private readonly CombatPacketHandler combat;
 
-    public WorldMovementHandler(GatewaySightSync sightSync)
+    public WorldMovementHandler(GatewaySightSync sightSync, CombatPacketHandler combat)
     {
         this.sightSync = sightSync;
+        this.combat = combat;
     }
 
     public IReadOnlyList<OutboundDelivery> HandleMove(
@@ -26,6 +28,12 @@ public sealed class WorldMovementHandler
         var task = NativeAppCodecs.DecodeWorldTask(body);
         if (!session.InWorld || session.CombatHealth <= 0) return [];
         var previous = session.Position;
+        if (task.Task == 0 && session.Walk != null)
+        {
+            session.StopWalk();
+            BroadcastStop(session, allPeers, deliveries);
+            return deliveries;
+        }
         if (task.Task == 0 && session.SkillApproach != null)
         {
             session.SkillApproach = null;
@@ -54,11 +62,9 @@ public sealed class WorldMovementHandler
             if (!float.IsFinite(task.X) || !float.IsFinite(task.Y) || !float.IsFinite(task.Z)) return [];
             if (session.Navigation is { } navigation)
             {
-                float heightHint = task.Y == 0 ? session.Position.Y : task.Y;
-                var placement = navigation.ResolveEntry(new RefreshMarker("movement", task.X, heightHint, task.Z, "0"));
-                if (placement == null || (task.Y == 0 && heightHint != 0 && placement.Height == 0)) return deliveries;
-                position = new Vec3F((float)placement.Point.X, (float)placement.Height, (float)placement.Point.Z);
-                area = placement.NavigationId;
+                if (combat.Rules == null) return [];
+                float speed = combat.Rules.GroundSpeed(session.Appearance.Model, session.InFight ? 38 : session.MoveMethod == 1 ? 23 : 22);
+                if (!session.BeginWalk(position, speed, Environment.TickCount64 / 1000d)) return [];
             }
             bool interruptedApproach = session.SkillApproach != null;
             session.SkillApproach = null;
@@ -74,6 +80,19 @@ public sealed class WorldMovementHandler
                         Vec3F.DistanceXZ(viewer.Position, session.Position) <= sightRadius))
                         deliveries.Add(new(viewer, 0, stop));
                 }
+            }
+            if (session.Walk is {} motion)
+            {
+                var id = (ushort)session.AutoId;
+                var facingPacket = GatewayWorldEntry.EncodeFacing(id, session.Yaw);
+                var route = GatewayWorldEntry.EncodeGroundMove(id, 1, motion.Destination, session.DestinationArea, motion.Speed);
+                foreach (var viewer in allPeers.Where(p => p.InWorld && p.SharesScene(session) &&
+                    (p == session ? !task.Predicted : sightSync.Sees(p.CharacterId, id))))
+                {
+                    if (viewer != session) deliveries.Add(new(viewer, 0, facingPacket));
+                    deliveries.Add(new(viewer, 0, route));
+                }
+                return deliveries;
             }
             if (interruptedApproach)
             {
@@ -99,6 +118,25 @@ public sealed class WorldMovementHandler
         return deliveries;
     }
 
+
+    private void BroadcastStop(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers,
+        List<OutboundDelivery> deliveries)
+    {
+        var packet = GatewayWorldEntry.EncodeGroundMove((ushort)peer.AutoId, 8, peer.Position, peer.AreaId, 0);
+        foreach (var viewer in peers.Where(p => p.InWorld && p.SharesScene(peer) &&
+            (p == peer || sightSync.Sees(p.CharacterId, peer.AutoId)))) deliveries.Add(new(viewer, 0, packet));
+    }
+
+    public void Advance(IReadOnlyCollection<GatewayPeerSession> peers, double now, double sight, List<OutboundDelivery> deliveries)
+    {
+        foreach (var peer in peers.Where(p => p.InWorld && p.Walk != null))
+        {
+            if (peer.CombatHealth <= 0) peer.StopWalk();
+            else if (!peer.AdvanceWalk(now)) continue;
+            SyncSightForMove(peer, peers, sight, deliveries);
+            if (peer.Walk == null) BroadcastStop(peer, peers, deliveries);
+        }
+    }
 
     public IReadOnlyList<OutboundDelivery> HandleMoveMethod(GatewayPeerSession session, byte method,
         IReadOnlyCollection<GatewayPeerSession> allPeers, double sightRadius)
@@ -140,6 +178,9 @@ public sealed class WorldMovementHandler
                     {
                         deliveries.Add(new OutboundDelivery(peer, 0, GatewayWorldEntry.EncodeCharacterCreateFollowup((ushort)enteredPeer.AutoId)));
                     }
+                    if (enteredPeer.Walk is {} motion)
+                        deliveries.Add(new(peer, 0, GatewayWorldEntry.EncodeGroundMove((ushort)enteredPeer.AutoId,
+                            1, motion.Destination, enteredPeer.DestinationArea, motion.Speed)));
                 }
             }
             foreach (int leftAutoId in diff.LeftPlayers)

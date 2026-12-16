@@ -33,11 +33,21 @@ public sealed class GatewayPacketHandlers
         FieldCombatEngine? fieldEngine = null,
         ItemUseRuntime? itemUseRuntime = null)
     {
-        movement = new WorldMovementHandler(sightSync ?? new GatewaySightSync());
         Combat = new CombatPacketHandler(fieldEngine, controlPlane);
+        movement = new WorldMovementHandler(sightSync ?? new GatewaySightSync(), Combat);
         lobby = new LobbyPacketHandler(controlPlane, Combat, scene, movement, sceneResolver, clientSyncAttributeIds, tableRowLookup);
         InventoryQuest = new InventoryQuestHandler(scene, controlPlane, tableRowLookup, itemUseRuntime);
         Social = new SocialPacketHandler();
+    }
+
+    public IReadOnlyList<OutboundDelivery> Tick(IReadOnlyCollection<GatewayPeerSession> peers, double now, double sight)
+    {
+        var deliveries = new List<OutboundDelivery>();
+        movement.Advance(peers, now, sight, deliveries);
+        var approaches = peers.Where(p => p.InWorld && p.SkillApproach != null).ToArray();
+        deliveries.AddRange(Combat.TickWorldCombat(peers, now, sight));
+        foreach (var peer in approaches) movement.SyncSightForMove(peer, peers, sight, deliveries);
+        return deliveries;
     }
 
     public IReadOnlyList<OutboundDelivery> DispatchChannel(

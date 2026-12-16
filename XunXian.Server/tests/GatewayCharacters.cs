@@ -46,7 +46,7 @@ sealed class GatewaySkillFixture : IOnlineSkillRules
             _ => throw new InvalidDataException()
         };
     public float ActorRadius(int template) => 0;
-    public float GroundSpeed(int template, int column) => throw new NotSupportedException();
+    public float GroundSpeed(int template, int column) => .2f;
     public bool HasWeapons(byte[] save, int flags) => flags == 0;
     public int NpcPhysicalDamage(int power, int level, CastContact hit, byte[] target) => (int)hit.Flat;
     public int PhysicalDamage(byte[] source, CastContact hit, int? template, byte[]? target, IEnumerable<ushort> activeGroups) => (int)hit.Flat;

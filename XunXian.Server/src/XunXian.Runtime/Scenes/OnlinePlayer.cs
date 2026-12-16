@@ -17,6 +17,37 @@ public class OnlinePlayer
     public SavedScene? ActiveScene { get; private set; }
     public SceneMember? SceneMember { get; private set; }
 
+    public GroundMotion? Walk { get; private set; }
+    public ulong DestinationArea { get; private set; }
+
+    public bool BeginWalk(Vec3F requested, float speed, double now)
+    {
+        if (Navigation == null || !float.IsFinite(speed) || speed <= 0) return false;
+        var origin = Navigation.ResolveEntry(new RefreshMarker("walk", Position.X, Position.Y, Position.Z, "0"));
+        if (origin == null || Navigation.Resolver.GroundSegment(origin, new(requested.X, requested.Z)) is not {} end)
+            return false;
+        var destination = WorldMaps.Position(end);
+        if (Vec3F.DistanceXZ(Position, destination) > 0)
+            Yaw = (ushort)SkillMotionMath.WorldHeading(Position, destination);
+        DestinationArea = end.NavigationId;
+        Walk = new(Position, destination, speed, GroundMotion.UpdateCount(now, AutoId));
+        return true;
+    }
+
+    public bool AdvanceWalk(double now)
+    {
+        if (Walk?.Advance(now, AutoId) is not {} point) return false;
+        if (Navigation?.ResolveEntry(new RefreshMarker("walk", point.X, point.Y, point.Z, "0")) is {} placement)
+        {
+            MoveTo(WorldMaps.Position(placement), placement.NavigationId);
+            if (point != Walk.Destination) return true;
+        }
+        Walk = null;
+        return true;
+    }
+
+    public void StopWalk() => Walk = null;
+
     public bool SharesScene(OnlinePlayer other) => SceneId == other.SceneId && GzsIndex == other.GzsIndex;
 
     public void Join(SavedScene? scene, byte[] save)
@@ -64,12 +95,14 @@ public class OnlinePlayer
             ActiveScene = next.ActiveScene;
             SceneMember = next.SceneMember;
         }
+        StopWalk();
         Position = point;
         SceneId = sceneId;
     }
 
     public void Detach()
     {
+        StopWalk();
         if (SceneMember != null) ActiveScene!.Leave(SceneMember);
         SceneMember = null;
         ActiveScene = null;

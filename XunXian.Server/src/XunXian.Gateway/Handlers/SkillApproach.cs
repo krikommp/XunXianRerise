@@ -27,6 +27,7 @@ public sealed partial class CombatPacketHandler
         if (!float.IsFinite(speed) || speed <= 0) return null;
 
         var motion = new GroundMotion(start, end, speed, GroundMotion.UpdateCount(now, peer.AutoId));
+        peer.StopWalk();
         peer.SkillApproach = new(request, target, motion, destination, sight);
         ushort actor = (ushort)peer.AutoId;
         var deliveries = new List<OutboundDelivery>

@@ -123,7 +123,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                             EnqueueDeliveries(noticeDeliveries, toSend);
                         }
                     }
-                    var combatDeliveries = Server.Handlers.Combat.TickWorldCombat(
+                    var combatDeliveries = Server.Handlers.Tick(
                         Server.Sessions.Values.ToArray(),
                         nowMs / 1000.0, SightRadius);
                     EnqueueDeliveries(combatDeliveries, toSend);

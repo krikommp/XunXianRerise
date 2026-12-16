@@ -28,6 +28,7 @@ public sealed partial class CombatPacketHandler
     internal sealed record PeriodicRage(ushort Group, double Next, double End, int Interval, int Amount);
     private IOnlineSkillRules? onlineSkills;
 
+    internal IOnlineSkillRules? Rules => onlineSkills;
     public void ConfigureSkills(IOnlineSkillRules rules) => onlineSkills = rules;
 
     private static void TraceNpcCreate(GatewayPeerSession peer, OnlineNpc npc, byte[] packet)
@@ -129,6 +130,7 @@ public sealed partial class CombatPacketHandler
         {
             outgoingTarget = actor;
         }
+        peer.StopWalk();
         peer.OnlineCast = new(new TimedSkillCast(program, start), peer.SceneId, request.SkillId, sight,
             program.RequiresTarget ? target : null, seed);
         var packet = GatewayWorldEntry.EncodeSkillStart(actor, request.SkillId, outgoingTarget, 0, seed,

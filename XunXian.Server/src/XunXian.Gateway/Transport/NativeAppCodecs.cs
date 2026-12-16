@@ -25,7 +25,7 @@ public sealed record GmsSelectCharReply(byte ResultCode, long CharacterId);
 
 public sealed record GmsStartResult(byte ResultCode, ushort? QueueSize);
 
-public sealed record WorldTaskCommand(byte Task, ushort WPara, float X, float Y, float Z, ulong AreaId);
+public sealed record WorldTaskCommand(byte Task, ushort WPara, float X, float Y, float Z, ulong AreaId, bool Predicted = false);
 
 public sealed record WorldSkillTaskCommand(
     ushort SkillId,
@@ -456,7 +456,7 @@ public static partial class NativeAppCodecs
             BinaryPrimitives.ReadSingleLittleEndian(body.Slice(8, 4)),
             BinaryPrimitives.ReadSingleLittleEndian(body.Slice(12, 4)),
             BinaryPrimitives.ReadSingleLittleEndian(body.Slice(16, 4)),
-            BinaryPrimitives.ReadUInt64LittleEndian(body.Slice(20, 8)));
+            BinaryPrimitives.ReadUInt64LittleEndian(body.Slice(20, 8)), body[4] != 0);
     }
 
     public static WorldSkillTaskCommand DecodeWorldSkillTask(ReadOnlySpan<byte> body)

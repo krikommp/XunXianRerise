@@ -115,6 +115,44 @@ static class OnlineWorldTests
         Check.Equal(0, world.Collect(player, npc.ObjectId, save, _ => throw new Exception("duplicate"), 4).Length);
     }
 
+    [Test]
+    static void original_motion_broadcasts_and_reenters_sight_on_ground()
+    {
+        var server = new NativeGatewayServer();
+        var combat = server.Handlers.Combat;
+        combat.World.Maps = new FieldMapFixture();
+        combat.ConfigureSkills(new GatewaySkillFixture());
+        var nav = combat.World.Enter(1, 1)!;
+        var npc = combat.World.Npcs.Single();
+        var peers = new[] { 1, 2 }.Select(i => new GatewayPeerSession(i)
+        {
+            CharacterId = (ulong)i, AutoId = combat.World.Allocate(), InWorld = true, OriginalClient = true,
+            HandshakeState = PeerHandshakeState.Established, SceneId = 1, GzsIndex = 1, Navigation = nav,
+            Position = npc.Position, AreaId = npc.NavId, CharacterName = $"hero{i}", CombatHealth = 100
+        }).ToArray();
+        double now = Environment.TickCount64 / 1000d;
+        server.Handlers.Tick(peers, now, 5);
+        var a = peers[0];
+        var b = peers[1];
+        var route = NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs,
+            NativeAppCodecs.EncodeWorldMove(20, 0, 10, npc.NavId));
+        var move = server.Handlers.DispatchChannel(a, 0, route, peers, 5);
+        Check.True(move.Any(d => d.Target == a && d.Payload[1] == 0x81));
+        server.Handlers.Tick(peers, now + 1, 5);
+        Check.True(a.Position.X > 10 && a.Position.X < 20);
+        server.Handlers.Tick(peers, now + 3, 5);
+        Check.Equal(new Vec3F(20, 70, 10), a.Position);
+        Check.True(!npc.Observers.Contains(a.AutoId) && npc.Observers.Contains(b.AutoId));
+        var back = NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs,
+            NativeAppCodecs.EncodeWorldMove(10, 0, 10, npc.NavId));
+        server.Handlers.DispatchChannel(a, 0, back, peers, 5);
+        var entered = server.Handlers.Tick(peers, now + 4, 5);
+        Check.True(entered.Any(d => d.Target == b && d.Payload[1] == 0xB4));
+        Check.True(server.SightSync.Sees(a.CharacterId, b.AutoId) && server.SightSync.Sees(b.CharacterId, a.AutoId));
+        Check.Equal(2, npc.Observers.Count);
+        Check.True(a.Walk == null);
+    }
+
     internal static void Verify(string root)
     {
         var opts = GatewayRunner.ParseOptions(["--dpk", Environment.GetEnvironmentVariable("XX_MAIN_ROOT")!,
