@@ -63,26 +63,34 @@ public sealed class GatewayPacketHandlers
     internal IReadOnlyList<OutboundDelivery> Dispatch(GatewayPeerSession session, IClientRequest? request,
         IReadOnlyCollection<GatewayPeerSession> allPeers, double sightRadius)
     {
-        return request switch
+        try
         {
-            ILobbyRequest lobbyRequest => lobby.HandleGmsMessage(session, lobbyRequest, allPeers, sightRadius),
-            PrivateChatMessage chat => Social.HandlePrivateChat(session, chat, allPeers),
-            SelectTarget target => Combat.HandleTargetSelection(session, target.TargetId, allPeers, sightRadius),
-            ChangeMoveMethod move => movement.HandleMoveMethod(session, move.Method, allPeers, sightRadius),
-            WorldSkillTaskCommand skill => Combat.HandleSkillCast(session, skill, allPeers, sightRadius),
-            WorldTaskCommand task => Move(task),
-            OpenLoot loot => Combat.HandleLootInteract(session, loot.TargetId),
-            TakeAllLoot => Combat.HandleLootTakeAll(session),
-            ReviveAtPortal => Revive(),
-            CancelState cancel => Combat.HandleCancelState(session, cancel.Serial),
-            MoveItem item => InventoryQuest.HandleMoveOrEquip(session, item.Source, item.Destination, allPeers, sightRadius),
-            ToggleAvatar avatar => InventoryQuest.HandleAvatarToggle(session, avatar.FlagIndex, allPeers, sightRadius),
-            UseItem item => InventoryQuest.HandleItemUse(session, item.Position),
-            AcceptQuest quest => InventoryQuest.HandleQuestAccept(session, quest.QuestId),
-            CompleteQuest quest => InventoryQuest.HandleQuestComplete(session, quest.QuestId),
-            ReturnToSelection => lobby.HandleReturnToSelection(session, allPeers),
-            _ => []
-        };
+            return request switch
+            {
+                ILobbyRequest lobbyRequest => lobby.HandleGmsMessage(session, lobbyRequest, allPeers, sightRadius),
+                PrivateChatMessage chat => Social.HandlePrivateChat(session, chat, allPeers),
+                SelectTarget target => Combat.HandleTargetSelection(session, target.TargetId, allPeers, sightRadius),
+                ChangeMoveMethod move => movement.HandleMoveMethod(session, move.Method, allPeers, sightRadius),
+                WorldSkillTaskCommand skill => Combat.HandleSkillCast(session, skill, allPeers, sightRadius),
+                WorldTaskCommand task => Move(task),
+                OpenLoot loot => Combat.HandleLootInteract(session, loot.TargetId),
+                TakeAllLoot => Combat.HandleLootTakeAll(session),
+                ReviveAtPortal => Revive(),
+                CancelState cancel => Combat.HandleCancelState(session, cancel.Serial),
+                MoveItem item => InventoryQuest.HandleMoveOrEquip(session, item.Source, item.Destination, allPeers, sightRadius),
+                ToggleAvatar avatar => InventoryQuest.HandleAvatarToggle(session, avatar.FlagIndex, allPeers, sightRadius),
+                UseItem item => InventoryQuest.HandleItemUse(session, item.Position),
+                AcceptQuest quest => InventoryQuest.HandleQuestAccept(session, quest.QuestId),
+                CompleteQuest quest => InventoryQuest.HandleQuestComplete(session, quest.QuestId),
+                ReturnToSelection => lobby.HandleReturnToSelection(session, allPeers),
+                _ => []
+            };
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            Console.Error.WriteLine($"GATEWAY {request?.GetType().Name} failed for slot {session.PeerSlot}: {error.Message}");
+            return request is UseItem item ? [new(session, 0, new InventoryUnlock(item.Position))] : [];
+        }
 
         IReadOnlyList<OutboundDelivery> Move(WorldTaskCommand task)
         {

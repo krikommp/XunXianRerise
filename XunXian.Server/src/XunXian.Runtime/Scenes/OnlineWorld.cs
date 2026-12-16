@@ -91,16 +91,25 @@ public sealed class OnlineWorld
         return new(actor, scene, line, npc);
     }
 
-    public void Defeat(OnlineNpc npc, double now, OnlinePlayer? winner = null, byte[]? save = null)
+    public void Defeat(OnlineNpc npc, double now, OnlinePlayer? winner = null, Func<byte[]?>? readSave = null)
     {
         var objects = instances[(npc.SceneId, npc.Line)].Objects;
-        var items = winner != null && save != null && Maps!.WithinLootRange(npc, winner, save, true)
-            ? Maps.Roll(npc.TemplateId) : [];
+        LootItem[] items = [];
+        try
+        {
+            if (winner != null && readSave?.Invoke() is { } save && Maps!.WithinLootRange(npc, winner, save, true))
+                items = Maps.Roll(npc.TemplateId);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or KeyNotFoundException or ArgumentException or OverflowException)
+        {
+            Console.Error.WriteLine($"Loot generation failed in scene {npc.SceneId} line {npc.Line} for NPC {npc.ObjectId} template {npc.TemplateId}: {error}");
+        }
         if (!objects.RegisterDeath(npc.Spawn.Id, now, items.Length > 0 ? NpcRemains.Loot : NpcRemains.Empty, Maps!.Lifetime)) return;
         npc.Actor.Health = 0;
         npc.Actor.DeadUntil = now + npc.RespawnSeconds;
         npc.Actor.ThreatTargets.Clear();
-        npc.Owner = winner?.CharacterId;
+        npc.Owner = items.Length > 0 ? winner?.CharacterId : null;
         npc.Drops = items;
     }
 

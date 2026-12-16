@@ -4,7 +4,8 @@ using System.Security.Cryptography;
 
 namespace XunXian.Gateway.Transport;
 
-public sealed class WireException(string message) : InvalidOperationException(message);
+public class WireException(string message) : InvalidOperationException(message);
+internal sealed class SafeSendWindowFullException() : WireException("send window full");
 
 public readonly record struct NativeFrameHeader(byte Kind, int PeerSlot, int Channel);
 public readonly record struct ReasonControlFrame(int PeerSlot, uint Reason);

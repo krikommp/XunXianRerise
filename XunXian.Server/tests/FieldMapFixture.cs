@@ -4,7 +4,7 @@ using XunXian.Runtime.Combat;
 
 namespace Server;
 
-sealed class FieldMapFixture : IWorldMaps
+sealed class FieldMapFixture(Func<int, LootItem[]>? roll = null) : IWorldMaps
 {
     const ulong Rectangle = (1UL << 63) | (1UL << 61) | (1UL << 54);
     public bool Available(int scene) => scene == 1;
@@ -36,7 +36,7 @@ sealed class FieldMapFixture : IWorldMaps
 
     public SentryProfile Profile(NpcDefinition npc) => new(npc.Template, npc.Level, 25, 15, 20, [new(0, 30, [6010])], [], new Dictionary<int, int>());
     public NpcLifetime Lifetime => new(.5f, 1.5f);
-    public LootItem[] Roll(int template) => [new(LootItem.Money, 10)];
+    public LootItem[] Roll(int template) => roll == null ? [new(LootItem.Money, 10)] : roll(template);
     public bool WithinLootRange(OnlineNpc npc, OnlinePlayer player, byte[] save, bool reward) =>
         Vec3F.DistanceXZ(npc.Position, player.Position) <= 5;
     public LootGrant PrepareLoot(OnlineNpc npc, byte[] save) => new(SavedPlayerState.UpdateAttributes(save,

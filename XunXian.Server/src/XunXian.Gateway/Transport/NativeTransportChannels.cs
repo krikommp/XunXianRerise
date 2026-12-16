@@ -273,7 +273,7 @@ public sealed class SafeSender
         if (plaintext.IsEmpty) throw new WireException("empty application payload");
         int count = (plaintext.Length + NativeTransport.MaxFragmentPayload - 1) / NativeTransport.MaxFragmentPayload;
         if (count + NativeTransport.SeqDistance(NextSequence, Base) > Window)
-            throw new WireException("send window full");
+            throw new SafeSendWindowFullException();
 
         var result = new byte[count][];
         for (int index = 0; index < count; index++)

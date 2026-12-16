@@ -188,7 +188,7 @@ public sealed partial class CombatPacketHandler
         var winner = viewers.FirstOrDefault(v => v.AutoId == npc.Actor.FirstAttackerId)
             ?? viewers.OrderByDescending(v => npc.Actor.ThreatTargets.GetValueOrDefault(v.AutoId))
                 .FirstOrDefault(v => npc.Actor.ThreatTargets.ContainsKey(v.AutoId));
-        World.Defeat(npc, nowSec, winner, winner == null ? null : ReadPlayerSave(winner));
+        World.Defeat(npc, nowSec, winner, winner == null ? null : () => ReadPlayerSave(winner));
 
         var fightOff = new FightStatus((ushort)npc.ObjectId, false);
         var untarget = new TargetSelection((ushort)npc.ObjectId, 0);

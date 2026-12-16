@@ -124,6 +124,30 @@ static class OnlineWorldTests
     }
 
     [Test]
+    static void missing_drop_table_still_removes_and_respawns_npc()
+    {
+        var world = new OnlineWorld
+        {
+            Maps = new FieldMapFixture(_ => throw new FileNotFoundException("table 49 missing", "pool.txt"))
+        };
+        world.Enter(1, 1);
+        var player = new OnlinePlayer { AutoId = world.Allocate(), CharacterId = 3, SceneId = 1, GzsIndex = 1, Position = new(10, 50, 10) };
+        var npc = world.Npcs.Single();
+        world.SyncSight(player, 60);
+        var save = SaveWriter.EncodePlayerSave(3, 1, "owner");
+        world.Defeat(npc, 1, player, () => save);
+        Check.True(!npc.Alive);
+        Check.Equal(0, npc.Drops.Length);
+        Check.True(world.OpenLoot(player, npc.ObjectId, save) == null);
+        world.Tick(2, (_, _) => []);
+        Check.True(npc.CorpseRemoved);
+        world.Tick(4, (_, _) => []);
+        var replacement = world.Npcs.Single();
+        Check.True(replacement.Alive && replacement.ObjectId != npc.ObjectId);
+        Check.Equal(npc.Actor.Generation + 1, replacement.Actor.Generation);
+    }
+
+    [Test]
     static void loot_requires_owner_and_range_and_survives_write_failure()
     {
         var world = new OnlineWorld { Maps = new FieldMapFixture() };
@@ -132,7 +156,7 @@ static class OnlineWorldTests
         var npc = world.Npcs.Single();
         npc.Observers.Add(player.AutoId);
         var save = SaveWriter.EncodePlayerSave(3, 1, "owner");
-        world.Defeat(npc, 1, player, save);
+        world.Defeat(npc, 1, player, () => save);
         player.CharacterId = 2;
         Check.True(world.OpenLoot(player, npc.ObjectId, save) == null);
         player.CharacterId = 3;

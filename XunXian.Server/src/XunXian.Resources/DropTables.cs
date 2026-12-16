@@ -20,8 +20,16 @@ internal sealed class DropTables(ResourceCatalog catalog)
         }
         return rows;
     }
-    private IReadOnlyList<string> Row(int table,int key) => Table(table)[key].SingleOrDefault()?.Cells
-        ?? throw new InvalidDataException($"missing drop row {table}/{key}");
+    private IReadOnlyList<string> Row(int table,int key)
+    {
+        var rows = Table(table)[key].Take(2).ToArray();
+        return rows.Length switch
+        {
+            1 => rows[0].Cells,
+            0 => throw new InvalidDataException($"missing drop row {table}/{key}"),
+            _ => throw new InvalidDataException($"duplicate drop row {table}/{key}")
+        };
+    }
     private static int Number(string value) => KeyIndex.Decimal(value) ?? throw new InvalidDataException("invalid drop number");
     private static int[] Vector(string value) => value.Split('*').Select(Number).ToArray();
     internal DropProfile Profile(int template)
@@ -56,7 +64,8 @@ internal sealed class DropTables(ResourceCatalog catalog)
     {
         if(!Table(56).Contains(template)) return null;
         var row=Row(56,template);
-        var values=Vector(Row(57,Number(row[2]))[2]);
+        var group=Number(row.ElementAtOrDefault(2) ?? throw new InvalidDataException($"short drop row 56/{template}"));
+        var values=Vector(Row(57,group).ElementAtOrDefault(2) ?? throw new InvalidDataException($"short drop row 57/{group}"));
         return Pairs();
         IEnumerable<Derivation> Pairs()
         {

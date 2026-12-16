@@ -24,17 +24,20 @@ public sealed class GatewayApplication : IDisposable
     {
         try
         {
+            ResourceCatalog? catalog = string.IsNullOrWhiteSpace(opts.DpkPath) ? null : ResourceCatalog.Read(opts.DpkPath);
             ItemUseRuntime? items = null;
             if (!string.IsNullOrWhiteSpace(opts.WorldRoot))
             {
                 resources = new WorldResources(opts.WorldRoot, ["mb", "dynamicmb", "script"]);
-                var snapshot = WorldResourceSnapshot.Load(resources);
+                if (catalog == null && resources.Names("mb").Contains(TableReader.IndexFile))
+                    catalog = ResourceCatalog.Read(resources, "mb");
+                var snapshot = WorldResourceSnapshot.Load(resources, mainCatalog: catalog);
                 service = new ResidentSceneService(snapshot);
                 Gameplay = new GameplayRuntime(service);
                 items = new ItemUseRuntime(snapshot, 1);
             }
             scenes = new(opts.SaveDir, (ushort)Math.Clamp(opts.SightRadius, 1, 65535), service);
-            Server = CreateServer(opts, scenes, items);
+            Server = CreateServer(opts, scenes, items, catalog);
         }
         catch
         {
@@ -43,27 +46,18 @@ public sealed class GatewayApplication : IDisposable
         }
     }
 
-    private static NativeGatewayServer CreateServer(GatewayOptions opts, OnlineScenes scenes, ItemUseRuntime? itemUseRuntime)
+    private static NativeGatewayServer CreateServer(GatewayOptions opts, OnlineScenes scenes, ItemUseRuntime? itemUseRuntime,
+        ResourceCatalog? dpkCatalog)
     {
-        string? dpkPath = opts.DpkPath;
-        if (dpkPath == null && opts.WorldRoot != null)
-        {
-            var pack = Path.Combine(opts.WorldRoot, "mb.dpk");
-            var loose = Path.Combine(opts.WorldRoot, "mb");
-            if (File.Exists(pack)) dpkPath = pack;
-            else if (Directory.Exists(loose)) dpkPath = loose;
-        }
-        if (dpkPath == null && (opts.SceneRoot != null || opts.SceneNavigationPath != null))
+        if (dpkCatalog == null && (opts.SceneRoot != null || opts.SceneNavigationPath != null))
             throw new ArgumentException("scene resources require main tables (--dpk or --world)");
-        ResourceCatalog? dpkCatalog = null;
         TableManager? dpkTables = null;
         FieldCombatEngine? fieldCombat = null;
         HashSet<int>? syncAttributeIds = null;
         Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null;
 
-        if (!string.IsNullOrWhiteSpace(dpkPath))
+        if (dpkCatalog != null)
         {
-            dpkCatalog = ResourceCatalog.Read(dpkPath);
             dpkTables = dpkCatalog.OpenTableManager([
                 StarterInventory.BoxTable,
                 KnownTableIds.Item,
@@ -105,7 +99,7 @@ public sealed class GatewayApplication : IDisposable
             string? root = opts.SceneRoot;
             if (opts.SceneNavigationPath != null)
                 root ??= Directory.GetParent(Path.TrimEndingDirectorySeparator(opts.SceneNavigationPath))?.Parent?.FullName;
-            var parent = opts.WorldRoot ?? Path.GetDirectoryName(Path.GetFullPath(dpkPath!));
+            var parent = opts.WorldRoot ?? Path.GetDirectoryName(Path.GetFullPath(opts.DpkPath!));
             if (root == null && parent != null)
                 root = new[] { Path.Combine(parent, "resource", "scn"), Path.Combine(parent, "scn") }
                     .FirstOrDefault(Directory.Exists);

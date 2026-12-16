@@ -1,4 +1,5 @@
 using System.Text;
+using XunXian.Resources.Mount;
 using XunXian.Resources.Tables;
 
 namespace Server;
@@ -30,19 +31,28 @@ public sealed record FieldResult(string Status, IReadOnlyList<FieldSource> Match
 public sealed class ResourceCatalog
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
-    private readonly string root;
-    private readonly DpkDirectory? archive;
-    public string FileName => archive == null ? Path.Combine(root, "index_list.txt") : root;
-    internal byte[] ReadMember(string member) => archive?.Read(member) ?? File.ReadAllBytes(MemberPath(root,member));
+    private readonly Func<string, ResourceBlob> read;
+    private readonly Func<IEnumerable<string>> names;
+    private readonly ResourceBlob index;
+    public string FileName { get; }
+    internal byte[] ReadMember(string member) => ReadBlob(member).Data;
+    internal ResourceBlob ReadBlob(string member)
+    {
+        string path = TableReader.ResourcePath(member);
+        return path == TableReader.IndexFile ? index : read(path);
+    }
+    internal IEnumerable<string> Names() => names();
     public IReadOnlyList<Registration> Rows { get; }
 
-    private ResourceCatalog(string root)
+    private ResourceCatalog(Func<string, ResourceBlob> read, Func<IEnumerable<string>> names)
     {
-        this.root = Path.GetFullPath(root);
+        this.read = read;
+        this.names = names;
+        index = read(TableReader.IndexFile);
+        FileName = index.Location;
         var rows = new List<Registration>();
         // Labels can be legacy-encoded. Decode only the fields used by the registration.
-        if (File.Exists(this.root)) archive = new DpkDirectory(this.root);
-        string[] lines = Encoding.Latin1.GetString(ReadMember("index_list.txt")).Split('\n');
+        string[] lines = Encoding.Latin1.GetString(index.Data).Split('\n');
         for (int i = 1; i < lines.Length; i++)
         {
             string line = lines[i].TrimEnd('\r');
@@ -66,15 +76,40 @@ public sealed class ResourceCatalog
         Rows = rows;
     }
 
-    public static ResourceCatalog Read(string root) => new(root);
+    public static ResourceCatalog Read(string root)
+    {
+        root = Path.GetFullPath(root);
+        if (File.Exists(root))
+        {
+            var archive = new DpkDirectory(root);
+            return new(member => archive.Entries.TryGetValue(member, out int block)
+                ? new(member, "pack", root, archive.ReadBlock(block), block)
+                : throw new FileNotFoundException("missing DPK entry", member), () => archive.Entries.Keys);
+        }
+        return new(member =>
+        {
+            string path = MemberPath(root, member);
+            return new(member, "disk", path, File.ReadAllBytes(path));
+        }, () => Directory.EnumerateFiles(root, "*", new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        }).Select(path => Path.GetRelativePath(root, path).Replace('\\', '/')));
+    }
+
+    public static ResourceCatalog Read(WorldResources resources, string ns) =>
+        new(member => ReadMounted(resources, ns, member), () => resources.Names(ns));
+
+    internal static ResourceBlob ReadMounted(WorldResources resources, string ns, string member)
+    {
+        var mounted = resources.Read(ns, member);
+        return new(member, mounted.Source, mounted.Origin, mounted.Data, mounted.RootBlock);
+    }
 
     public TableManager OpenTableManager(IEnumerable<int>? tableIds = null)
     {
-        var mount = archive != null
-            ? new TableMount(Path.GetDirectoryName(root)!, root)
-            : new TableMount(root);
         var ids = tableIds ?? Rows.Where(r => r.Id.HasValue && r.Status == "ok").Select(r => r.Id!.Value).Distinct();
-        return TableManager.Load(mount.Read, ids);
+        return TableManager.Load(ReadBlob, ids);
     }
 
     internal Registration SingleRegistration(int id)
@@ -162,7 +197,7 @@ public sealed class ResourceCatalog
 
     internal string MemberStatus(string member)
     {
-        try { return (archive?.Contains(member) ?? File.Exists(MemberPath(root, member))) ? "ok" : "missing_file"; }
+        try { ReadBlob(member); return "ok"; }
         catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or UnauthorizedAccessException or NotSupportedException)
         { return Failure(ex); }
     }
