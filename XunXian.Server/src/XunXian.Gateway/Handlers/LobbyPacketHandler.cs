@@ -76,13 +76,13 @@ public sealed class LobbyPacketHandler
                 if (existing != null)
                 {
                     session.Player.Restore(existing, tableRowLookup);
-                    deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(session.CharacterId, new(existing), OriginalClient: true)));
-                    deliveries.Add(new OutboundDelivery(session, 0, new GmsCharInfoReply(0, session.CharacterId)));
                 }
-                else
+                foreach (ulong character in characters.Owned(session.AccountId))
                 {
-                    deliveries.Add(new OutboundDelivery(session, 0, new GmsCharInfoReply(0, 0)));
+                    if (characters.Read(session.AccountId, character) is {} save)
+                        deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(character, new(save), OriginalClient: true)));
                 }
+                deliveries.Add(new OutboundDelivery(session, 0, new GmsCharInfoReply(0, existing == null ? 0 : session.CharacterId)));
                 return deliveries;
             }
             var blob = characters.Read(session.AccountId, session.CharacterId);

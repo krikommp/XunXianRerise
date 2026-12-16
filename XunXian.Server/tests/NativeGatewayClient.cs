@@ -137,7 +137,7 @@ public sealed class NativeGatewayClient : IAsyncDisposable
                 }
                 if (kind == NativeTransport.FrameNoop)
                 {
-                    LastNoopReply = NativeTransportChannels.DecodeNoop(raw, ServerSlot);
+                    LastNoopReply = NativeTransportChannels.DecodeNoop(raw, 0);
                     continue;
                 }
                 if (kind == NativeTransport.FrameAck5)

@@ -1,5 +1,8 @@
 using XunXian.Runtime.ControlPlane;
 using XunXian.Persistence;
+using XunXian.Gateway.Handlers;
+using XunXian.Gateway.Session;
+using XunXian.Gateway.Transport;
 
 namespace Server;
 
@@ -19,6 +22,39 @@ static class GatewayCharacters
     {
         var key = id.ToString();
         plane.WriteSave(key, SavedSkills.GrantPlayerSkills(plane.ReadSave(key)!, [skill]).Blob);
+    }
+
+    [Test]
+    static void original_character_list_includes_owned_previews_and_preserves_selection()
+    {
+        var plane = new OfflineControlPlane(null);
+        Seed(plane, "roster", 42);
+        Seed(plane, "roster", 43);
+        Seed(plane, "other", 44);
+        var handlers = new GatewayPacketHandlers(plane);
+        using var game = handlers.Game;
+        var peer = new GatewayPeerSession(1) { OriginalClient = true };
+        void Send(byte[] body) => handlers.DispatchChannel(peer, 0,
+            NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, body), [peer]);
+        Send(NativeAppCodecs.EncodeGmsLoginReq("roster", "pw"));
+        var replies = handlers.DispatchChannel(peer, 0,
+            NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsCharInfoReq()), [peer]);
+        var previews = replies.Select(reply => reply.Message).OfType<GmsCharacterPreview>().ToArray();
+        Check.Equal(2, previews.Length);
+        Check.True(previews.Select(preview => preview.CharacterId).SequenceEqual(new ulong[] { 42, 43 }));
+        Check.True(previews.All(preview => preview.OriginalClient));
+        Check.Equal(42UL, ((GmsCharInfoReply)replies[^1].Message).CharacterId);
+        Check.Equal(42UL, peer.CharacterId);
+        Send(NativeAppCodecs.EncodeGmsSelectCharReq(43));
+        Check.Equal(43UL, peer.CharacterId);
+        Check.Equal(43UL, peer.SelectedCharacterId!.Value);
+        Send(NativeAppCodecs.EncodeGmsSelectCharReq(44));
+        Check.Equal(43UL, peer.CharacterId);
+        var refreshed = handlers.DispatchChannel(peer, 0,
+            NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsCharInfoReq()), [peer]);
+        Check.Equal(2, refreshed.Count(reply => reply.Message is GmsCharacterPreview));
+        Check.Equal(43UL, ((GmsCharInfoReply)refreshed[^1].Message).CharacterId);
+        Check.Equal(43UL, peer.CharacterId);
     }
 
     [Test]

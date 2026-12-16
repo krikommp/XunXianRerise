@@ -207,6 +207,7 @@ static class Phase4dGatewayNetworkTests
             await c1.SendNoopAsync(5000);
             await Task.Delay(50);
             Check.True(c1.LastNoopReply != null);
+            Check.Equal(0, c1.LastNoopReply!.Value.Slot);
             Check.Equal((byte)1, c1.LastNoopReply!.Value.Stage);
 
             // Return to selection -> persists v11 save via SavedScene.Snapshot and records world.log

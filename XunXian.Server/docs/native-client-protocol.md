@@ -43,7 +43,7 @@
 | `70 06` | 3 | 返回选角结果 u8 | native_transport.py、本机 UDP |
 | `C9 02 01` | 11 + 发件人 + 正文 | GB18030 发件人及 u8 长度、VIP i32、零填充、GB18030 正文及 u16 长度，频道 1 | native_transport.py、Phase4dGatewayNetworkTests |
 
-原版用预览先于角色查询结果，进图用载荷、按表 22 过滤并排序的属性、场景初始化、玩家出现、追加状态、进图结果的顺序。模拟路径仍用其原有顺序及 v11 存档。载荷在 CharacterPreview 边界构造，外层包长按投影结果计算。原版双开和界面显示仍待实机验收。
+原版用账号各角色的预览先于当前角色查询结果，进图用载荷、按表 22 过滤并排序的属性、场景初始化、玩家出现、追加状态、进图结果的顺序。模拟路径仍用其原有顺序及 v11 存档。载荷在 CharacterPreview 边界构造，外层包长按投影结果计算。2026-12-17 原版问道 95 连接 C# 服实测显示两个隔离角色，重开客户端后列表恢复。双开和进图画面仍待验收。
 
 ## 世界交付
 
@@ -121,7 +121,7 @@
 | `04` CLOSE 双向 | 8 | 原因 u32，原版首条应用消息无效时下发原因 2。关连接路径按帧类型处理，未使用客户端原因 | NativeTransport、NativeGatewayHost |
 | `05` ACK5 双向 | ≥10 | 频道掩码，各频道含解码和消费序号 u16、VN1 缺失/已到区间、零结束 | native_transport.py、Phase4cGatewayResidentTests、Phase4dGatewayNetworkTests |
 | `06` DATA 双向 | ≥8 | 序号 u16、分片低两位、打包 bit 2、载荷；打包由 VN2 长度分隔，明文频道 2、3 禁用分片及打包 | native_transport.py、可靠分片、重传、空闲及重复包专项 |
-| `07` NOOP 双向 | 13 | 发送和回显毫秒各 u32、阶段 u8 | native_transport.py、双 UDP 保活 |
+| `07` NOOP 双向 | 13 | 发送和回显毫秒各 u32、阶段 u8。下行目标槽为客户端 0，上行按服务端会话槽校验 | native_transport.py、双 UDP 保活、旧服完整包、问道 95 选角页停留超过 80 秒 |
 | `08 01` PROOF C→S | 23 | 阶段、计数 u16、16 字节证明 | native_transport.py、Phase4bTransportRuntimeTests |
 | `08 02` PROOF ACK S→C | 23 | 阶段、计数 u16、16 字节 nonce | native_transport.py、模拟客户端握手 |
 

@@ -275,7 +275,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 var noop = NativeTransportChannels.DecodeNoop(raw, peer.PeerSlot);
                 uint u32Now = unchecked((uint)nowMs);
                 peer.RttMs = NativeTransportChannels.UpdateRtt(peer.RttMs, u32Now, noop);
-                var reply = NativeTransportChannels.BuildNoopReply(noop, peer.PeerSlot, u32Now);
+                var reply = NativeTransportChannels.BuildNoopReply(noop, 0, u32Now);
                 if (reply != null) outbound.Add((remote, reply));
                 return outbound;
             }
