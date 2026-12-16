@@ -53,14 +53,11 @@ public sealed partial class CombatPacketHandler
             ? peer.Navigation?.ResolveEntry(new RefreshMarker("approach", current.X, current.Y, current.Z, "0")) : null;
         if (placement != null)
         {
-            peer.Position = PositionOf(placement);
-            peer.AreaId = placement.NavigationId;
+            peer.MoveTo(PositionOf(placement), placement.NavigationId);
         }
         if (placement != null && targetPresent && !arrived) return;
 
         peer.SkillApproach = null;
-        if (peer.ActiveScene is { } scene && peer.SceneMember is { } member)
-            scene.Move(member, scene.Revision(member), peer.NextOperationId++, peer.Position.X, peer.Position.Y, peer.Position.Z);
         var stop = GatewayWorldEntry.EncodeGroundMove((ushort)peer.AutoId, 8, peer.Position, peer.AreaId, .21f);
         foreach (var viewer in Viewers(peer, peers, approach.Sight)) deliveries.Add(new(viewer, 0, stop));
         if (placement != null && targetPresent)

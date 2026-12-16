@@ -1,7 +1,92 @@
+using XunXian.Gateway.Server;
+using XunXian.Gateway.Session;
+using XunXian.Gateway.Transport;
+using XunXian.Gameplay.Skills;
+using XunXian.Runtime.ControlPlane;
+using System.Buffers.Binary;
+
 namespace Server;
 
 static class OnlineWorldTests
 {
+    [Test]
+    static void transfer_rollback_replay_and_reconnect()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var plane = new OfflineControlPlane(root.FullName);
+            GatewayCharacters.Seed(plane, "owner", 42);
+            var player = new OnlinePlayer { CharacterId = 42, AccountId = OfflineCharacters.AccountId("owner"),
+                SceneId = 1, GzsIndex = 1 };
+            var original = plane.ReadSave("42")!;
+            using var origin = new SavedScene(Path.Combine(root.FullName, "origin"), new(1, 1, 60), 1);
+            player.Join(origin, original);
+            player.MoveTo(new(1, 2, 3), 1);
+            var path = Path.Combine(root.FullName, "next");
+            using (var next = new SavedScene(path, new(2, 1, 60), 1))
+            {
+                try
+                {
+                    player.Transfer(next, 2, new(4, 5, 6), original, _ => throw new IOException("write failure"));
+                    throw new Exception("write should fail");
+                }
+                catch (IOException) { }
+                Check.Equal(1, player.SceneId);
+                Check.Equal(new Vec3F(1, 2, 3), player.Position);
+                Check.True(plane.ReadSave("42")!.SequenceEqual(original));
+                player.Transfer(next, 2, new(7, 8, 9), original, blob => plane.WriteSave("42", blob));
+                player.Detach();
+            }
+            using var replay = new SavedScene(path, new(2, 1, 60), 1);
+            player.Join(replay, plane.ReadSave("42")!);
+            player.MoveTo(new(8, 9, 10), 1);
+            Check.Equal(10f, (float)SaveDocument.Parse(replay.Snapshot(player.SceneMember!)).Scalar(3)!);
+            player.Detach();
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Test]
+    static void observers_follow_movement_leave_transfer_and_reconnect()
+    {
+        var server = new NativeGatewayServer();
+        var handlers = server.Handlers;
+        GatewayPeerSession Login(int slot, string account, ulong id)
+        {
+            var peer = new GatewayPeerSession(slot) { HandshakeState = PeerHandshakeState.Established };
+            server.Sessions.Add(slot, peer);
+            var peers = server.Sessions.Values;
+            handlers.Lobby.HandleGmsMessage(peer, NativeAppCodecs.EncodeGmsLoginReq(account, "pw"), peers, 20);
+            handlers.Lobby.HandleGmsMessage(peer, NativeAppCodecs.EncodeGmsSelectCharReq((long)id), peers, 20);
+            handlers.Lobby.HandleGmsMessage(peer, NativeAppCodecs.EncodeGmsStartGameReq(), peers, 20);
+            handlers.Lobby.HandleGmsMessage(peer, NativeAppCodecs.EncodeGmsConfirmStartReq(peer.PendingStartTransactionId), peers, 20);
+            Check.True(peer.InWorld);
+            return peer;
+        }
+        GatewayCharacters.Seed(server.ControlPlane, "alpha", 1);
+        GatewayCharacters.Seed(server.ControlPlane, "beta", 2);
+        GatewayCharacters.Seed(server.ControlPlane, "gamma", 3, 100);
+        var a = Login(1, "alpha", 1);
+        var b = Login(2, "beta", 2);
+        var c = Login(3, "gamma", 3);
+        Check.True(server.SightSync.Sees(a.CharacterId, b.AutoId) && server.SightSync.Sees(b.CharacterId, a.AutoId));
+        var old = b.AutoId;
+        var transfer = handlers.Lobby.TransferPlayerToScene(b, 2, new(0, 1, 0), server.Sessions.Values, 20);
+        Check.True(transfer.Any(d => d.Target == a && d.Payload[1] == 0x80));
+        Check.True(!server.SightSync.Sees(a.CharacterId, old) && !server.SightSync.Sees(a.CharacterId, c.AutoId));
+        Check.True(!server.SightSync.Sees(b.CharacterId, a.AutoId));
+        handlers.Lobby.TransferPlayerToScene(b, 1, new(3, 1, 0), server.Sessions.Values, 20);
+        Check.True(server.SightSync.Sees(a.CharacterId, b.AutoId));
+        var previous = b.AutoId;
+        handlers.Lobby.HandleReturnToSelection(b, NativeAppCodecs.EncodeWorldReturnToSelection(), server.Sessions.Values);
+        server.DisconnectSession(2);
+        var again = Login(2, "beta", 2);
+        Check.True(again.AutoId != previous && !server.SightSync.Sees(a.CharacterId, previous));
+        Check.True(server.SightSync.Sees(a.CharacterId, again.AutoId));
+        Check.Equal(new Vec3F(3, 1, 0), again.Position);
+    }
+
     internal static void Verify(ResourceCatalog catalog, string root)
     {
         var tables = catalog.OpenTableManager([82, 83, 88, 121, 123, 500, 505]);

@@ -39,6 +39,12 @@ public sealed class GatewaySightSync
         return new SightDiff(enteredPlayers, leftPlayers, enteredObjects, leftObjects);
     }
 
+    public bool Forget(ulong observer, int actor) =>
+        visiblePlayers.TryGetValue(observer, out var known) && known.Remove(actor);
+
+    public bool Sees(ulong observer, int actor) =>
+        visiblePlayers.TryGetValue(observer, out var known) && known.Contains(actor);
+
     public void RemoveObserver(ulong characterId)
     {
         visiblePlayers.Remove(characterId);

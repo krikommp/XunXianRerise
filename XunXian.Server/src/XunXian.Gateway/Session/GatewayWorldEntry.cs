@@ -144,7 +144,7 @@ public static class GatewayWorldEntry
         ulong onlyId,
         string name,
         ushort[]? equipment = null,
-        byte moveMethod = 1)
+        byte moveMethod = 1, ushort yaw = 0)
     {
         var rawName = GbkEncoding.GetBytes(name);
         if (rawName.Length is < 1 or > 31 || rawName.Contains((byte)0))
@@ -155,7 +155,7 @@ public static class GatewayWorldEntry
         frame[1] = 0xB4;
         BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(2, 2), objectAutoId);
         BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(4, 2), model);
-        frame[6] = 1;
+        BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(6), (ushort)(1 | yaw << 1));
         frame[8] = moveMethod;
         frame[9] = level;
         int ratios = 100 | (100 << 7) | (100 << 14);

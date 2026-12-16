@@ -374,7 +374,11 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         }
         if (maintenanceTask != null)
         {
-            try { await maintenanceTask; } catch { }
+            try { await maintenanceTask; } catch (OperationCanceledException) { }
+        }
+        foreach (var (address, peer) in sessionsByEndpoint.ToArray())
+        {
+            DisconnectPeerLocked(address, peer, []);
         }
     }
 

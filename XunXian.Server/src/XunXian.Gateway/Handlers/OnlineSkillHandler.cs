@@ -15,7 +15,7 @@ public sealed partial class CombatPacketHandler
         private readonly int? npcObjectId = Npc?.ObjectId;
         public Vec3F Position => Player?.Position ?? Npc!.Position;
         public bool Present(GatewayPeerSession source) => Player is { InWorld: true, CombatHealth: > 0 }
-            ? Player.SceneId == source.SceneId
+            ? Player.SharesScene(source)
             : Npc is { Actor.IsAlive: true } && Npc.ObjectId == npcObjectId && Npc.SceneId == source.SceneId && Npc.Line == source.GzsIndex;
     }
 
@@ -42,7 +42,7 @@ public sealed partial class CombatPacketHandler
         if (!peer.InWorld) return [];
         ushort targetId = BinaryPrimitives.ReadUInt16LittleEndian(body[1..]);
         bool visible = targetId == 0 || peers.Any(player => player.AutoId == targetId && player != peer &&
-            player.InWorld && player.SceneId == peer.SceneId && Vec3F.DistanceXZ(peer.Position, player.Position) <= sight) ||
+            player.InWorld && player.SharesScene(peer) && Vec3F.DistanceXZ(peer.Position, player.Position) <= sight) ||
             FindVisibleNpc(peer, targetId, sight) != null;
         return visible ? [new(peer, 0, GatewayWorldEntry.EncodeUntarget((ushort)peer.AutoId, targetId))] : [];
     }
@@ -64,7 +64,7 @@ public sealed partial class CombatPacketHandler
         if (rank <= 0) return RejectSkill(peer, request.SkillId, "skill not learned");
 
         var targetPeer = peers.FirstOrDefault(p => p.AutoId == request.TargetId && p != peer && p.InWorld &&
-            p.SceneId == peer.SceneId && p.CombatHealth > 0);
+            p.SharesScene(peer) && p.CombatHealth > 0);
         var npc = FindVisibleNpc(peer, request.TargetId, sight);
         if (npc is { Attackable: false }) return RejectSkill(peer, request.SkillId, "non-combat target");
         Target? target = targetPeer != null || npc != null ? new(targetPeer, npc) : null;
@@ -158,7 +158,7 @@ public sealed partial class CombatPacketHandler
 
     private static IEnumerable<GatewayPeerSession> Viewers(GatewayPeerSession peer,
         IReadOnlyCollection<GatewayPeerSession> peers, double sight) => peers.Where(viewer => viewer.InWorld &&
-            viewer.SceneId == peer.SceneId && Vec3F.DistanceXZ(viewer.Position, peer.Position) <= sight);
+            viewer.SharesScene(peer) && Vec3F.DistanceXZ(viewer.Position, peer.Position) <= sight);
 
     private void AdvanceOnlineSkills(GatewayPeerSession peer, IReadOnlyCollection<GatewayPeerSession> peers,
         double now, List<OutboundDelivery> deliveries)

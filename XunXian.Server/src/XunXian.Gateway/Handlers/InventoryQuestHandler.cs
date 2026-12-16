@@ -182,10 +182,7 @@ public sealed class InventoryQuestHandler
             }
             WriteSave(session, updated);
         }
-        else if (scene != null && session.SceneMember != null)
-        {
-            scene.SetQuestStatus(session.SceneMember, scene.Revision(session.SceneMember), session.NextOperationId++, questId, 2);
-        }
+        else return [];
 
         return
         [
@@ -207,10 +204,7 @@ public sealed class InventoryQuestHandler
             }
             WriteSave(session, updated);
         }
-        else if (scene != null && session.SceneMember != null)
-        {
-            scene.SetQuestStatus(session.SceneMember, scene.Revision(session.SceneMember), session.NextOperationId++, questId, 1);
-        }
+        else return [];
 
         return
         [
@@ -229,7 +223,7 @@ public sealed class InventoryQuestHandler
         bool forceSlot0 = false)
     {
         var peersInScene = allPeers
-            .Where(p => p.InWorld && p.SceneId == session.SceneId && p.HandshakeState == PeerHandshakeState.Established)
+            .Where(p => p.InWorld && p.SharesScene(session) && p.HandshakeState == PeerHandshakeState.Established)
             .ToArray();
         var snapshots = peersInScene.Select(p => new SightSnapshotPeer(p.CharacterId, p.AutoId, p.Position)).ToArray();
         var observer = new SightSnapshotPeer(session.CharacterId, session.AutoId, session.Position);
@@ -266,7 +260,6 @@ public sealed class InventoryQuestHandler
         if (controlPlane != null)
         {
             controlPlane.WriteSave(session.CharacterId.ToString(), updated);
-            session.HasCombatSaveUpdates = true;
         }
     }
 }

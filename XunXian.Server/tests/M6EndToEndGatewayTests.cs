@@ -118,6 +118,14 @@ static class M6EndToEndGatewayTests
             // Move c1 to (5, 0, 5)
             await c1.SendRoutedAsync(NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldMove(5f, 0f, 5f, 1));
 
+            var (_, facing) = await c2.ReceiveAppMessageAsync(timeout);
+            var (_, movement) = await c2.ReceiveAppMessageAsync(timeout);
+            Check.Equal((byte)0x83, facing[1]);
+            Check.Equal((ushort)(0x8000 | 225), BinaryPrimitives.ReadUInt16LittleEndian(facing.AsSpan(4)));
+            Check.Equal((byte)0x81, movement[1]);
+            Check.Equal(5f, BinaryPrimitives.ReadSingleLittleEndian(movement.AsSpan(5)));
+            Check.Equal(5f, BinaryPrimitives.ReadSingleLittleEndian(movement.AsSpan(13)));
+
             // Cast skill 2045 from c1 targeting c2
             var skillBody = new byte[52];
             skillBody[0] = 0x4A;

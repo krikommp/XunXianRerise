@@ -252,15 +252,9 @@ public sealed class LobbyPacketHandler
                 var inventory = SavedInventory.Read(blob);
                 LogEntry(session, $"initialized starter save level={session.Appearance.Level} items={inventory.Units.Count} boxes={inventory.Capacities.Count}");
             }
+            session.Join(ResolveScene((ushort)session.SceneId, (byte)session.GzsIndex), blob);
             session.AutoId = combat!.World.Allocate();
             session.InWorld = true;
-            var activeScene = ResolveScene((ushort)session.SceneId, (byte)session.GzsIndex);
-            session.ActiveScene = activeScene;
-            if (activeScene != null)
-            {
-                if (!activeScene.HasSeed(session.CharacterId)) activeScene.Import(blob);
-                session.SceneMember = activeScene.Enter(session.CharacterId, session.AccountId);
-            }
 
             if (session.OriginalClient)
             {
@@ -321,6 +315,9 @@ public sealed class LobbyPacketHandler
         movement.RemoveFromSight(session, allPeers, deliveries);
         combat!.World.Leave(session.AutoId);
         session.AutoId = 0;
+        session.OpenLootTargetId = 0;
+        session.SelectedCharacterId = null;
+        session.SelectedLineIndex = null;
         session.InWorld = false;
         session.VisibleNpcs.Clear();
         session.Navigation = null;
@@ -355,40 +352,28 @@ public sealed class LobbyPacketHandler
             area = placement.NavigationId;
         }
         var deliveries = new List<OutboundDelivery>();
-        PersistSessionSave(session);
+        var current = characters.Read(session.AccountId, session.CharacterId) ?? throw new InvalidDataException("missing owned character");
+        var next = ResolveScene(targetSceneId, checked((byte)session.GzsIndex));
+        var actor = combat.World.Allocate();
+        try
+        {
+            session.Transfer(next, targetSceneId, targetPos, current, blob => controlPlane.WriteSave(session.CharacterId.ToString(), blob));
+        }
+        catch
+        {
+            combat.World.Leave(actor);
+            throw;
+        }
         movement.RemoveFromSight(session, allPeers, deliveries);
         combat.World.Leave(session.AutoId);
-        session.AutoId = combat.World.Allocate();
-        session.SceneId = targetSceneId;
+        session.AutoId = actor;
+        session.Yaw = 0;
         session.OnlineCast = null;
         session.SkillApproach = null;
         session.SkillProjectiles.Clear();
         session.Navigation = nextNavigation;
         session.AreaId = area;
         session.OpenLootTargetId = 0;
-        session.Position = targetPos;
-        byte gzs = (byte)(session.GzsIndex == 0 ? 1 : session.GzsIndex);
-        session.GzsIndex = gzs;
-
-        var blob = characters.Read(session.AccountId, session.CharacterId) ?? throw new InvalidDataException("missing owned character");
-        blob = SaveDelta.Append(blob, SaveWriter.Scalars(new Dictionary<int, object>
-        {
-            [1] = targetPos.X,
-            [2] = targetPos.Y,
-            [3] = targetPos.Z,
-            [28] = targetSceneId,
-            [36] = gzs,
-        }));
-        controlPlane.WriteSave(session.CharacterId.ToString(), blob);
-
-        var nextScene = ResolveScene(targetSceneId, gzs);
-        session.ActiveScene = nextScene;
-        if (nextScene != null)
-        {
-            if (!nextScene.HasSeed(session.CharacterId)) nextScene.Import(blob);
-            session.SceneMember = nextScene.Enter(session.CharacterId, session.AccountId);
-        }
-
         deliveries.Add(new OutboundDelivery(session, 0, GatewayWorldEntry.EncodeSceneInit(
             targetSceneId, 1, (ushort)session.AutoId, targetPos.X, targetPos.Z, 0)));
         deliveries.Add(new OutboundDelivery(session, 0, WorldMovementHandler.BuildPlayerCreatePacket(session)));
@@ -405,39 +390,11 @@ public sealed class LobbyPacketHandler
 
     public void PersistSessionSave(GatewayPeerSession session)
     {
-        if (session.CharacterId == 0) return;
-        var activeScene = session.ActiveScene ?? scene;
-        if (activeScene != null && session.SceneMember != null)
-        {
-            var snapshot = activeScene.Snapshot(session.SceneMember);
-            if (session.HasCombatSaveUpdates)
-            {
-                var latest = controlPlane.ReadSave(session.CharacterId.ToString());
-                if (latest != null)
-                {
-                    var snapDoc = SaveDocument.Parse(snapshot);
-                    var scalars = new Dictionary<int, object>();
-                    if (snapDoc.Scalar(1) is float sx) scalars[1] = sx;
-                    if (snapDoc.Scalar(2) is float sy) scalars[2] = sy;
-                    if (snapDoc.Scalar(3) is float sz) scalars[3] = sz;
-                    if (snapDoc.Scalar(28) is ushort sid) scalars[28] = sid;
-                    if (snapDoc.Scalar(36) is byte gzs) scalars[36] = gzs;
-                    snapshot = scalars.Count > 0 ? SaveDelta.Append(latest, SaveWriter.Scalars(scalars)) : latest;
-                }
-                session.HasCombatSaveUpdates = false;
-            }
-            controlPlane.WriteSave(session.CharacterId.ToString(), snapshot);
-            activeScene.Leave(session.SceneMember);
-            session.SceneMember = null;
-            session.ActiveScene = null;
-            return;
-        }
-        if (session.InWorld && characters.Read(session.AccountId, session.CharacterId) is {} current)
-            controlPlane.WriteSave(session.CharacterId.ToString(), SaveDelta.Append(current, SaveWriter.Scalars(new Dictionary<int, object>
-            {
-                [1] = session.Position.X, [2] = session.Position.Y, [3] = session.Position.Z,
-                [28] = (ushort)session.SceneId, [36] = (byte)session.GzsIndex,
-            })));
+        if (!session.InWorld) return;
+        var current = characters.Read(session.AccountId, session.CharacterId)
+            ?? throw new InvalidDataException("missing owned character on leave");
+        controlPlane.WriteSave(session.CharacterId.ToString(), session.LocatedSave(current));
+        session.Detach();
     }
 
     public IReadOnlyList<byte[]> HandleLineListRequest(GatewayPeerSession session, ReadOnlySpan<byte> payload)

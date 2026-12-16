@@ -15,21 +15,13 @@ public enum PeerHandshakeState
     Closed = 3,
 }
 
-public sealed class GatewayPeerSession
+public sealed class GatewayPeerSession : OnlinePlayer
 {
     public int PeerSlot { get; }
     public int ClientId { get; set; }
-    public ulong AccountId { get; set; }
     public string AccountName { get; set; } = "";
-    public ulong CharacterId { get; set; }
     public string CharacterName { get; set; } = "";
-    public int SceneId { get; set; }
-    public int GzsIndex { get; set; }
-    public Vec3F Position { get; set; }
-    public ulong AreaId { get; set; } = 1;
-    internal SceneNavigation? Navigation { get; set; }
     internal byte MoveMethod { get; set; } = 1;
-    internal ushort Yaw { get; set; }
     internal bool InFight { get; set; }
     internal int? RecoverySecond { get; set; }
     internal HashSet<int> VisibleNpcs { get; } = [];
@@ -38,9 +30,7 @@ public sealed class GatewayPeerSession
     internal CombatPacketHandler.SkillApproach? SkillApproach { get; set; }
     internal List<CombatPacketHandler.ProjectileImpact> SkillProjectiles { get; } = [];
     internal Dictionary<ushort, CombatPacketHandler.PeriodicRage> SkillRageStates { get; } = [];
-    public int AutoId { get; set; }
     public bool OriginalClient { get; set; }
-    public bool InWorld { get; set; }
     public (int Model, int Level, int Career) Appearance { get; set; }
     public ushort[] VisibleEquipment { get; set; } = new ushort[8];
 
@@ -66,7 +56,6 @@ public sealed class GatewayPeerSession
     public bool LoggedIn { get; set; }
     public ulong? SelectedCharacterId { get; set; }
     public byte? SelectedLineIndex { get; set; }
-    public SavedScene? ActiveScene { get; set; }
 
     public SafeReceiver Channel0 { get; }
     public SafeReceiver Channel1 { get; }
@@ -78,8 +67,6 @@ public sealed class GatewayPeerSession
     public long LastActivityMs { get; set; }
     public int RttMs { get; set; } = 20;
     public int PendingStartTransactionId { get; set; }
-    public SceneMember? SceneMember { get; set; }
-    public ulong NextOperationId { get; set; } = 1;
     public int CombatHealth { get; set; }
     public int MaxHealth { get; set; }
     public int CombatMana { get; set; }
@@ -88,9 +75,7 @@ public sealed class GatewayPeerSession
     public int MaxStamina { get; set; }
     public ushort DeadAreaId { get; set; }
     public long LastCombatMs { get; set; }
-    public long LastRecoveryMs { get; set; }
     public ushort OpenLootTargetId { get; set; }
-    public bool HasCombatSaveUpdates { get; set; }
     public Dictionary<ushort, (ushort Group, double ExpiresAt)> ActiveStates { get; } = [];
     public ushort NextStateSerial { get; set; } = 1;
 

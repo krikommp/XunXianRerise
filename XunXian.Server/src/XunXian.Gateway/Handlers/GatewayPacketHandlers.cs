@@ -102,7 +102,7 @@ public sealed class GatewayPacketHandlers
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
-        if (body.IsEmpty) return [];
+        if (!session.InWorld || body.IsEmpty) return [];
 
         if (body.Length == 3 && body[0] == 0x49)
         {
@@ -126,7 +126,9 @@ public sealed class GatewayPacketHandlers
 
         if (body[0] == 0x4A && body.Length == 28)
         {
-            return movement.HandleMove(session, body, allPeers, sightRadius);
+            var moved = movement.HandleMove(session, body, allPeers, sightRadius).ToList();
+            Combat.SyncNpcSight(session, sightRadius, moved);
+            return moved;
         }
 
         if (body[0] == 0x29 && body.Length == 9 && body[1] == 0x0E)

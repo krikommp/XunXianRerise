@@ -26,7 +26,8 @@ public sealed class WorldMovementHandler
     {
         var deliveries = new List<OutboundDelivery>();
         var task = NativeAppCodecs.DecodeWorldTask(body);
-        var activeScene = session.ActiveScene ?? scene;
+        if (!session.InWorld || session.CombatHealth <= 0) return [];
+        var previous = session.Position;
         if (task.Task == 0 && session.SkillApproach != null)
         {
             session.SkillApproach = null;
@@ -41,10 +42,8 @@ public sealed class WorldMovementHandler
                 if (expected is { } routePoint &&
                     Vec3F.DistanceXZ(new Vec3F(task.X, 0, task.Z), routePoint) <= 1.5f)
                 {
-                    session.Position = routePoint;
-                    if (session.ActiveScene is { } routeScene && session.SceneMember is { } routeMember)
-                        routeScene.Move(routeMember, routeScene.Revision(routeMember), session.NextOperationId++,
-                            routePoint.X, routePoint.Y, routePoint.Z);
+                    session.MoveTo(routePoint, session.AreaId);
+                    SyncSightForMove(session, allPeers, sightRadius, deliveries);
                     return deliveries;
                 }
             }
@@ -54,9 +53,9 @@ public sealed class WorldMovementHandler
 
             var position = new Vec3F(task.X, task.Y, task.Z);
             ulong area = task.AreaId;
-            if (session.OriginalClient && session.Navigation is { } navigation)
+            if (!float.IsFinite(task.X) || !float.IsFinite(task.Y) || !float.IsFinite(task.Z)) return [];
+            if (session.Navigation is { } navigation)
             {
-                if (!float.IsFinite(task.X) || !float.IsFinite(task.Y) || !float.IsFinite(task.Z)) return deliveries;
                 float heightHint = task.Y == 0 ? session.Position.Y : task.Y;
                 var placement = navigation.ResolveEntry(new RefreshMarker("movement", task.X, heightHint, task.Z, "0"));
                 if (placement == null || (task.Y == 0 && heightHint != 0 && placement.Height == 0)) return deliveries;
@@ -73,11 +72,10 @@ public sealed class WorldMovementHandler
                     session.OnlineCast = null;
                     session.SkillProjectiles.Clear();
                     var stop = GatewayWorldEntry.EncodeSkillStop((ushort)session.AutoId, session.Yaw, cast.Seed);
-                    foreach (var viewer in allPeers.Where(viewer => viewer.InWorld && viewer.SceneId == session.SceneId &&
+                    foreach (var viewer in allPeers.Where(viewer => viewer.InWorld && viewer.SharesScene(session) &&
                         Vec3F.DistanceXZ(viewer.Position, session.Position) <= sightRadius))
                         deliveries.Add(new(viewer, 0, stop));
                 }
-                session.Yaw = (ushort)SkillMotionMath.WorldHeading(session.Position, position);
             }
             if (interruptedApproach)
             {
@@ -85,11 +83,18 @@ public sealed class WorldMovementHandler
                 deliveries.Add(new(session, 0, GatewayWorldEntry.EncodeGroundMove((ushort)session.AutoId,
                     8, position, area == 0 ? session.AreaId : area, .21f)));
             }
-            session.Position = position;
-            if (area != 0) session.AreaId = area;
-            if (activeScene != null && session.SceneMember != null)
+            session.MoveTo(position, area);
+        }
+        if (session.Position != previous)
+        {
+            var actor = (ushort)session.AutoId;
+            var facing = GatewayWorldEntry.EncodeFacing(actor, session.Yaw);
+            var move = GatewayWorldEntry.EncodeGroundMove(actor, 8, session.Position, session.AreaId, 0);
+            foreach (var viewer in allPeers.Where(v => v.InWorld && v.SharesScene(session) &&
+                sightSync.Sees(v.CharacterId, actor) && Vec3F.DistanceXZ(v.Position, session.Position) <= sightRadius))
             {
-                activeScene.Move(session.SceneMember, activeScene.Revision(session.SceneMember), session.NextOperationId++, position.X, position.Y, position.Z);
+                deliveries.Add(new(viewer, 0, facing));
+                deliveries.Add(new(viewer, 0, move));
             }
         }
         SyncSightForMove(session, allPeers, sightRadius, deliveries);
@@ -106,7 +111,7 @@ public sealed class WorldMovementHandler
         byte[] packet = [0x71, 0x84, (byte)actor, (byte)(actor >> 8), method];
         if (method == 6) return [new(session, 0, packet)];
         session.MoveMethod = method;
-        return allPeers.Where(peer => peer.InWorld && peer.SceneId == session.SceneId &&
+        return allPeers.Where(peer => peer.InWorld && peer.SharesScene(session) &&
             Vec3F.DistanceXZ(peer.Position, session.Position) <= sightRadius)
             .Select(peer => new OutboundDelivery(peer, 0, packet)).ToArray();
     }
@@ -118,7 +123,7 @@ public sealed class WorldMovementHandler
         List<OutboundDelivery> deliveries)
     {
         var onlineInScene = allPeers
-            .Where(p => p.InWorld && p.SceneId == observer.SceneId && p.HandshakeState == PeerHandshakeState.Established)
+            .Where(p => p.InWorld && p.SharesScene(observer) && p.HandshakeState == PeerHandshakeState.Established)
             .ToArray();
         var snapshots = onlineInScene
             .Select(p => new SightSnapshotPeer(p.CharacterId, p.AutoId, p.Position))
@@ -153,23 +158,9 @@ public sealed class WorldMovementHandler
         List<OutboundDelivery> deliveries)
     {
         sightSync.RemoveObserver(leaving.CharacterId);
-        var remaining = allPeers
-            .Where(p => p.InWorld && p.SceneId == leaving.SceneId && p.CharacterId != leaving.CharacterId && p.HandshakeState == PeerHandshakeState.Established)
-            .ToArray();
-        var snapshots = remaining
-            .Select(p => new SightSnapshotPeer(p.CharacterId, p.AutoId, p.Position))
-            .ToArray();
-        var byAutoId = remaining.ToDictionary(p => p.AutoId);
-
-        foreach (var query in GatewaySight.Nearby(snapshots, [], 1_000_000.0))
-        {
-            if (!byAutoId.TryGetValue(query.Observer.AutoId, out var peer)) continue;
-            var diff = sightSync.UpdateObserver(query);
-            foreach (int leftAutoId in diff.LeftPlayers)
-            {
-                deliveries.Add(new OutboundDelivery(peer, 0, GatewayWorldEntry.EncodeCharacterOutOfSight((ushort)leftAutoId)));
-            }
-        }
+        foreach (var viewer in allPeers.Where(p => p.InWorld && p != leaving))
+            if (sightSync.Forget(viewer.CharacterId, leaving.AutoId))
+                deliveries.Add(new(viewer, 0, GatewayWorldEntry.EncodeCharacterOutOfSight((ushort)leaving.AutoId)));
     }
 
     public static byte[] BuildPlayerCreatePacket(GatewayPeerSession peer) =>
@@ -181,7 +172,7 @@ public sealed class WorldMovementHandler
             (peer.Position.X, peer.Position.Y, peer.Position.Z),
             peer.AreaId == 0 ? 1UL : peer.AreaId,
             peer.CharacterId,
-            string.IsNullOrEmpty(peer.CharacterName) ? $"p{peer.CharacterId}" : peer.CharacterName,
+            peer.CharacterName,
             peer.VisibleEquipment,
-            peer.MoveMethod);
+            peer.MoveMethod, peer.Yaw);
 }

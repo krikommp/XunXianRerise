@@ -147,7 +147,7 @@ public sealed partial class CombatPacketHandler
         deliveries.Add(new OutboundDelivery(session, 0, castPacket));
 
         var peersInScene = allPeers
-            .Where(p => p.InWorld && p.SceneId == session.SceneId && p.HandshakeState == PeerHandshakeState.Established)
+            .Where(p => p.InWorld && p.SharesScene(session) && p.HandshakeState == PeerHandshakeState.Established)
             .ToArray();
         var snapshots = peersInScene.Select(p => new SightSnapshotPeer(p.CharacterId, p.AutoId, p.Position)).ToArray();
         var observer = new SightSnapshotPeer(session.CharacterId, session.AutoId, session.Position);
@@ -347,7 +347,7 @@ public sealed partial class CombatPacketHandler
         session.OpenLootTargetId = 0;
 
         byte[] removeCorpse = [0x71, 0x80, (byte)(targetId & 0xff), (byte)(targetId >> 8), 2];
-        foreach (var peer in allPeers.Where(p => p.InWorld && p.SceneId == session.SceneId && p.HandshakeState == PeerHandshakeState.Established))
+        foreach (var peer in allPeers.Where(p => p.InWorld && p.SharesScene(session) && p.HandshakeState == PeerHandshakeState.Established))
         {
             if (!peer.OriginalClient || peer.VisibleNpcs.Remove(targetId))
                 deliveries.Add(new OutboundDelivery(peer, 0, removeCorpse));
@@ -376,10 +376,7 @@ public sealed partial class CombatPacketHandler
         session.CombatMana = session.MaxMana / 5;
         session.Stamina = Math.Max(1, session.MaxStamina / 5);
         session.DeadAreaId = 0;
-        session.Position = portal;
-        session.AreaId = navigationId;
-        if (session.ActiveScene is { } activeScene && session.SceneMember is { } member)
-            activeScene.Move(member, activeScene.Revision(member), session.NextOperationId++, portal.X, portal.Y, portal.Z);
+        session.MoveTo(portal, navigationId);
         session.LastCombatMs = Environment.TickCount64;
 
         var save = ReadPlayerSave(session);
@@ -600,7 +597,7 @@ public sealed partial class CombatPacketHandler
                 deliveries.Add(new(peer, 0, change.Attribute));
             }
             if (change.Broadcast is { } ratio)
-                foreach (var viewer in peers.Where(viewer => viewer.SceneId == peer.SceneId))
+                foreach (var viewer in peers.Where(viewer => viewer.SharesScene(peer)))
                     deliveries.Add(new(viewer, 0, ratio));
             return true;
         });
@@ -613,7 +610,6 @@ public sealed partial class CombatPacketHandler
     {
         if (controlPlane == null) return;
         controlPlane.WriteSave(session.CharacterId.ToString(), updated);
-        session.HasCombatSaveUpdates = true;
     }
 
     private void PersistPlayerAttributes(GatewayPeerSession session, IReadOnlyDictionary<int, int> updates)
