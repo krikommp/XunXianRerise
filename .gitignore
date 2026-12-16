@@ -1,4 +1,5 @@
 /resources/
+/.local-client-test/
 *.zip
 *.dpk
 *.tar.gz

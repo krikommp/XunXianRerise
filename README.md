@@ -28,6 +28,12 @@ Set-Location XunXianRerise
 
 纯源码验收基线为 266 项通过、6 项跳过。带包基线为 272 项通过、0 项跳过。`-Full` 在缺少资源或跳过测试时报告失败。资源包含原始主表 DPK、裁剪后的地图和动态表、合成线路配置、三份冻结参考。线路配置只模拟宿主类型，原始部署配置及完整服务器恢复包需单独备份。资源不随公共仓库分发。
 
+## 原版客户端本地联调
+
+从仓库根目录运行 `./tools/start-client-test.ps1`。在本地巡线工作区能自动找到已有的测试客户端，其他目录可用 `-ClientPath` 指定 `release/tty3d.exe`。脚本先构建并启动纯 C# 网关，再打开客户端。需要时通过 `-SceneNavigation` 传入目标场景的 `area` 目录，通过 `-DpkPath` 指定主表 DPK。
+
+账号和密码仅在本次运行时输入。默认等你看到登录界面并选中账号框后再发送按键。可用 `-LoginDelaySeconds 15` 启用定时填写，或用 `-NoAutoLogin` 手动登录。脚本检查前台进程是否为刚启动的客户端，登录结果请看客户端。`-ServerOnly` 仅启动网关。服务器日志和默认测试存档写入已忽略的 `.local-client-test/`，启动时会显示 PID 和日志位置。
+
 ## 继续开发
 
 - [迁移进度与待办](XunXian.Server/docs/migration-checks.md)
