@@ -13,12 +13,13 @@ public sealed partial class OnlineGame
         if (tables == null || !Registered(player) ||
             storage.ReadCharacter(player.AccountId, player.CharacterId) is not { } snapshot) return [];
 
+        var save = storage.Materialize(snapshot);
         const int equipmentStart = EquipmentRuntime.EquipBox * InventoryRuntime.PositionStride;
         bool equipment = source >= equipmentStart || destination >= equipmentStart ||
             destination < InventoryRuntime.PositionStride;
         var moved = equipment
-            ? EquipmentRuntime.MoveSavedEquipment(tables, snapshot.Save, source, destination)
-            : SavedInventory.Move(snapshot.Save, source, destination, 0,
+            ? EquipmentRuntime.MoveSavedEquipment(tables, save, source, destination)
+            : SavedInventory.Move(save, source, destination, 0,
                 template => InventoryRuntime.StackLimit(tables(EquipmentRuntime.ItemTable, template)));
         if (moved == null) return [];
 
@@ -34,9 +35,10 @@ public sealed partial class OnlineGame
         if (!Registered(player) || storage.ReadCharacter(player.AccountId, player.CharacterId) is not { } snapshot)
             return [];
 
-        var unlocked = SavedPlayerState.UnlockedFlags(SaveDocument.Parse(snapshot.Save));
+        var save = storage.Materialize(snapshot);
+        var unlocked = SavedPlayerState.UnlockedFlags(SaveDocument.Parse(save));
         bool enabled = !unlocked.Contains(flag);
-        var updated = SavedPlayerState.UpdateBitFlags(snapshot.Save, new Dictionary<int, bool> { [flag] = enabled });
+        var updated = SavedPlayerState.UpdateBitFlags(save, new Dictionary<int, bool> { [flag] = enabled });
         var appearance = tables == null ? null : ReadEquipmentAppearance(player, updated);
         storage.UpdateCharacter(snapshot, updated);
         var deliveries = new List<WorldDelivery> { new(player, new PlayerBitFlag(flag, enabled)) };
@@ -50,8 +52,9 @@ public sealed partial class OnlineGame
         if (!Registered(player) || storage.ReadCharacter(player.AccountId, player.CharacterId) is not { } snapshot)
             return null;
 
-        if (itemUse?.Begin(snapshot.Save, position, player.SceneId) is not { } pending ||
-            itemUse.Finish(snapshot.Save, pending, (int)player.CharacterId, player.SceneId,
+        var save = storage.Materialize(snapshot);
+        if (itemUse?.Begin(save, position, player.SceneId) is not { } pending ||
+            itemUse.Finish(save, pending, (int)player.CharacterId, player.SceneId,
                 DateTimeOffset.UtcNow.ToUnixTimeSeconds()) is not { } finished) return [];
 
         storage.UpdateCharacter(snapshot, finished.SaveBlob);

@@ -1,5 +1,13 @@
 # Python 服务端迁移验收
 
+## 2026-12-17 背包与箱子容量结构化（Schema 2 / `user_version = 2`）
+
+`XunXian.Persistence` 新增 `InventorySaveCodec`（不引入 `XunXian.Protocol` 依赖），将 v11 属性 `74`（140 字节物品列表）与 `17`（箱子容量）的编解码下沉到持久化边界；`ProjectRaw` 在导出与写库时以结构化列覆盖已知偏移并原样保留其余未知字节（含后 112 字节）。
+
+`SqliteCharacterStore` 新增 `character_item`（`UNIQUE(id, position)`、`CHECK(position BETWEEN -65536 AND 65535)` 与 `idx_character_item_template` 索引）和 `character_bag_capacity` 表，并通过 `PRAGMA user_version`（`1 → 2`）在单事务内自动迁移老库残留的 `74`/`17` 并从 `character_state.payload` 剔除。`WriteInventory` 按行级 diff 提交，换格与多格轮换在事务内通过临时负槽位避免唯一约束冲突。`MaterializeV11` / `MatchesV11` / `operation_receipt` 摘要均已纳入背包；未传入 `Inventory` 且不含 `74`/`17` 的写入保留既有物品。`OfflineControlPlane.Materialize`、`OnlineInventory`、`OnlineCombat`、`OnlineCasts` 与 `OnlineNpcCasts` 已适配为读取物化快照并保留原快照 `revision`。
+
+Release 构建 0 警告、0 错误；定向回归 `Persistence` / `Sqlite` / `Inventory` / `Equipment` / `Loot` 专项 50 项通过、0 失败、0 跳过（含新增 7 项 `InventoryPersistenceTests`）。待 Schema 3～4 完成后集中复跑全量 `-Full`。
+
 ## 2026-12-17 任务表结构化与 v11 模板投影（Schema 1 / `user_version = 1`）
 
 `XunXian.Persistence` 新增 `SaveDocument.WithoutProperties` / `HasAnyProperty` 与 `QuestSaveCodec`，将 v11 属性 `11`（任务状态 2-bit 数组）与 `77`（20 字节进行中任务列表）的编解码下沉到持久化边界；`SavedQuests` 复用该编解码并保留原有 delta 写入字节行为，`OnlineQuestRules` 新增 `CharacterQuests` 重载。

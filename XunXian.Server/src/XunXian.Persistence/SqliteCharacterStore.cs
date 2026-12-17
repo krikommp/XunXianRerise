@@ -9,10 +9,10 @@ public sealed record SavedCooldown(int Group, long Ready);
 public sealed record CharacterTiming(SavedBuff[] Buffs, SavedCooldown[] Cooldowns);
 public sealed record CharacterSnapshot(ulong Id, ulong Account, long Revision, byte[] Save,
     CharacterResidence? Residence = null, long GameTick = 0, CharacterTiming? Timing = null,
-    CharacterQuests? Quests = null);
+    CharacterQuests? Quests = null, CharacterInventory? Inventory = null);
 public sealed record CharacterWrite(ulong Id, ulong Account, long ExpectedRevision, Guid OperationId, byte[] Save,
     CharacterResidence? Residence = null, long? GameTick = null, CharacterTiming? Timing = null,
-    CharacterQuests? Quests = null);
+    CharacterQuests? Quests = null, CharacterInventory? Inventory = null);
 public sealed record CharacterReceipt(long Revision, bool Replayed);
 public sealed record CharacterCheckpoint(
     ulong Id, ulong Account, int Scene, int Line,
@@ -92,13 +92,56 @@ public sealed class SqliteCharacterStore : IDisposable
                 PRIMARY KEY(id, quest_id),
                 UNIQUE(id, only_id)
             );
+            CREATE TABLE IF NOT EXISTS character_item (
+                id TEXT NOT NULL REFERENCES character_state(id),
+                item_id TEXT NOT NULL,
+                template_id INTEGER NOT NULL CHECK(template_id BETWEEN 0 AND 65535),
+                position INTEGER NOT NULL CHECK(position BETWEEN -65536 AND 65535),
+                quantity INTEGER NOT NULL CHECK(quantity BETWEEN 0 AND 65535),
+                wear INTEGER NOT NULL CHECK(wear BETWEEN 0 AND 65535),
+                max_wear INTEGER NOT NULL CHECK(max_wear BETWEEN 0 AND 65535),
+                flags INTEGER NOT NULL CHECK(flags BETWEEN 0 AND 255),
+                created_at INTEGER NOT NULL CHECK(created_at >= 0),
+                raw BLOB NOT NULL CHECK(length(raw) = 140),
+                PRIMARY KEY(id, item_id),
+                UNIQUE(id, position)
+            );
+            CREATE INDEX IF NOT EXISTS idx_character_item_template ON character_item(template_id);
+            CREATE TABLE IF NOT EXISTS character_bag_capacity (
+                id TEXT NOT NULL REFERENCES character_state(id),
+                box INTEGER NOT NULL CHECK(box BETWEEN 0 AND 255),
+                capacity INTEGER NOT NULL CHECK(capacity BETWEEN 0 AND 255),
+                PRIMARY KEY(id, box)
+            );
             """);
 
-        if (SchemaVersion(db) >= 1) return;
+        Migrate(db, 1, static (database, id, payload) =>
+        {
+            var baseSave = QuestSaveCodec.StripOrKeep(payload, out var quests);
+            if (quests == null) return null;
+            QuestSaveCodec.Validate(quests);
+            WriteQuests(database, id, null, quests);
+            return baseSave;
+        });
+        Migrate(db, 2, static (database, id, payload) =>
+        {
+            var document = SaveDocument.Parse(payload);
+            if (!InventorySaveCodec.HasInventoryProperties(document)) return null;
+            var inventory = InventorySaveCodec.Read(document);
+            InventorySaveCodec.Validate(inventory);
+            WriteInventory(database, ulong.Parse(id), null, inventory);
+            return InventorySaveCodec.Strip(document);
+        });
+    }
+
+    private static void Migrate(SqliteDatabase db, int targetVersion,
+        Func<SqliteDatabase, string, byte[], byte[]?> migratePayload)
+    {
+        if (SchemaVersion(db) >= targetVersion) return;
         db.Execute("BEGIN IMMEDIATE");
         try
         {
-            if (SchemaVersion(db) < 1)
+            if (SchemaVersion(db) < targetVersion)
             {
                 List<(string Id, byte[] Payload)> characters = [];
                 using (var rows = db.Prepare("SELECT id, payload FROM character_state"))
@@ -106,16 +149,14 @@ public sealed class SqliteCharacterStore : IDisposable
 
                 foreach (var (id, payload) in characters)
                 {
-                    var baseSave = QuestSaveCodec.StripOrKeep(payload, out var quests);
-                    if (quests == null) continue;
-                    QuestSaveCodec.Validate(quests);
-                    WriteQuests(db, id, null, quests);
+                    var baseSave = migratePayload(db, id, payload);
+                    if (baseSave == null) continue;
                     using var update = db.Prepare("UPDATE character_state SET payload=?2 WHERE id=?1");
                     update.Bind(1, id);
                     update.Bind(2, baseSave);
                     update.Step();
                 }
-                db.Execute("PRAGMA user_version = 1");
+                db.Execute(FormattableString.Invariant($"PRAGMA user_version = {targetVersion}"));
             }
             db.Execute("COMMIT");
         }
@@ -183,16 +224,26 @@ public sealed class SqliteCharacterStore : IDisposable
         }
     }
 
-    public static byte[] MaterializeV11(CharacterSnapshot snapshot) =>
-        snapshot.Quests == null ? snapshot.Save : QuestSaveCodec.AppendTo(snapshot.Save, snapshot.Quests);
+    public static byte[] MaterializeV11(CharacterSnapshot snapshot)
+    {
+        var blob = snapshot.Quests == null ? snapshot.Save : QuestSaveCodec.AppendTo(snapshot.Save, snapshot.Quests);
+        return snapshot.Inventory == null ? blob : InventorySaveCodec.AppendTo(blob, snapshot.Inventory);
+    }
 
     public static bool MatchesV11(CharacterSnapshot snapshot, byte[] candidateV11)
     {
         var document = SaveDocument.Parse(candidateV11);
         var candidateQuests = QuestSaveCodec.Read(document);
-        var candidateBase = QuestSaveCodec.Strip(document);
-        return snapshot.Save.SequenceEqual(candidateBase) && (snapshot.Quests ?? CharacterQuests.Empty).ValueEquals(candidateQuests);
+        var candidateInventory = InventorySaveCodec.Read(document);
+        var candidateBase = StripStructuredProperties(document);
+        return snapshot.Save.SequenceEqual(candidateBase) &&
+            (snapshot.Quests ?? CharacterQuests.Empty).ValueEquals(candidateQuests) &&
+            (snapshot.Inventory ?? CharacterInventory.Empty).ValueEquals(candidateInventory);
     }
+
+    private static byte[] StripStructuredProperties(SaveDocument document) =>
+        document.WithoutProperties(QuestSaveCodec.FlagProperty, QuestSaveCodec.ListProperty,
+            InventorySaveCodec.ItemsProperty, InventorySaveCodec.CapacitiesProperty);
 
     private static CharacterSnapshot? Read(SqliteDatabase db, ulong id)
     {
@@ -214,7 +265,7 @@ public sealed class SqliteCharacterStore : IDisposable
         CharacterResidence? residence = select.IsNull(8) ? null :
             new(checked((byte)select.Integer(8)), select.IsNull(9) ? null : ulong.Parse(select.Text(9)));
         return new(id, ulong.Parse(select.Text(0)), select.Integer(1), blob, residence, select.Integer(10),
-            ReadTiming(db, id), ReadQuests(db, id.ToString()));
+            ReadTiming(db, id), ReadQuests(db, id.ToString()), ReadInventory(db, id));
     }
 
     private static CharacterTiming ReadTiming(SqliteDatabase db, ulong id)
@@ -319,6 +370,106 @@ public sealed class SqliteCharacterStore : IDisposable
         }
     }
 
+    private static CharacterInventory ReadInventory(SqliteDatabase db, ulong id)
+    {
+        string key = id.ToString();
+        Dictionary<ulong, SavedItemRow> items = [];
+        using (var rows = db.Prepare("""
+            SELECT item_id, template_id, position, wear, max_wear, quantity, flags, created_at, raw
+            FROM character_item WHERE id=?1
+            """))
+        {
+            rows.Bind(1, key);
+            while (rows.Step())
+            {
+                ulong itemId = ulong.Parse(rows.Text(0));
+                items.Add(itemId, new(itemId, checked((ushort)rows.Integer(1)), checked((ushort)rows.Integer(2)),
+                    checked((ushort)rows.Integer(3)), checked((ushort)rows.Integer(4)), checked((ushort)rows.Integer(5)),
+                    checked((byte)rows.Integer(6)), checked((uint)rows.Integer(7)), rows.Blob(8)));
+            }
+        }
+
+        Dictionary<int, int> capacities = [];
+        using (var rows = db.Prepare("SELECT box, capacity FROM character_bag_capacity WHERE id=?1"))
+        {
+            rows.Bind(1, key);
+            while (rows.Step()) capacities.Add(checked((int)rows.Integer(0)), checked((int)rows.Integer(1)));
+        }
+        return new(items, capacities);
+    }
+
+    private static void WriteInventory(SqliteDatabase db, ulong id, CharacterInventory? previous, CharacterInventory next)
+    {
+        string key = id.ToString();
+        var prevItems = (previous ?? CharacterInventory.Empty).Items;
+        foreach (var itemId in prevItems.Keys)
+        {
+            if (next.Items.ContainsKey(itemId)) continue;
+            using var delete = db.Prepare("DELETE FROM character_item WHERE id=?1 AND item_id=?2");
+            delete.Bind(1, key);
+            delete.Bind(2, itemId.ToString());
+            delete.Step();
+        }
+
+        int temporaryPosition = 0;
+        foreach (var item in next.Items.Values)
+        {
+            if (!prevItems.TryGetValue(item.Id, out var oldItem) || oldItem.Position == item.Position) continue;
+            using var move = db.Prepare("UPDATE character_item SET position=?3 WHERE id=?1 AND item_id=?2");
+            move.Bind(1, key);
+            move.Bind(2, item.Id.ToString());
+            move.Bind(3, --temporaryPosition);
+            move.Step();
+        }
+
+        foreach (var item in next.Items.Values)
+        {
+            bool exists = prevItems.TryGetValue(item.Id, out var oldItem);
+            if (oldItem != null && InventorySaveCodec.SameItem(oldItem, item)) continue;
+            using var write = db.Prepare(exists ? """
+                UPDATE character_item SET template_id=?3, position=?4, quantity=?5, wear=?6, max_wear=?7,
+                    flags=?8, created_at=?9, raw=?10 WHERE id=?1 AND item_id=?2
+                """ : """
+                INSERT INTO character_item(id, item_id, template_id, position, quantity, wear, max_wear, flags, created_at, raw)
+                VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                """);
+            write.Bind(1, key);
+            write.Bind(2, item.Id.ToString());
+            write.Bind(3, item.Template);
+            write.Bind(4, item.Position);
+            write.Bind(5, item.Quantity);
+            write.Bind(6, item.Wear);
+            write.Bind(7, item.MaxWear);
+            write.Bind(8, item.Flags);
+            write.Bind(9, item.CreatedAt);
+            write.Bind(10, InventorySaveCodec.ProjectRaw(item));
+            write.Step();
+        }
+
+        var prevCapacities = (previous ?? CharacterInventory.Empty).Capacities;
+        foreach (var box in prevCapacities.Keys)
+        {
+            if (next.Capacities.ContainsKey(box)) continue;
+            using var delete = db.Prepare("DELETE FROM character_bag_capacity WHERE id=?1 AND box=?2");
+            delete.Bind(1, key);
+            delete.Bind(2, box);
+            delete.Step();
+        }
+
+        foreach (var (box, capacity) in next.Capacities)
+        {
+            if (prevCapacities.TryGetValue(box, out int oldCapacity) && oldCapacity == capacity) continue;
+            using var upsert = db.Prepare("""
+                INSERT INTO character_bag_capacity(id, box, capacity) VALUES(?1, ?2, ?3)
+                ON CONFLICT(id, box) DO UPDATE SET capacity=excluded.capacity
+                """);
+            upsert.Bind(1, key);
+            upsert.Bind(2, box);
+            upsert.Bind(3, capacity);
+            upsert.Step();
+        }
+    }
+
     private static List<SavedQuestUnit> CheckpointQuestUpdates(CharacterQuests? previous, SavedQuestUnit[]? checkpoint)
     {
         List<SavedQuestUnit> updates = [];
@@ -376,24 +527,32 @@ public sealed class SqliteCharacterStore : IDisposable
             throw new InvalidDataException("character save identity mismatch");
         var location = SavedLocation.Read(document);
         bool saveHasQuests = QuestSaveCodec.HasQuestProperties(document);
+        bool saveHasInventory = InventorySaveCodec.HasInventoryProperties(document);
         var effectiveQuests = write.Quests ?? (saveHasQuests ? QuestSaveCodec.Read(document) : null);
-        byte[] baseSave = saveHasQuests ? QuestSaveCodec.Strip(document) : write.Save;
+        var effectiveInventory = write.Inventory ?? (saveHasInventory ? InventorySaveCodec.Read(document) : null);
+        byte[] baseSave = saveHasQuests || saveHasInventory ? StripStructuredProperties(document) : write.Save;
         if (effectiveQuests != null) QuestSaveCodec.Validate(effectiveQuests);
-        byte[] digest = Digest(write, baseSave, effectiveQuests);
-        byte[]? legacyDigest = saveHasQuests && write.Quests == null ? Digest(write, write.Save, null) : null;
+        if (effectiveInventory != null) InventorySaveCodec.Validate(effectiveInventory);
+        byte[] digest = Digest(write, baseSave, effectiveQuests, effectiveInventory);
+        List<byte[]> legacyDigests = [];
+        if (saveHasInventory && write.Inventory == null)
+            legacyDigests.Add(Digest(write, saveHasQuests ? QuestSaveCodec.Strip(document) : write.Save, effectiveQuests, null));
+        if (saveHasQuests && write.Quests == null && write.Inventory == null)
+            legacyDigests.Add(Digest(write, write.Save, null, null));
         lock (gate)
-            return Commit(Connection(), write with { Save = baseSave, Quests = effectiveQuests }, beforeCommit, location, digest, legacyDigest);
+            return Commit(Connection(), write with { Save = baseSave, Quests = effectiveQuests, Inventory = effectiveInventory },
+                beforeCommit, location, digest, legacyDigests);
     }
 
     private static CharacterReceipt Commit(SqliteDatabase db, CharacterWrite write, Action? beforeCommit,
-        V11Location location, byte[] digest, byte[]? legacyDigest)
+        V11Location location, byte[] digest, IReadOnlyList<byte[]> legacyDigests)
     {
         db.Execute("BEGIN IMMEDIATE");
         try
         {
             var previous = Read(db, write.Id);
             EnsureOwner(write, previous);
-            if (FindReceipt(db, write, digest, legacyDigest) is long replay)
+            if (FindReceipt(db, write, digest, legacyDigests) is long replay)
             {
                 db.Execute("COMMIT");
                 return new(replay, true);
@@ -404,6 +563,7 @@ public sealed class SqliteCharacterStore : IDisposable
             var slot = previous == null ? FindSlot(db, write.Account) : 0;
             WriteState(db, write, previous, revision, slot, location);
             if (write.Quests != null) WriteQuests(db, write.Id.ToString(), previous?.Quests, write.Quests);
+            if (write.Inventory != null) WriteInventory(db, write.Id, previous?.Inventory, write.Inventory);
             if (write.Timing != null) WriteTiming(db, write.Id, write.Timing);
             using (var receipt = db.Prepare("INSERT INTO operation_receipt(id, operation, revision, digest) VALUES(?1, ?2, ?3, ?4)"))
             {
@@ -514,14 +674,14 @@ public sealed class SqliteCharacterStore : IDisposable
         if (previous != null && previous.Account != write.Account) throw new CharacterConflictException("character owner changed");
     }
 
-    private static long? FindReceipt(SqliteDatabase db, CharacterWrite write, byte[] digest, byte[]? legacyDigest)
+    private static long? FindReceipt(SqliteDatabase db, CharacterWrite write, byte[] digest, IReadOnlyList<byte[]> legacyDigests)
     {
         using var receipt = db.Prepare("SELECT revision, digest FROM operation_receipt WHERE id=?1 AND operation=?2");
         receipt.Bind(1, write.Id.ToString());
         receipt.Bind(2, write.OperationId.ToString("N"));
         if (!receipt.Step()) return null;
         var storedDigest = receipt.Blob(1);
-        if (!digest.SequenceEqual(storedDigest) && (legacyDigest == null || !legacyDigest.SequenceEqual(storedDigest)))
+        if (!digest.SequenceEqual(storedDigest) && !legacyDigests.Any(legacyDigest => legacyDigest.SequenceEqual(storedDigest)))
             throw new CharacterConflictException("operation id already used");
         return receipt.Integer(0);
     }
@@ -606,9 +766,10 @@ public sealed class SqliteCharacterStore : IDisposable
         if (db.Changes != 1) throw new CharacterConflictException("character revision changed");
     }
 
-    private static byte[] Digest(CharacterWrite write, byte[] baseSave, CharacterQuests? quests)
+    private static byte[] Digest(CharacterWrite write, byte[] baseSave, CharacterQuests? quests, CharacterInventory? inventory)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        if (inventory != null) hash.AppendData([0xff]);
         var metadata = FormattableString.Invariant($"{write.Account}/{write.ExpectedRevision}/{write.Residence?.HomeLine}/{write.Residence?.Guild}/{write.GameTick}");
         hash.AppendData(System.Text.Encoding.ASCII.GetBytes(metadata));
         hash.AppendData([0]);
@@ -616,6 +777,7 @@ public sealed class SqliteCharacterStore : IDisposable
         if (write.Timing != null)
             hash.AppendData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(write.Timing));
         if (quests != null) QuestSaveCodec.AppendCanonicalDigest(hash, quests);
+        if (inventory != null) InventorySaveCodec.AppendCanonicalDigest(hash, inventory);
         return hash.GetHashAndReset();
     }
 

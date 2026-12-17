@@ -255,7 +255,7 @@ public sealed partial class OnlineCombat
     {
         var snapshot = ReadPlayerState(peer);
         if (snapshot == null) return false;
-        var save = snapshot.Save;
+        var save = controlPlane.Materialize(snapshot);
         try
         {
             switch (effect)

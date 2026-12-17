@@ -85,7 +85,8 @@ public sealed partial class OnlineCombat
         session.OpenLootTargetId = 0;
         try
         {
-            var packets = World.Collect(session, target, snapshot.Save, blob => WritePlayerSave(snapshot, blob), clock());
+            var packets = World.Collect(session, target, controlPlane.Materialize(snapshot),
+                blob => WritePlayerSave(snapshot, blob), clock());
             return packets.Select(packet => new WorldDelivery(session, packet)).ToArray();
         }
         catch (InvalidDataException) { return []; }
@@ -376,7 +377,8 @@ public sealed partial class OnlineCombat
     private CharacterSnapshot? ReadPlayerState(OnlinePlayer player) =>
         controlPlane.ReadCharacter(player.AccountId, player.CharacterId);
 
-    private byte[]? ReadPlayerSave(OnlinePlayer player) => ReadPlayerState(player)?.Save;
+    private byte[]? ReadPlayerSave(OnlinePlayer player) =>
+        ReadPlayerState(player) is { } state ? controlPlane.Materialize(state) : null;
 
     private void WritePlayerSave(CharacterSnapshot previous, byte[] updated) =>
         controlPlane.UpdateCharacter(previous, updated);

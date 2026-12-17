@@ -324,6 +324,9 @@ public sealed class OfflineControlPlane : IDisposable
     public bool MatchesSnapshot(CharacterSnapshot expected, byte[] candidateV11) =>
         database != null ? SqliteCharacterStore.MatchesV11(expected, candidateV11) : expected.Save.SequenceEqual(candidateV11);
 
+    public byte[] Materialize(CharacterSnapshot snapshot) =>
+        database != null ? SqliteCharacterStore.MaterializeV11(snapshot) : snapshot.Save;
+
     public CharacterSnapshot? ReadCharacter(ulong account, ulong id)
     {
         if (database != null)
@@ -346,13 +349,13 @@ public sealed class OfflineControlPlane : IDisposable
     }
 
     public void UpdateCharacter(CharacterSnapshot expected, byte[] blob, CharacterResidence? residence = null,
-        CharacterTiming? timing = null, CharacterQuests? quests = null)
+        CharacterTiming? timing = null, CharacterQuests? quests = null, CharacterInventory? inventory = null)
     {
         if (database != null)
         {
             writeQueue?.WaitForIdle(expected.Id);
             long tick = Math.Max(TimeTick(), expected.GameTick);
-            database.Commit(new(expected.Id, expected.Account, expected.Revision, Guid.NewGuid(), blob, residence, tick, timing, quests));
+            database.Commit(new(expected.Id, expected.Account, expected.Revision, Guid.NewGuid(), blob, residence, tick, timing, quests, inventory));
         }
         else
         {
