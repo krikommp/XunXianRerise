@@ -206,14 +206,6 @@ public sealed class LobbyPacketHandler
         return session.InWorld ? GatewayPacketHandlers.Deliver(game.RequestExit(session.Player), allPeers) : [];
     }
 
-    internal void LeaveWorld(GatewayPeerSession session, IReadOnlyCollection<GatewayPeerSession> allPeers, List<OutboundDelivery> deliveries)
-    {
-        if (session.InWorld)
-            deliveries.AddRange(GatewayPacketHandlers.Deliver(game.Leave(session.Player), allPeers));
-        session.SelectedCharacterId = null;
-        session.SelectedLineIndex = null;
-    }
-
     public IReadOnlyList<OutboundDelivery> TransferPlayerToScene(
         GatewayPeerSession session,
         ushort targetSceneId,
@@ -224,12 +216,6 @@ public sealed class LobbyPacketHandler
         return session.InWorld
             ? GatewayPacketHandlers.Deliver(game.Transfer(session.Player, targetSceneId, targetPos, sightRadius), allPeers)
             : [];
-    }
-
-    public void PersistSessionSave(GatewayPeerSession session)
-    {
-        if (!session.InWorld) return;
-        game.SaveSession(session.Player);
     }
 
 }

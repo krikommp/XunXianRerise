@@ -1,10 +1,6 @@
-using Server;
-using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
 using XunXian.Runtime.Combat;
-using XunXian.Runtime.ControlPlane;
-using XunXian.Runtime.Inventory;
 using XunXian.Runtime.Scenes;
 using XunXian.Protocol;
 
@@ -21,25 +17,12 @@ public sealed class GatewayPacketHandlers
     public OnlineCombat Combat => Game.Combat;
     public SocialPacketHandler Social { get; }
 
-    public GatewayPacketHandlers(
-        OfflineControlPlane controlPlane,
-        SceneSightSync? sightSync = null,
-        SavedScene? scene = null,
-        Func<ushort, byte, SavedScene?>? sceneResolver = null,
-        IReadOnlySet<int>? clientSyncAttributeIds = null,
-        Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null,
-        FieldCombatEngine? fieldEngine = null,
-        ItemUseRuntime? itemUseRuntime = null,
-        Func<double>? now = null)
+    public GatewayPacketHandlers(OnlineGame game)
     {
-        Game = new OnlineGame(controlPlane, sightSync, fieldEngine, sceneResolver ?? ((_, _) => scene), tableRowLookup,
-            now, itemUse: itemUseRuntime, clientSyncAttributeIds: clientSyncAttributeIds);
+        Game = game;
         lobby = new LobbyPacketHandler(Game);
         Social = new SocialPacketHandler();
     }
-
-    public IReadOnlyList<OutboundDelivery> Tick(IReadOnlyCollection<GatewayPeerSession> peers, double now, double sight,
-        GameplayRuntime? gameplay = null) => Deliver(Game.Step(now, sight, gameplay), peers);
 
     internal static OutboundDelivery[] Deliver(IEnumerable<WorldDelivery> deliveries, IReadOnlyCollection<GatewayPeerSession> peers)
     {

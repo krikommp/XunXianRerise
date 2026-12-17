@@ -4,6 +4,7 @@ using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
 using XunXian.Protocol;
+using XunXian.Runtime.Scenes;
 using System.Text;
 
 namespace Server;
@@ -33,7 +34,7 @@ static class GatewayCharacters
         Seed(plane, "roster", 42);
         Seed(plane, "roster", 43);
         Seed(plane, "other", 44);
-        var handlers = new GatewayPacketHandlers(plane);
+        var handlers = new GatewayPacketHandlers(new OnlineGame(plane));
         using var game = handlers.Game;
         var peer = new GatewayPeerSession(1) { OriginalClient = true };
         void Send(byte[] body) => handlers.DispatchChannel(peer, 0,
@@ -64,7 +65,7 @@ static class GatewayCharacters
     {
         var plane = new OfflineControlPlane();
         Seed(plane, "native-exit", 42);
-        var handlers = new GatewayPacketHandlers(plane);
+        var handlers = new GatewayPacketHandlers(new OnlineGame(plane));
         using var game = handlers.Game;
         game.Lines = new([new(1, new(1, 1), "贪狼")], 1);
         var peer = new GatewayPeerSession(1)
@@ -99,7 +100,7 @@ static class GatewayCharacters
     {
         var plane = new OfflineControlPlane();
         Seed(plane, "entrant", 42);
-        var handlers = new GatewayPacketHandlers(plane, clientSyncAttributeIds: new HashSet<int> { 8, 7 });
+        var handlers = new GatewayPacketHandlers(new OnlineGame(plane, clientSyncAttributeIds: new HashSet<int> { 8, 7 }));
         using var game = handlers.Game;
         var first = new GatewayPeerSession(1) { OriginalClient = true };
         var second = new GatewayPeerSession(2) { OriginalClient = true, RoutedLine = 1 };

@@ -152,7 +152,9 @@ static class OnlineWorldTests
     [Test]
     static void observers_follow_movement_leave_transfer_and_reconnect()
     {
-        var server = new NativeGatewayServer();
+        var plane = new OfflineControlPlane();
+        using var game = new OnlineGame(plane);
+        var server = new NativeGatewayServer(game);
         var handlers = server.Handlers;
         GatewayPeerSession Login(int slot, string account, ulong id)
         {
@@ -166,26 +168,26 @@ static class OnlineWorldTests
             Check.True(peer.InWorld);
             return peer;
         }
-        GatewayCharacters.Seed(server.ControlPlane, "alpha", 1);
-        GatewayCharacters.Seed(server.ControlPlane, "beta", 2);
-        GatewayCharacters.Seed(server.ControlPlane, "gamma", 3, 100);
+        GatewayCharacters.Seed(plane, "alpha", 1);
+        GatewayCharacters.Seed(plane, "beta", 2);
+        GatewayCharacters.Seed(plane, "gamma", 3, 100);
         var a = Login(1, "alpha", 1);
         var b = Login(2, "beta", 2);
         var c = Login(3, "gamma", 3);
-        Check.True(server.SightSync.Sees(a.CharacterId, b.AutoId) && server.SightSync.Sees(b.CharacterId, a.AutoId));
+        Check.True(server.Handlers.Game.Sight.Sees(a.CharacterId, b.AutoId) && server.Handlers.Game.Sight.Sees(b.CharacterId, a.AutoId));
         var old = b.AutoId;
         var transfer = handlers.Lobby.TransferPlayerToScene(b, 2, new(0, 1, 0), server.Sessions.Values, 20);
         Check.True(transfer.Any(d => d.Target == a && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x80));
-        Check.True(!server.SightSync.Sees(a.CharacterId, old) && !server.SightSync.Sees(a.CharacterId, c.AutoId));
-        Check.True(!server.SightSync.Sees(b.CharacterId, a.AutoId));
+        Check.True(!server.Handlers.Game.Sight.Sees(a.CharacterId, old) && !server.Handlers.Game.Sight.Sees(a.CharacterId, c.AutoId));
+        Check.True(!server.Handlers.Game.Sight.Sees(b.CharacterId, a.AutoId));
         handlers.Lobby.TransferPlayerToScene(b, 1, new(3, 1, 0), server.Sessions.Values, 20);
-        Check.True(server.SightSync.Sees(a.CharacterId, b.AutoId));
+        Check.True(server.Handlers.Game.Sight.Sees(a.CharacterId, b.AutoId));
         var previous = b.AutoId;
         handlers.DispatchChannel(b, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldReturnToSelection()), server.Sessions.Values);
         server.DisconnectSession(2);
         var again = Login(2, "beta", 2);
-        Check.True(again.AutoId != previous && !server.SightSync.Sees(a.CharacterId, previous));
-        Check.True(server.SightSync.Sees(a.CharacterId, again.AutoId));
+        Check.True(again.AutoId != previous && !server.Handlers.Game.Sight.Sees(a.CharacterId, previous));
+        Check.True(server.Handlers.Game.Sight.Sees(a.CharacterId, again.AutoId));
         Check.Equal(new Vec3F(3, 1, 0), again.Position);
     }
 
@@ -245,7 +247,9 @@ static class OnlineWorldTests
     static void original_motion_broadcasts_and_reenters_sight_on_ground()
     {
         double now = 100;
-        var server = new NativeGatewayServer(now: () => now);
+        var plane = new OfflineControlPlane();
+        using var game = new OnlineGame(plane, now: () => now);
+        var server = new NativeGatewayServer(game);
         var combat = server.Handlers.Combat;
         combat.World.Maps = new FieldMapFixture();
         combat.ConfigureSkills(new GatewaySkillFixture());
@@ -258,39 +262,41 @@ static class OnlineWorldTests
         }).ToArray();
         foreach (var peer in peers)
         {
-            GatewayCharacters.Seed(server.ControlPlane, $"hero{peer.AccountId}", peer.CharacterId, 10, 10);
+            GatewayCharacters.Seed(plane, $"hero{peer.AccountId}", peer.CharacterId, 10, 10);
             peer.AccountId = OfflineCharacters.AccountId($"hero{peer.AccountId}");
             peer.Player.UsesNativeWorldFeatures = peer.OriginalClient;
-            Check.True(server.Handlers.Game.Enter(peer.Player, server.ControlPlane.ReadSave(peer.CharacterId.ToString())!, 5) != null);
+            Check.True(server.Handlers.Game.Enter(peer.Player, plane.ReadSave(peer.CharacterId.ToString())!, 5) != null);
         }
-        server.Handlers.Tick(peers, now, 5);
+        GatewayPacketHandlers.Deliver(game.Step(now, 5), peers);
         var a = peers[0];
         var b = peers[1];
         var route = NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs,
             NativeAppCodecs.EncodeWorldMove(20, 0, 10, npc.NavId));
         var move = server.Handlers.DispatchChannel(a, 0, route, peers, 5);
         Check.True(move.Any(d => d.Target == a && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x81));
-        server.Handlers.Tick(peers, ++now, 5);
+        GatewayPacketHandlers.Deliver(game.Step(++now, 5), peers);
         Check.True(a.Position.X > 10 && a.Position.X < 20);
         now += 2;
-        server.Handlers.Tick(peers, now, 5);
+        GatewayPacketHandlers.Deliver(game.Step(now, 5), peers);
         Check.Equal(new Vec3F(20, 70, 10), a.Position);
         Check.True(!npc.Observers.Contains(a.AutoId) && npc.Observers.Contains(b.AutoId));
         var back = NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs,
             NativeAppCodecs.EncodeWorldMove(10, 0, 10, npc.NavId));
         server.Handlers.DispatchChannel(a, 0, back, peers, 5);
-        var entered = server.Handlers.Tick(peers, ++now, 5);
+        var entered = GatewayPacketHandlers.Deliver(game.Step(++now, 5), peers);
         Check.True(entered.Any(d => d.Target == b && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0xB4));
-        Check.True(server.SightSync.Sees(a.CharacterId, b.AutoId) && server.SightSync.Sees(b.CharacterId, a.AutoId));
+        Check.True(server.Handlers.Game.Sight.Sees(a.CharacterId, b.AutoId) && server.Handlers.Game.Sight.Sees(b.CharacterId, a.AutoId));
         Check.Equal(2, npc.Observers.Count);
-        server.Handlers.Tick(peers, ++now, 5);
+        GatewayPacketHandlers.Deliver(game.Step(++now, 5), peers);
         Check.True(a.Walk == null);
     }
 
     internal static void Verify(string root)
     {
+        string saveRoot = Path.Combine(root, "gateway-test-saves");
+        var saves = new OfflineControlPlane(saveRoot);
         var opts = GatewayRunner.ParseOptions(["--dpk", Environment.GetEnvironmentVariable("XX_MAIN_ROOT")!,
-            "--scene-id", "300", "--scenes", root]);
+            "--scene-id", "300", "--scenes", root, "--saves", saveRoot]);
         using var app = new GatewayApplication(opts);
         var server = app.Server;
         var combat = server.Handlers.Combat;
@@ -313,7 +319,7 @@ static class OnlineWorldTests
         }).ToArray();
         var tables = ResourceCatalog.Read(opts.DpkPath!).OpenTableManager([StarterInventory.BoxTable,
             KnownTableIds.Item, KnownTableIds.Model, KnownTableIds.Career, KnownTableIds.GlobalSetting]);
-        server.Handlers.Lobby.CharacterSetup = NewCharacterSetup.FromTables(300, target.Position, tables);
+        app.Game.Characters.Setup = NewCharacterSetup.FromTables(300, target.Position, tables);
         var first = new List<XunXian.Gateway.Handlers.OutboundDelivery>();
         foreach (var peer in clients)
         {
@@ -323,12 +329,12 @@ static class OnlineWorldTests
             Send(NativeAppCodecs.EncodeGmsLoginReq(account, "pw"));
             Send(NativeAppCodecs.EncodeGmsCharInfoReq());
             var id = peer.CharacterId;
-            Check.True(server.ControlPlane.ReadSave(id.ToString()) == null);
+            Check.True(saves.ReadSave(id.ToString()) == null);
             var name = System.Text.Encoding.ASCII.GetBytes(account);
             Send([0x04, 0x03, (byte)name.Length, .. name, 3, 4, 0, 0, 0, 1]);
             Check.True(first.Any(d => d.Target == peer && NativeAppCodecs.EncodeServerMessage(d.Message).AsSpan().SequenceEqual(
                 new byte[] { 0x70, 4, 3, 0 })));
-            var createdSave = new OfflineCharacters(server.ControlPlane).Read(OfflineCharacters.AccountId(account), id);
+            var createdSave = app.Game.Characters.Read(OfflineCharacters.AccountId(account), id);
             Check.True(createdSave != null);
             Check.Equal(account, peer.CharacterName);
             Check.Equal(4, peer.Player.Appearance.Model);
@@ -341,8 +347,8 @@ static class OnlineWorldTests
             Check.Equal(300, peer.SceneId);
             Check.True(peer.Player.Navigation != null && peer.AreaId != 0);
         }
-        Check.True(server.SightSync.Sees(clients[0].CharacterId, clients[1].AutoId) &&
-            server.SightSync.Sees(clients[1].CharacterId, clients[0].AutoId));
+        Check.True(server.Handlers.Game.Sight.Sees(clients[0].CharacterId, clients[1].AutoId) &&
+            server.Handlers.Game.Sight.Sees(clients[1].CharacterId, clients[0].AutoId));
         foreach (var client in clients)
         {
             var creation = first.Single(d => d.Target == client && d.Message is NpcCreate npc && npc.ObjectAutoId == target.ObjectId);

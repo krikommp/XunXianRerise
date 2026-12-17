@@ -10,6 +10,7 @@ using XunXian.Resources.World;
 using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
 using XunXian.Runtime.Inventory;
+using XunXian.Runtime.Scenes;
 
 namespace Server;
 
@@ -192,7 +193,7 @@ static class Phase2bCombatCoreTests
 
             var saves = dir.CreateSubdirectory("saves");
             var plane = new OfflineControlPlane(saves.FullName);
-            var handlers = new GatewayPacketHandlers(plane, itemUseRuntime: runtime);
+            var handlers = new GatewayPacketHandlers(new OnlineGame(plane, itemUse: runtime));
             using var game = handlers.Game;
             var peer = new GatewayPeerSession(1) { AccountId = 1, CharacterId = 1 };
             plane.WriteSave("1", blob);

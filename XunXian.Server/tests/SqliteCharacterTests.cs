@@ -158,7 +158,7 @@ static class SqliteCharacterTests
             var options = GatewayRunner.ParseOptions(["--character-db", path, "--port", "0"]);
             using (var app = new GatewayApplication(options))
             {
-                GatewayCharacters.Seed(app.Server.ControlPlane, "walplayer", 94);
+                GatewayCharacters.Seed(new OfflineControlPlane(null, new SqliteCharacterStore(path)), "walplayer", 94);
                 await using var host = new NativeGatewayHost(app.Server);
                 host.Start();
                 await using var client = new NativeGatewayClient("127.0.0.1", host.BoundPort);

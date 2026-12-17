@@ -3,6 +3,7 @@ using System.Text;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Transport;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Scenes;
 
 namespace Server;
 
@@ -153,9 +154,10 @@ static class Phase4dGatewayNetworkTests
             GatewayCharacters.Seed(plane, "alpha01", 101001);
             GatewayCharacters.Seed(plane, "beta02", 101002);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene"), new SceneTemplate(1, 1, 20), 1);
-            var server = new NativeGatewayServer(plane, scene);
+            using var game = new OnlineGame(plane, scenes: (_, _) => scene);
+            var server = new NativeGatewayServer(game);
             var tickets = throughLine ? new LineTickets() : null;
-            await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0)
+            await using var host = new NativeGatewayHost(server, host: "127.0.0.1", port: 0)
             {
                 SightRadius = 20.0,
                 Tickets = tickets

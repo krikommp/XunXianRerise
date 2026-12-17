@@ -45,7 +45,7 @@ public sealed partial class OnlineGame : IDisposable
     public OnlineGame(OfflineControlPlane storage, SceneSightSync? sight = null, FieldCombatEngine? field = null,
         Func<ushort, byte, SavedScene?>? scenes = null, Func<int, int, IReadOnlyList<string>?>? tables = null,
         Func<double>? now = null, Func<int, int>? draw = null, ItemUseRuntime? itemUse = null,
-        IReadOnlySet<int>? clientSyncAttributeIds = null)
+        IReadOnlySet<int>? clientSyncAttributeIds = null, GameplayRuntime? gameplay = null)
     {
         this.storage = storage;
         Sight = sight ?? new SceneSightSync();
@@ -53,6 +53,7 @@ public sealed partial class OnlineGame : IDisposable
         this.tables = tables;
         this.itemUse = itemUse;
         this.clientSyncAttributeIds = clientSyncAttributeIds;
+        this.gameplay = gameplay;
         Characters = new(storage);
         this.now = now ?? (() => storage.GameTime);
         Combat = new(field, storage, this.now, draw ?? Random.Shared.Next);
@@ -138,12 +139,10 @@ public sealed partial class OnlineGame : IDisposable
         return new(player, snapshot, deliveries);
     }
 
-    public bool Hold(OnlinePlayer player, long epoch, double seconds)
+    private void Hold(OnlinePlayer player, double seconds)
     {
-        if (!Registered(player) || player.SessionEpoch != epoch) return false;
         disconnectDeadlines.TryAdd(player, now() + seconds);
         exitDeadlines.Remove(player);
-        return true;
     }
 
     public IReadOnlyList<WorldDelivery> RequestExit(OnlinePlayer player)
@@ -176,7 +175,7 @@ public sealed partial class OnlineGame : IDisposable
             storage.UpdateCharacter(current, updated, timing: timingChanged ? timing : null);
     }
 
-    public IReadOnlyList<WorldDelivery> ExpireDisconnected(double time)
+    private IReadOnlyList<WorldDelivery> ExpireDisconnected(double time)
     {
         var deliveries = new List<WorldDelivery>();
         foreach (var (player, expiry) in disconnectDeadlines.ToArray())
@@ -306,7 +305,7 @@ public sealed partial class OnlineGame : IDisposable
         return deliveries;
     }
 
-    public IReadOnlyList<WorldDelivery> Step(double time, double sight, GameplayRuntime? gameplay = null)
+    private IReadOnlyList<WorldDelivery> StepFrame(double time, double sight)
     {
         long frame = checked((long)Math.Floor(time * 1000 / WorldClock.StepMs));
         if (frame <= lastFrame) return [];
@@ -325,6 +324,7 @@ public sealed partial class OnlineGame : IDisposable
         if (gameplay != null)
         {
             gameplay.Tick(time);
+            // Resident-script announcements are global. Module notices above may target a scene or line.
             foreach (var notice in gameplay.DrainNotices())
                 foreach (var player in Players)
                     deliveries.Add(new(player, new SceneText(notice.EventId)));

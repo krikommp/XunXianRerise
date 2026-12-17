@@ -58,11 +58,13 @@ static class Phase4cGatewayResidentTests
     [Test]
     static void gateway_sight_lobby_world_entry_and_server_session()
     {
-        var server = new NativeGatewayServer();
+        var plane = new XunXian.Runtime.ControlPlane.OfflineControlPlane();
+        using var game = new OnlineGame(plane);
+        var server = new NativeGatewayServer(game);
         var session = new GatewayPeerSession(2) { ClientId = 100, OriginalClient = true };
         server.Sessions.Add(2, session);
         const string account = "hero01";
-        server.ControlPlane.WriteSave("9001", SaveWriter.EncodePlayerSave(9001, XunXian.Runtime.ControlPlane.OfflineCharacters.AccountId(account), "测试剑客",
+        plane.WriteSave("9001", SaveWriter.EncodePlayerSave(9001, XunXian.Runtime.ControlPlane.OfflineCharacters.AccountId(account), "测试剑客",
             sceneId: 1, gzsIndex: 1, positionXyz: [10, 0, 10]));
         server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsLoginReq(account, "pw")), server.Sessions.Values, 60);
         var lineReplies = server.Handlers.DispatchChannel(session, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, [0x07]), server.Sessions.Values, 60).Select(d => NativeAppCodecs.EncodeServerMessage(d.Message)).ToList();
@@ -93,7 +95,7 @@ static class Phase4cGatewayResidentTests
         Check.True(!query.NearbyPlayers.ContainsKey(3));
         Check.True(query.NearbyObjects.ContainsKey(50));
 
-        var diff1 = server.SightSync.UpdateObserver(query);
+        var diff1 = game.Sight.UpdateObserver(query);
         Check.Equal(1, diff1.EnteredPlayers.Count);
         Check.Equal(2, diff1.EnteredPlayers[0]);
     }

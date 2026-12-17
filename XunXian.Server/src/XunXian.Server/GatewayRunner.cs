@@ -23,17 +23,16 @@ public static partial class GatewayRunner
             stop.Set();
         }
 
-        var configured = app.Server.Handlers.Game.Lines?.All.Where(l => l.EntryPort != null)
+        var configured = app.Game.Lines?.All.Where(l => l.EntryPort != null)
             .ToDictionary(l => l.EntryPort!.Value, l => (byte?)l.WireIndex) ?? [];
         foreach (int port in opts.LinePorts ?? []) configured.TryAdd(port, null);
         if (configured.Count != 0 && (opts.Host != "127.0.0.1" || configured.ContainsKey(opts.Port)))
             throw new ArgumentException("line entry requires a separate loopback gateway");
         var tickets = configured.Count != 0 ? new LineTickets() : null;
-        var host = new NativeGatewayHost(app.Server, app.Gameplay, opts.Host, opts.Port)
+        var host = new NativeGatewayHost(app.Server, opts.Host, opts.Port)
         {
             SightRadius = opts.SightRadius,
-            Tickets = tickets,
-            DisconnectRetentionSeconds = opts.ReconnectSeconds
+            Tickets = tickets
         };
         var lines = new List<LocalLineHost>();
         var watchers = new List<Task>();
@@ -43,12 +42,12 @@ public static partial class GatewayRunner
             host.Start();
             foreach (var (port, line) in configured) lines.Add(new LocalLineHost(port, host.BoundPort, tickets, line));
             foreach (string project in opts.DevelopmentProjects ?? [])
-                watchers.Add(ModuleDevelopment.WatchAsync(app.Server.Handlers.Game.Modules, project,
+                watchers.Add(ModuleDevelopment.WatchAsync(app.Game.Modules, project,
                     result => Console.Error.WriteLine(result.Succeeded
                         ? $"Staged module {result.Manifest!.Id} {result.Manifest.Version}" : result.Output), background.Token));
             if (opts.ModuleReleasePath != null)
             {
-                var administration = new ModuleAdministration(app.Server.Handlers.Game.Modules,
+                var administration = new ModuleAdministration(app.Game.Modules,
                     (actor, _) => actor == ModuleReleaseFile.Actor, audit => Console.Error.WriteLine(
                         $"{audit.Utc:O} {audit.Actor} {audit.Action} {audit.Target} accepted={audit.Accepted}"));
                 watchers.Add(new ModuleReleaseFile(opts.ModuleReleasePath, administration).WatchAsync(background.Token));

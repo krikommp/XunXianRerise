@@ -5,6 +5,7 @@ using XunXian.Gateway.Transport;
 using XunXian.Resources.Mount;
 using XunXian.Resources.World;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Scenes;
 
 namespace Server;
 
@@ -21,7 +22,7 @@ static class GatewayFaultTests
             GatewayCharacters.Seed(plane, "savefault", 321);
             GatewayCharacters.Seed(plane, "otherpeer", 322);
             var before = plane.ReadSave("321")!;
-            await using var host = new NativeGatewayHost(new NativeGatewayServer(plane));
+            await using var host = new NativeGatewayHost(new NativeGatewayServer(new OnlineGame(plane)));
             host.Start();
             await using var a = new NativeGatewayClient("127.0.0.1", host.BoundPort);
             await using var b = new NativeGatewayClient("127.0.0.1", host.BoundPort);
@@ -60,7 +61,9 @@ static class GatewayFaultTests
     [Test]
     static async Task full_peer_send_window_does_not_break_same_delivery_batch()
     {
-        var server = new NativeGatewayServer();
+        var plane = new OfflineControlPlane();
+        using var game = new OnlineGame(plane);
+        var server = new NativeGatewayServer(game);
         await using var host = new NativeGatewayHost(server);
         GatewayPeerSession Enter(int port, uint client, ulong character)
         {
@@ -72,11 +75,11 @@ static class GatewayFaultTests
             host.ProcessDatagram(addr, NativeTransport.EncodeProof(secret, 1, challenge.ServerSlot));
             var peer = server.Sessions[challenge.ServerSlot];
             var account = $"fault{character}";
-            GatewayCharacters.Seed(server.ControlPlane, account, character);
+            GatewayCharacters.Seed(plane, account, character);
             peer.AccountId = OfflineCharacters.AccountId(account);
             peer.CharacterId = character;
             peer.CharacterName = account;
-            Check.True(server.Handlers.Game.Enter(peer.Player, server.ControlPlane.ReadSave(character.ToString())!, 60) != null);
+            Check.True(server.Handlers.Game.Enter(peer.Player, plane.ReadSave(character.ToString())!, 60) != null);
             peer.WorldEpoch = peer.Player.SessionEpoch;
             return peer;
         }

@@ -19,7 +19,7 @@ static class OnlineInventoryTests
         cells[34] = "8";
         cells[42] = "1";
         IReadOnlyList<string>? Row(int table, int _) => table == EquipmentRuntime.ItemTable ? cells : null;
-        var handlers = new GatewayPacketHandlers(plane, tableRowLookup: Row);
+        var handlers = new GatewayPacketHandlers(new OnlineGame(plane, tables: Row));
         using var game = handlers.Game;
         game.Lines = new([new(1, new(1, 1), "一线"), new(2, new(1, 2), "二线")], 1);
 

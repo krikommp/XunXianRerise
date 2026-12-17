@@ -1,5 +1,6 @@
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Transport;
+using XunXian.Gameplay.Skills;
 using XunXian.Protocol;
 using XunXian.Runtime.ControlPlane;
 using XunXian.Runtime.Scenes;
@@ -8,6 +9,64 @@ namespace Server;
 
 static class SessionMigrationTests
 {
+    [Test]
+    static async Task world_loop_without_udp_publishes_disconnect_after_save_retries()
+    {
+        var root = Directory.CreateTempSubdirectory("xx-world-loop-");
+        try
+        {
+            double time = 10;
+            var saves = new OfflineControlPlane(root.FullName);
+            GatewayCharacters.Seed(saves, "walker", 80);
+            GatewayCharacters.Seed(saves, "viewer", 81);
+            using var game = new OnlineGame(saves, now: () => Volatile.Read(ref time)) { DisconnectRetentionSeconds = 2 };
+            var player = new OnlinePlayer { AccountId = OfflineCharacters.AccountId("walker"), CharacterId = 80 };
+            var observer = new OnlinePlayer { AccountId = OfflineCharacters.AccountId("viewer"), CharacterId = 81 };
+            var original = saves.ReadSave("80")!;
+            Check.True(game.Enter(player, original, 60) != null);
+            Check.True(game.Enter(observer, saves.ReadSave("81")!, 60) != null);
+            player.MoveTo(new(8, 0, 5), 1);
+            int actor = player.AutoId;
+            Check.Equal(0, game.Disconnect(player, player.SessionEpoch, interrupted: true).Count);
+            Check.Equal(0, game.Step(11, 60).Count);
+            Check.True(player.InWorld);
+            var blocked = root.CreateSubdirectory("80.tmp");
+            Check.Equal(0, game.Step(12, 60).Count);
+            Check.True(player.InWorld && game.Sight.Sees(observer.CharacterId, actor));
+            Check.True(original.SequenceEqual(saves.ReadSave("80")!));
+            blocked.Delete();
+            Check.Equal(0, game.Step(12, 60).Count);
+
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var received = new TaskCompletionSource<IReadOnlyList<WorldDelivery>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task Publish(IReadOnlyList<WorldDelivery> deliveries, CancellationToken _)
+            {
+                received.TrySetResult(deliveries);
+                return Task.CompletedTask;
+            }
+            var loop = game.RunAsync(60, Publish, stop.Token);
+            try
+            {
+                try { _ = game.RunAsync(60, Publish, stop.Token); throw new Exception("expected second driver to be rejected"); }
+                catch (InvalidOperationException) { }
+                Volatile.Write(ref time, 13);
+                var delivery = (await received.Task.WaitAsync(stop.Token)).Single();
+                Check.Equal(observer, delivery.Target);
+                Check.Equal(new CharacterOutOfSight((ushort)actor), delivery.Message);
+            }
+            finally
+            {
+                stop.Cancel();
+                await loop;
+            }
+            Check.True(!player.InWorld);
+            var reloaded = new OnlinePlayer { AccountId = player.AccountId, CharacterId = player.CharacterId };
+            Check.True(game.Enter(reloaded, saves.ReadSave("80")!, 60) != null);
+            Check.Equal(new Vec3F(8, 0, 5), reloaded.Position);
+        }
+        finally { root.Delete(true); }
+    }
+
     [Test]
     static void requesting_exit_in_combat_waits_and_only_delivers_success_after_save()
     {
@@ -103,7 +162,8 @@ static class SessionMigrationTests
     {
         var saves = new OfflineControlPlane();
         GatewayCharacters.Seed(saves, "returning", 91);
-        var server = new NativeGatewayServer(saves);
+        using var game = new OnlineGame(saves);
+        var server = new NativeGatewayServer(game);
         await using var host = new NativeGatewayHost(server);
         host.Start();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -114,8 +174,12 @@ static class SessionMigrationTests
         var player = previous.Player;
         int oldId = player.AutoId;
         long oldEpoch = player.SessionEpoch;
-        Check.True(server.Handlers.Game.Hold(player, oldEpoch, 60));
-        Check.Equal(123, player.TakeDamage(123, 1, saves.ReadSave("91")!, blob => saves.WriteSave("91", blob)));
+        lock (game.SyncRoot)
+        {
+            Check.Equal(0, game.Disconnect(player, oldEpoch, interrupted: true).Count);
+            Check.True(player.InWorld);
+            Check.Equal(123, player.TakeDamage(123, 1, saves.ReadSave("91")!, blob => saves.WriteSave("91", blob)));
+        }
 
         await using var current = new NativeGatewayClient("127.0.0.1", host.BoundPort);
         await current.ConnectAsync(12, ct: timeout.Token);
@@ -125,7 +189,8 @@ static class SessionMigrationTests
         Check.Equal(oldId, attached.AutoId);
         Check.Equal(877, attached.CombatHealth);
         Check.True(!previous.InWorld && attached.InWorld);
-        Check.True(!server.Handlers.Game.Hold(player, oldEpoch, 0));
+        game.Disconnect(player, oldEpoch, interrupted: false);
+        Check.True(attached.InWorld);
         await old.CloseAsync();
         var late = server.Handlers.DispatchChannel(previous, 0, NativeAppCodecs.WrapClientRoute(
             NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldMove(99, 0, 0, 1)), server.Sessions.Values);
