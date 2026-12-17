@@ -1,3 +1,4 @@
+using global::Server;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
 using XunXian.Runtime.Scenes;
@@ -20,8 +21,11 @@ public sealed class GatewayPacketHandlers
 
     internal static OutboundDelivery[] Deliver(IEnumerable<WorldDelivery> deliveries, IReadOnlyCollection<GatewayPeerSession> peers)
     {
-        var connections = peers.Where(p => !p.Replaced && (!p.Player.InWorld || p.InWorld))
-            .GroupBy(p => p.Player).ToDictionary(g => g.Key, g => g.First());
+        if (deliveries is IReadOnlyCollection<WorldDelivery> { Count: 0 }) return [];
+        var connections = new Dictionary<OnlinePlayer, GatewayPeerSession>();
+        foreach (var peer in peers)
+            if (!peer.Replaced && (!peer.Player.InWorld || peer.InWorld))
+                connections.TryAdd(peer.Player, peer);
         var projected = new List<OutboundDelivery>();
         foreach (var d in deliveries)
         {
@@ -93,10 +97,12 @@ public sealed class GatewayPacketHandlers
     private OutboundDelivery[] DeliverPrivateChat(GatewayPeerSession session, PrivateChatMessage chat,
         IReadOnlyCollection<GatewayPeerSession> peers)
     {
-        var connections = peers.Where(peer => peer.InWorld && peer.HandshakeState == PeerHandshakeState.Established)
-            .ToLookup(peer => peer.Player);
-        var message = Game.SendPrivateMessage(session.Player, chat.PeerName, chat.Text, connections.Select(c => c.Key));
+        var connections = new Dictionary<OnlinePlayer, GatewayPeerSession>();
+        foreach (var peer in peers)
+            if (peer.InWorld && peer.HandshakeState == PeerHandshakeState.Established)
+                connections.TryAdd(peer.Player, peer);
+        var message = Game.SendPrivateMessage(session.Player, chat.PeerName, chat.Text, connections.Keys);
         return message == null ? [] :
-            [new(connections[message.Recipient].First(), 1, new PrivateChatDelivery(message.SenderName, message.Text, message.Vip))];
+            [new(connections[message.Recipient], 1, new PrivateChatDelivery(message.SenderName, message.Text, message.Vip))];
     }
 }

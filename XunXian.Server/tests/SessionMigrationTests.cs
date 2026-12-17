@@ -10,6 +10,46 @@ namespace Server;
 static class SessionMigrationTests
 {
     [Test]
+    static async Task world_loop_prepares_under_lock_and_sends_after_release()
+    {
+        var saves = new OfflineControlPlane();
+        GatewayCharacters.Seed(saves, "walker", 80);
+        GatewayCharacters.Seed(saves, "viewer", 81);
+        using var game = new OnlineGame(saves, now: () => 10) { DisconnectRetentionSeconds = 0 };
+        var player = new OnlinePlayer { AccountId = OfflineCharacters.AccountId("walker"), CharacterId = 80 };
+        var observer = new OnlinePlayer { AccountId = OfflineCharacters.AccountId("viewer"), CharacterId = 81 };
+        Check.True(game.Enter(player, saves.ReadSave("80")!, 60) != null);
+        Check.True(game.Enter(observer, saves.ReadSave("81")!, 60) != null);
+        int actor = player.AutoId;
+        game.Disconnect(player, player.SessionEpoch, interrupted: true);
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var received = new TaskCompletionSource<(bool PrepareHeld, bool SendHeld, IReadOnlyList<WorldDelivery> Deliveries)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var loop = game.RunAsync(60,
+            deliveries => (PrepareHeld: game.SyncRoot.IsHeldByCurrentThread, Deliveries: deliveries),
+            (batch, _) =>
+            {
+                received.TrySetResult((batch.PrepareHeld, game.SyncRoot.IsHeldByCurrentThread, batch.Deliveries));
+                return Task.CompletedTask;
+            }, stop.Token);
+        try
+        {
+            var result = await received.Task.WaitAsync(stop.Token);
+            Check.True(result.PrepareHeld, "prepare must run under SyncRoot");
+            Check.True(!result.SendHeld, "send must run outside SyncRoot");
+            var delivery = result.Deliveries.Single();
+            Check.Equal(observer, delivery.Target);
+            Check.Equal(new CharacterOutOfSight((ushort)actor), delivery.Message);
+        }
+        finally
+        {
+            stop.Cancel();
+            await loop;
+        }
+    }
+
+    [Test]
     static async Task world_loop_without_udp_publishes_disconnect_after_save_retries()
     {
         var root = Directory.CreateTempSubdirectory("xx-world-loop-");

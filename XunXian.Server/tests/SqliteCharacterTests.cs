@@ -11,6 +11,27 @@ namespace Server;
 static class SqliteCharacterTests
 {
     [Test]
+    static void sqlite_character_directory_returns_only_owned_characters_in_slot_order()
+    {
+        var root = Directory.CreateTempSubdirectory("xx-wal-directory-");
+        try
+        {
+            var plane = new OfflineControlPlane(database: new SqliteCharacterStore(Path.Combine(root.FullName, "test.sqlite")));
+            GatewayCharacters.Seed(plane, "roster", 93);
+            GatewayCharacters.Seed(plane, "other", 94);
+            GatewayCharacters.Seed(plane, "roster", 91);
+            GatewayCharacters.Seed(plane, "roster", 92);
+
+            var directory = new CharacterDirectory(plane);
+            Check.True(directory.Owned(OfflineCharacters.AccountId("roster")).SequenceEqual([93UL, 91UL, 92UL]));
+            Check.True(directory.Owned(OfflineCharacters.AccountId("other")).SequenceEqual([94UL]));
+            Check.Equal(0, directory.Owned(OfflineCharacters.AccountId("missing")).Length);
+            Check.Equal(0, directory.Owned(0).Length);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Test]
     static async Task periodic_backup_publishes_a_restorable_copy()
     {
         var root = Directory.CreateTempSubdirectory("xx-wal-schedule-");

@@ -288,6 +288,8 @@ public sealed class OfflineControlPlane
         return Convert.ToHexStringLower(SHA256.HashData(blob));
     }
 
+    internal ulong[]? OwnedCharacters(ulong account) => database?.Characters(account);
+
     internal IEnumerable<string> CharacterKeys() => database != null ? database.Characters().Select(id => id.ToString()) :
         saveDir == null ? memorySaves.Keys :
         Directory.EnumerateFiles(saveDir, "*.v11.bin").Select(path => Path.GetFileName(path)[..^8]);

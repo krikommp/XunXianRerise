@@ -12,15 +12,20 @@ public sealed partial class OnlineGame
     public double DisconnectRetentionSeconds { get; init; } = 60;
 
     public Task RunAsync(double sight, Func<IReadOnlyList<WorldDelivery>, CancellationToken, Task> publish,
+        CancellationToken cancellationToken) =>
+        RunAsync(sight, results => publish(results, cancellationToken), static (delivery, _) => delivery, cancellationToken);
+
+    public Task RunAsync<TBatch>(double sight, Func<IReadOnlyList<WorldDelivery>, TBatch> prepare,
+        Func<TBatch, CancellationToken, Task> send,
         CancellationToken cancellationToken)
     {
         if (Interlocked.CompareExchange(ref loopRunning, 1, 0) != 0)
             throw new InvalidOperationException("the world clock is already running");
-        return RunLoopAsync(sight, publish, cancellationToken);
+        return RunLoopAsync(sight, prepare, send, cancellationToken);
     }
 
-    private async Task RunLoopAsync(double sight, Func<IReadOnlyList<WorldDelivery>, CancellationToken, Task> publish,
-        CancellationToken cancellationToken)
+    private async Task RunLoopAsync<TBatch>(double sight, Func<IReadOnlyList<WorldDelivery>, TBatch> prepare,
+        Func<TBatch, CancellationToken, Task> send, CancellationToken cancellationToken)
     {
         try
         {
@@ -29,14 +34,14 @@ public sealed partial class OnlineGame
             {
                 try
                 {
-                    Task delivery;
+                    TBatch batch;
                     lock (SyncRoot)
                     {
                         var results = StepFrame(Time, sight);
-                        // Queue the results before processing another command. I/O completes outside the lock.
-                        delivery = results.Count == 0 ? Task.CompletedTask : publish(results, cancellationToken);
+                        if (results.Count == 0) continue;
+                        batch = prepare(results);
                     }
-                    await delivery;
+                    await send(batch, cancellationToken);
                 }
                 catch (Exception error) when (!cancellationToken.IsCancellationRequested)
                 {

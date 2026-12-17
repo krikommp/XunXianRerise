@@ -45,7 +45,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         if (udp != null) return;
         var bindEp = new IPEndPoint(IPAddress.Parse(hostAddress), requestedPort);
         var socket = new UdpClient(bindEp);
-        try { worldTask = game.RunAsync(SightRadius, PublishWorldAsync, cts.Token); }
+        try { worldTask = game.RunAsync(SightRadius, QueueWorldDeliveriesLocked, SendWorldBatchAsync, cts.Token); }
         catch
         {
             socket.Dispose();
@@ -160,34 +160,30 @@ public sealed class NativeGatewayHost : IAsyncDisposable
 
     public IReadOnlyList<(IPEndPoint Endpoint, byte[] Datagram)> ProcessDatagram(IPEndPoint remote, ReadOnlySpan<byte> raw)
     {
-        var outbound = new List<(IPEndPoint, byte[])>();
-        if (raw.Length < 4) return outbound;
+        if (raw.Length < 4) return [];
+        var header = NativeTransport.OpenFrame(raw);
+        var (kind, _, channel) = header;
 
-        lock (game.SyncRoot)
+        if (kind == NativeTransport.FrameHello)
         {
-            long nowMs = Environment.TickCount64;
-            var header = NativeTransport.OpenFrame(raw);
-            var (kind, _, channel) = header;
+            long helloTimeMs = Environment.TickCount64;
+            var hello = NativeTransport.DecodeHello(raw);
+            byte? line = null;
+            if (Tickets != null && !Tickets.TryUse(hello.ClientId, hello.RoutePassword, remote.Address, helloTimeMs, out line) &&
+                hello.OriginalClient)
+                return [(remote, NativeTransport.EncodeClose(0, 2))];
 
-            if (kind == NativeTransport.FrameHello)
+            var (sPriv, sPub) = NativeTransport.GenerateDhKeyPair();
+            var shared = NativeTransport.DeriveSharedKey(sPriv, hello.ClientPub128);
+            var helloReplies = new List<(IPEndPoint, byte[])>();
+            lock (game.SyncRoot)
             {
-                var hello = NativeTransport.DecodeHello(raw);
-                byte? line = null;
-                if (Tickets != null && !Tickets.TryUse(hello.ClientId, hello.RoutePassword, remote.Address, nowMs, out line) &&
-                    hello.OriginalClient)
-                {
-                    outbound.Add((remote, NativeTransport.EncodeClose(0, 2)));
-                    return outbound;
-                }
                 if (sessionsByEndpoint.TryGetValue(remote, out var previous))
-                    EnqueueDeliveries(RemovePeerLocked(remote, previous, preserve: true), outbound);
-                if (Server.Sessions.Count >= 8191) return outbound;
+                    EnqueueDeliveries(RemovePeerLocked(remote, previous, preserve: true), helloReplies);
+                if (Server.Sessions.Count >= 8191) return helloReplies;
                 while (Server.Sessions.ContainsKey(nextSlot)) nextSlot = nextSlot % 8191 + 1;
                 int assignedSlot = nextSlot;
                 nextSlot = nextSlot % 8191 + 1;
-                var (sPriv, sPub) = NativeTransport.GenerateDhKeyPair();
-                var shared = NativeTransport.DeriveSharedKey(sPriv, hello.ClientPub128);
-
                 var session = new GatewayPeerSession(assignedSlot)
                 {
                     ClientId = (int)hello.ClientId,
@@ -199,21 +195,26 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                     RecvCrypt1 = new NativeQuickCrypt(shared),
                     SendCrypt0 = new NativeQuickCrypt(shared),
                     SendCrypt1 = new NativeQuickCrypt(shared),
-                    LastActivityMs = nowMs,
+                    LastActivityMs = Environment.TickCount64,
                     RoutedLine = line,
                 };
                 sessionsByEndpoint[remote] = session;
                 Server.Sessions[assignedSlot] = session;
 
-                outbound.Add((remote, NativeTransport.EncodeChallenge(
+                helloReplies.Add((remote, NativeTransport.EncodeChallenge(
                     sPub,
                     (ushort)assignedSlot,
                     NoopIntervalMs,
                     DropTimeoutMs,
                     AddressWindowMs)));
-                return outbound;
             }
+            return helloReplies;
+        }
 
+        var outbound = new List<(IPEndPoint, byte[])>();
+        lock (game.SyncRoot)
+        {
+            long nowMs = Environment.TickCount64;
             if (!sessionsByEndpoint.TryGetValue(remote, out var peer))
             {
                 return outbound;
@@ -263,8 +264,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                     [0] = peer.Channel0.BuildAck()
                 })));
 
-                var peersSnapshot = Server.Sessions.Values.ToArray();
-                EnqueueDeliveries(Server.Handlers.Dispatch(peer, login, peersSnapshot, SightRadius), outbound);
+                EnqueueDeliveries(Server.Handlers.Dispatch(peer, login, Server.Sessions.Values, SightRadius), outbound);
                 DispatchMessages(peer, 0, firstMessages.Skip(1), outbound);
                 return outbound;
             }
@@ -333,9 +333,14 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             if (peer.HandshakeState != PeerHandshakeState.Established) return;
             try
             {
-                var deliveries = Server.Handlers.DispatchChannel(peer, channel, message, Server.Sessions.Values.ToArray(), SightRadius);
+                var deliveries = Server.Handlers.DispatchChannel(peer, channel, message, Server.Sessions.Values, SightRadius);
                 EnqueueDeliveries(deliveries, outbound);
-                foreach (var superseded in Server.Sessions.Values.Where(s => s.Replaced && s.RemoteEndPoint != null).ToArray())
+                List<GatewayPeerSession>? replaced = null;
+                foreach (var session in Server.Sessions.Values)
+                    if (session.Replaced && session.RemoteEndPoint != null)
+                        (replaced ??= []).Add(session);
+                if (replaced == null) continue;
+                foreach (var superseded in replaced)
                 {
                     var endpoint = superseded.RemoteEndPoint!;
                     outbound.RemoveAll(item => item.Item1.Equals(endpoint));
@@ -391,12 +396,16 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             Server.Sessions.Values);
     }
 
-    private Task PublishWorldAsync(IReadOnlyList<WorldDelivery> results, CancellationToken ct)
+    private List<(IPEndPoint Endpoint, byte[] Datagram)> QueueWorldDeliveriesLocked(IReadOnlyList<WorldDelivery> results)
     {
-        if (udp is not { } socket) return Task.CompletedTask;
         var outbound = new List<(IPEndPoint Endpoint, byte[] Datagram)>();
         EnqueueDeliveries(GatewayPacketHandlers.Deliver(results, Server.Sessions.Values), outbound);
-        return SendBatchAsync(socket, outbound, ct);
+        return outbound;
+    }
+
+    private async Task SendWorldBatchAsync(List<(IPEndPoint Endpoint, byte[] Datagram)> outbound, CancellationToken ct)
+    {
+        if (udp is { } socket && outbound.Count > 0) await SendBatchAsync(socket, outbound, ct);
     }
 
     public async Task StopAsync()

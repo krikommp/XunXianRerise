@@ -31,9 +31,14 @@ public sealed class CharacterDirectory(OfflineControlPlane plane)
         return Owned(account).FirstOrDefault(allocated);
     }
 
-    public ulong[] Owned(ulong account) => plane.CharacterKeys().Order(StringComparer.Ordinal)
-        .Select(key => ulong.TryParse(key, out var id) ? id : 0)
-        .Where(id => id != 0 && Read(account, id) != null).ToArray();
+    public ulong[] Owned(ulong account)
+    {
+        if (account == 0) return [];
+        if (plane.OwnedCharacters(account) is { } ids) return ids;
+        return plane.CharacterKeys().Order(StringComparer.Ordinal)
+            .Select(key => ulong.TryParse(key, out var id) ? id : 0)
+            .Where(id => id != 0 && Read(account, id) != null).ToArray();
+    }
 
     public ulong? Allocate(ulong account)
     {
