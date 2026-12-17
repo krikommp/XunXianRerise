@@ -53,7 +53,7 @@ public sealed class GatewayPacketHandlers
             if (d.Message is GmsEndGameReply { Ok: true })
             {
                 if (connection.OriginalClient)
-                    projected.Add(new(connection, 0, new WorldExitNotice(1)));
+                    projected.Add(new(connection, 0, new WorldReturnToSelectionNotice()));
                 connection.WorldEpoch = 0;
                 connection.SelectedCharacterId = null;
                 connection.SelectedLineIndex = null;

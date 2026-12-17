@@ -54,7 +54,7 @@ public sealed class LobbyPacketHandler
             session.AccountId = OfflineCharacters.AccountId(login.Account);
             session.CharacterId = characters.Resolve(session.AccountId);
             if (characters.Read(session.AccountId, session.CharacterId) is {} owned)
-                session.GzsIndex = SaveDocument.Parse(owned).Scalar(36) is byte line ? line : 0;
+                session.GzsIndex = SavedLocation.Read(SaveDocument.Parse(owned)).Line ?? 0;
             else session.GzsIndex = session.RoutedLine ?? game.Lines?.Default ?? 1;
             session.LoggedIn = true;
             if (session.OriginalClient)
