@@ -19,7 +19,6 @@ public sealed class GatewayPacketHandlers
 
     public LobbyPacketHandler Lobby => lobby;
     public OnlineCombat Combat => Game.Combat;
-    public InventoryQuestHandler InventoryQuest { get; }
     public SocialPacketHandler Social { get; }
 
     public GatewayPacketHandlers(
@@ -33,9 +32,9 @@ public sealed class GatewayPacketHandlers
         ItemUseRuntime? itemUseRuntime = null,
         Func<double>? now = null)
     {
-        Game = new OnlineGame(controlPlane, sightSync, fieldEngine, sceneResolver ?? ((_, _) => scene), tableRowLookup, now);
+        Game = new OnlineGame(controlPlane, sightSync, fieldEngine, sceneResolver ?? ((_, _) => scene), tableRowLookup,
+            now, itemUse: itemUseRuntime);
         lobby = new LobbyPacketHandler(controlPlane, Game, clientSyncAttributeIds, tableRowLookup);
-        InventoryQuest = new InventoryQuestHandler(controlPlane, tableRowLookup, itemUseRuntime);
         Social = new SocialPacketHandler();
     }
 
@@ -94,9 +93,9 @@ public sealed class GatewayPacketHandlers
                 TakeAllLoot => Deliver(Game.TakeLoot(session.Player), allPeers),
                 ReviveAtPortal => Deliver(Game.Revive(session.Player, sightRadius), allPeers),
                 CancelState cancel => Deliver(Game.CancelState(session.Player, cancel.Serial), allPeers),
-                MoveItem item => InventoryQuest.HandleMoveOrEquip(session, item.Source, item.Destination, allPeers, sightRadius),
-                ToggleAvatar avatar => InventoryQuest.HandleAvatarToggle(session, avatar.FlagIndex, allPeers, sightRadius),
-                UseItem item => InventoryQuest.HandleItemUse(session, item.Position),
+                MoveItem item => Deliver(Game.MoveInventory(session.Player, item.Source, item.Destination, sightRadius), allPeers),
+                ToggleAvatar avatar => Deliver(Game.ToggleAvatar(session.Player, avatar.FlagIndex, sightRadius), allPeers),
+                UseItem item => DeliverItemUse(session, item.Position, Game.UseInventoryItem(session.Player, item.Position)),
                 AcceptQuest quest => Deliver(Game.AcceptQuest(session.Player, quest.QuestId), allPeers),
                 CompleteQuest quest => Deliver(Game.CompleteQuest(session.Player, quest.QuestId), allPeers),
                 ReturnToSelection => lobby.HandleReturnToSelection(session, allPeers),
@@ -110,4 +109,8 @@ public sealed class GatewayPacketHandlers
         }
 
     }
+
+    private static OutboundDelivery[] DeliverItemUse(GatewayPeerSession session, ushort position,
+        IReadOnlyList<ServerMessage>? messages) => messages == null ? [] :
+        [new(session, 0, new InventoryUnlock(position)), .. messages.Select(message => new OutboundDelivery(session, 0, message))];
 }

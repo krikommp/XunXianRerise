@@ -4,6 +4,7 @@ using XunXian.Protocol;
 using XunXian.Persistence;
 using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Inventory;
 using XunXian.Scripting.Modules;
 
 namespace XunXian.Runtime.Scenes;
@@ -14,7 +15,7 @@ public readonly record struct MovementIntent(bool StartsMovement, bool StopsMove
     bool Predicted = false);
 public sealed record OnlineEntry(OnlinePlayer Player, byte[] Save, IReadOnlyList<WorldDelivery> Deliveries);
 
-public sealed class OnlineGame : IDisposable
+public sealed partial class OnlineGame : IDisposable
 {
     private readonly Dictionary<ulong, OnlinePlayer> online = [];
     private readonly Dictionary<OnlinePlayer, double> disconnectDeadlines = [];
@@ -42,12 +43,13 @@ public sealed class OnlineGame : IDisposable
 
     public OnlineGame(OfflineControlPlane storage, SceneSightSync? sight = null, FieldCombatEngine? field = null,
         Func<ushort, byte, SavedScene?>? scenes = null, Func<int, int, IReadOnlyList<string>?>? tables = null,
-        Func<double>? now = null, Func<int, int>? draw = null)
+        Func<double>? now = null, Func<int, int>? draw = null, ItemUseRuntime? itemUse = null)
     {
         this.storage = storage;
         Sight = sight ?? new SceneSightSync();
         this.scenes = scenes;
         this.tables = tables;
+        this.itemUse = itemUse;
         this.now = now ?? (() => storage.GameTime);
         Combat = new(field, storage, this.now, draw ?? Random.Shared.Next);
         Combat.ModuleCatalog = Modules;

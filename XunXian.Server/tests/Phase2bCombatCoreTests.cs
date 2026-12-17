@@ -1,9 +1,14 @@
 using System.Text;
 using XunXian.Gameplay.Combat;
+using XunXian.Gateway.Handlers;
+using XunXian.Gateway.Session;
+using XunXian.Gateway.Transport;
+using XunXian.Protocol;
 using XunXian.Resources.Mount;
 using XunXian.Resources.Tables;
 using XunXian.Resources.World;
 using XunXian.Runtime.Combat;
+using XunXian.Runtime.ControlPlane;
 using XunXian.Runtime.Inventory;
 
 namespace Server;
@@ -167,7 +172,7 @@ static class Phase2bCombatCoreTests
 
             // Build a minimal v11 save with capacity[1]=10, level[1]=1, exp[41]=100, and item 5001 at pos 200
             var unit = InventoryUnit.Create(5001, id: 12345UL, position: 200, durability: 0, quantity: 2, bound: false, created: 0);
-            var blob = SaveWriter.EncodePlayerSave(onlyId: 1, accountId: 1);
+            var blob = SaveWriter.EncodePlayerSave(onlyId: 1, accountId: 1, sceneId: 1, gzsIndex: 1);
             blob = SaveDelta.Append(blob, SaveWriter.Array(17, new Dictionary<int, int> { [1] = 10 }, 'B'));
             blob = SaveDelta.Append(blob, SaveWriter.Array(10, new Dictionary<int, int> { [1] = 1, [7] = 100, [41] = 100 }));
             blob = SavedInventory.Update(blob, [], added: [unit]);
@@ -184,6 +189,32 @@ static class Phase2bCombatCoreTests
             Check.Equal(600, attrsAfter[41]);
             var (unitsAfter, _) = SavedInventory.Read(finished.SaveBlob);
             Check.Equal((ushort)1, unitsAfter[12345UL].Quantity);
+
+            var saves = dir.CreateSubdirectory("saves");
+            var plane = new OfflineControlPlane(saves.FullName);
+            var handlers = new GatewayPacketHandlers(plane, itemUseRuntime: runtime);
+            using var game = handlers.Game;
+            var peer = new GatewayPeerSession(1) { AccountId = 1, CharacterId = 1 };
+            plane.WriteSave("1", blob);
+            Check.True(game.Enter(peer.Player, blob, 60) != null);
+            byte[] use = [0x29, 0x0b, 0xc8, 0, 0, 0, 0, 0, 0];
+            IReadOnlyList<OutboundDelivery> Send() => handlers.DispatchChannel(peer, 0,
+                NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs, use), [peer]);
+
+            var blocked = saves.CreateSubdirectory("1.tmp");
+            byte[] unlock = [0x71, 0xcc, 0x0b, 0xc8, 0, 0xff];
+            Check.True(NativeAppCodecs.EncodeForClient(Send().Single().Message, 0, false).SequenceEqual(unlock));
+            Check.True(blob.SequenceEqual(plane.ReadSave("1")!));
+            blocked.Delete();
+
+            var replies = Send();
+            Check.True(replies.Select(reply => reply.Message.GetType()).SequenceEqual(new[]
+            {
+                typeof(InventoryUnlock), typeof(LegacyPlayerAttribute), typeof(InventoryQuantity), typeof(InventoryConsumed)
+            }));
+            Check.True(plane.ReadSave("1")!.SequenceEqual(finished.SaveBlob));
+            Check.True(game.UseInventoryItem(peer.Player, 201)!.Count == 0);
+            Check.True(plane.ReadSave("1")!.SequenceEqual(finished.SaveBlob));
         }
         finally
         {
