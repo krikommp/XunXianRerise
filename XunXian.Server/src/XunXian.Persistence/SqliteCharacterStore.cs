@@ -8,14 +8,16 @@ public sealed record SavedBuff(ushort Serial, ushort Group, long Expires, long? 
 public sealed record SavedCooldown(int Group, long Ready);
 public sealed record CharacterTiming(SavedBuff[] Buffs, SavedCooldown[] Cooldowns);
 public sealed record CharacterSnapshot(ulong Id, ulong Account, long Revision, byte[] Save,
-    CharacterResidence? Residence = null, long GameTick = 0, CharacterTiming? Timing = null);
+    CharacterResidence? Residence = null, long GameTick = 0, CharacterTiming? Timing = null,
+    CharacterQuests? Quests = null);
 public sealed record CharacterWrite(ulong Id, ulong Account, long ExpectedRevision, Guid OperationId, byte[] Save,
-    CharacterResidence? Residence = null, long? GameTick = null, CharacterTiming? Timing = null);
+    CharacterResidence? Residence = null, long? GameTick = null, CharacterTiming? Timing = null,
+    CharacterQuests? Quests = null);
 public sealed record CharacterReceipt(long Revision, bool Replayed);
 public sealed record CharacterCheckpoint(
     ulong Id, ulong Account, int Scene, int Line,
     float X, float Y, float Z,
-    CharacterTiming? Timing, long GameTick);
+    CharacterTiming? Timing, long GameTick, SavedQuestUnit[]? ActiveQuests = null);
 public sealed record CheckpointFailure(ulong Id, string Reason);
 public sealed record CheckpointBatchResult(
     IReadOnlyList<ulong> Committed,
@@ -71,7 +73,64 @@ public sealed class SqliteCharacterStore : IDisposable
                 id TEXT NOT NULL REFERENCES character_state(id), group_id INTEGER NOT NULL, ready INTEGER NOT NULL,
                 PRIMARY KEY(id, group_id)
             );
+            CREATE TABLE IF NOT EXISTS character_quest_flag (
+                id TEXT NOT NULL REFERENCES character_state(id),
+                quest_id INTEGER NOT NULL CHECK(quest_id BETWEEN 0 AND 12799),
+                status INTEGER NOT NULL CHECK(status BETWEEN 1 AND 3),
+                PRIMARY KEY(id, quest_id)
+            );
+            CREATE TABLE IF NOT EXISTS character_quest_active (
+                id TEXT NOT NULL REFERENCES character_state(id),
+                quest_id INTEGER NOT NULL CHECK(quest_id BETWEEN 1 AND 12799),
+                only_id TEXT NOT NULL,
+                flags INTEGER NOT NULL CHECK(flags BETWEEN 0 AND 255),
+                timeout INTEGER NOT NULL CHECK(timeout BETWEEN 0 AND 255),
+                progress_0 INTEGER NOT NULL CHECK(progress_0 BETWEEN 0 AND 65535),
+                progress_1 INTEGER NOT NULL CHECK(progress_1 BETWEEN 0 AND 65535),
+                progress_2 INTEGER NOT NULL CHECK(progress_2 BETWEEN 0 AND 65535),
+                progress_3 INTEGER NOT NULL CHECK(progress_3 BETWEEN 0 AND 65535),
+                PRIMARY KEY(id, quest_id),
+                UNIQUE(id, only_id)
+            );
             """);
+
+        if (SchemaVersion(db) >= 1) return;
+        db.Execute("BEGIN IMMEDIATE");
+        try
+        {
+            if (SchemaVersion(db) < 1)
+            {
+                List<(string Id, byte[] Payload)> characters = [];
+                using (var rows = db.Prepare("SELECT id, payload FROM character_state"))
+                    while (rows.Step()) characters.Add((rows.Text(0), rows.Blob(1)));
+
+                foreach (var (id, payload) in characters)
+                {
+                    var baseSave = QuestSaveCodec.StripOrKeep(payload, out var quests);
+                    if (quests == null) continue;
+                    QuestSaveCodec.Validate(quests);
+                    WriteQuests(db, id, null, quests);
+                    using var update = db.Prepare("UPDATE character_state SET payload=?2 WHERE id=?1");
+                    update.Bind(1, id);
+                    update.Bind(2, baseSave);
+                    update.Step();
+                }
+                db.Execute("PRAGMA user_version = 1");
+            }
+            db.Execute("COMMIT");
+        }
+        catch
+        {
+            try { db.Execute("ROLLBACK"); }
+            catch (IOException) { }
+            throw;
+        }
+    }
+
+    private static long SchemaVersion(SqliteDatabase db)
+    {
+        using var version = db.Prepare("PRAGMA user_version");
+        return version.Step() ? version.Integer(0) : throw new IOException("SQLite did not report user_version");
     }
 
     private SqliteDatabase OpenFresh()
@@ -115,6 +174,26 @@ public sealed class SqliteCharacterStore : IDisposable
             return Read(Connection(), id);
     }
 
+    public byte[]? ExportV11(ulong id)
+    {
+        lock (gate)
+        {
+            var snapshot = Read(Connection(), id);
+            return snapshot == null ? null : MaterializeV11(snapshot);
+        }
+    }
+
+    public static byte[] MaterializeV11(CharacterSnapshot snapshot) =>
+        snapshot.Quests == null ? snapshot.Save : QuestSaveCodec.AppendTo(snapshot.Save, snapshot.Quests);
+
+    public static bool MatchesV11(CharacterSnapshot snapshot, byte[] candidateV11)
+    {
+        var document = SaveDocument.Parse(candidateV11);
+        var candidateQuests = QuestSaveCodec.Read(document);
+        var candidateBase = QuestSaveCodec.Strip(document);
+        return snapshot.Save.SequenceEqual(candidateBase) && (snapshot.Quests ?? CharacterQuests.Empty).ValueEquals(candidateQuests);
+    }
+
     private static CharacterSnapshot? Read(SqliteDatabase db, ulong id)
     {
         using var select = db.Prepare("""
@@ -134,7 +213,8 @@ public sealed class SqliteCharacterStore : IDisposable
         }
         CharacterResidence? residence = select.IsNull(8) ? null :
             new(checked((byte)select.Integer(8)), select.IsNull(9) ? null : ulong.Parse(select.Text(9)));
-        return new(id, ulong.Parse(select.Text(0)), select.Integer(1), blob, residence, select.Integer(10), ReadTiming(db, id));
+        return new(id, ulong.Parse(select.Text(0)), select.Integer(1), blob, residence, select.Integer(10),
+            ReadTiming(db, id), ReadQuests(db, id.ToString()));
     }
 
     private static CharacterTiming ReadTiming(SqliteDatabase db, ulong id)
@@ -154,6 +234,121 @@ public sealed class SqliteCharacterStore : IDisposable
             while (rows.Step()) cooldowns.Add(new(checked((int)rows.Integer(0)), rows.Integer(1)));
         }
         return new(buffs.ToArray(), cooldowns.ToArray());
+    }
+
+    private static CharacterQuests ReadQuests(SqliteDatabase db, string id)
+    {
+        Dictionary<ushort, byte> flags = [];
+        using (var rows = db.Prepare("SELECT quest_id, status FROM character_quest_flag WHERE id=?1"))
+        {
+            rows.Bind(1, id);
+            while (rows.Step()) flags.Add(checked((ushort)rows.Integer(0)), checked((byte)rows.Integer(1)));
+        }
+
+        Dictionary<ushort, SavedQuestUnit> active = [];
+        using (var rows = db.Prepare("""
+            SELECT quest_id, only_id, flags, timeout, progress_0, progress_1, progress_2, progress_3
+            FROM character_quest_active WHERE id=?1
+            """))
+        {
+            rows.Bind(1, id);
+            while (rows.Step())
+            {
+                ushort questId = checked((ushort)rows.Integer(0));
+                active.Add(questId, new(checked((byte)rows.Integer(2)), checked((byte)rows.Integer(3)),
+                    questId, ulong.Parse(rows.Text(1)),
+                    [checked((ushort)rows.Integer(4)), checked((ushort)rows.Integer(5)),
+                     checked((ushort)rows.Integer(6)), checked((ushort)rows.Integer(7))]));
+            }
+        }
+        return new(flags, active);
+    }
+
+    private static void WriteQuests(SqliteDatabase db, string id, CharacterQuests? previous, CharacterQuests quests)
+    {
+        if (previous != null)
+        {
+            foreach (var questId in previous.Flags.Keys)
+            {
+                if (quests.Flags.ContainsKey(questId)) continue;
+                using var delete = db.Prepare("DELETE FROM character_quest_flag WHERE id=?1 AND quest_id=?2");
+                delete.Bind(1, id);
+                delete.Bind(2, questId);
+                delete.Step();
+            }
+
+            var newOwners = quests.Active.Values.ToDictionary(unit => unit.OnlyId, unit => unit.QuestId);
+            foreach (var (questId, unit) in previous.Active)
+            {
+                if (quests.Active.ContainsKey(questId) &&
+                    (!newOwners.TryGetValue(unit.OnlyId, out var owner) || owner == questId)) continue;
+                using var delete = db.Prepare("DELETE FROM character_quest_active WHERE id=?1 AND quest_id=?2");
+                delete.Bind(1, id);
+                delete.Bind(2, questId);
+                delete.Step();
+            }
+        }
+
+        foreach (var (questId, status) in quests.Flags)
+        {
+            if (previous?.StatusOf(questId) == status) continue;
+            using var upsert = db.Prepare("""
+                INSERT INTO character_quest_flag(id, quest_id, status) VALUES(?1, ?2, ?3)
+                ON CONFLICT(id, quest_id) DO UPDATE SET status=excluded.status
+                """);
+            upsert.Bind(1, id);
+            upsert.Bind(2, questId);
+            upsert.Bind(3, status);
+            upsert.Step();
+        }
+
+        foreach (var (questId, unit) in quests.Active)
+        {
+            if (previous != null && previous.Active.TryGetValue(questId, out var oldUnit) &&
+                QuestSaveCodec.SameUnit(oldUnit, unit)) continue;
+            using var upsert = db.Prepare("""
+                INSERT INTO character_quest_active(id, quest_id, flags, timeout, progress_0, progress_1, progress_2, progress_3, only_id)
+                VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                ON CONFLICT(id, quest_id) DO UPDATE SET flags=excluded.flags, timeout=excluded.timeout,
+                    progress_0=excluded.progress_0, progress_1=excluded.progress_1, progress_2=excluded.progress_2,
+                    progress_3=excluded.progress_3, only_id=excluded.only_id
+                """);
+            BindQuestFields(upsert, id, unit);
+            upsert.Bind(9, unit.OnlyId.ToString());
+            upsert.Step();
+        }
+    }
+
+    private static List<SavedQuestUnit> CheckpointQuestUpdates(CharacterQuests? previous, SavedQuestUnit[]? checkpoint)
+    {
+        List<SavedQuestUnit> updates = [];
+        if (previous == null || checkpoint == null) return updates;
+        foreach (var unit in checkpoint)
+        {
+            if (!previous.Active.TryGetValue(unit.QuestId, out var stored) || unit.OnlyId != stored.OnlyId) continue;
+            if (unit.Progress is not { Length: 4 }) throw new InvalidDataException("QUEST_PROGRESS");
+            if (!QuestSaveCodec.SameUnit(stored, unit)) updates.Add(unit);
+        }
+        return updates;
+    }
+
+    private static void UpdateQuestCheckpoint(SqliteDatabase db, string id, SavedQuestUnit unit)
+    {
+        using var update = db.Prepare("""
+            UPDATE character_quest_active SET flags=?3, timeout=?4, progress_0=?5, progress_1=?6, progress_2=?7, progress_3=?8
+            WHERE id=?1 AND quest_id=?2
+            """);
+        BindQuestFields(update, id, unit);
+        update.Step();
+    }
+
+    private static void BindQuestFields(SqliteDatabase.Statement statement, string id, SavedQuestUnit unit)
+    {
+        statement.Bind(1, id);
+        statement.Bind(2, unit.QuestId);
+        statement.Bind(3, unit.Flags);
+        statement.Bind(4, unit.Timeout);
+        for (int slot = 0; slot < 4; slot++) statement.Bind(5 + slot, unit.Progress[slot]);
     }
 
     public ulong[] Characters(ulong? account = null)
@@ -180,20 +375,25 @@ public sealed class SqliteCharacterStore : IDisposable
         if (document.Scalar(4) is not ulong id || id != write.Id || document.Scalar(5) is not ulong owner || owner != write.Account)
             throw new InvalidDataException("character save identity mismatch");
         var location = SavedLocation.Read(document);
-        byte[] digest = Digest(write);
+        bool saveHasQuests = QuestSaveCodec.HasQuestProperties(document);
+        var effectiveQuests = write.Quests ?? (saveHasQuests ? QuestSaveCodec.Read(document) : null);
+        byte[] baseSave = saveHasQuests ? QuestSaveCodec.Strip(document) : write.Save;
+        if (effectiveQuests != null) QuestSaveCodec.Validate(effectiveQuests);
+        byte[] digest = Digest(write, baseSave, effectiveQuests);
+        byte[]? legacyDigest = saveHasQuests && write.Quests == null ? Digest(write, write.Save, null) : null;
         lock (gate)
-            return Commit(Connection(), write, beforeCommit, location, digest);
+            return Commit(Connection(), write with { Save = baseSave, Quests = effectiveQuests }, beforeCommit, location, digest, legacyDigest);
     }
 
     private static CharacterReceipt Commit(SqliteDatabase db, CharacterWrite write, Action? beforeCommit,
-        V11Location location, byte[] digest)
+        V11Location location, byte[] digest, byte[]? legacyDigest)
     {
         db.Execute("BEGIN IMMEDIATE");
         try
         {
             var previous = Read(db, write.Id);
             EnsureOwner(write, previous);
-            if (FindReceipt(db, write, digest) is long replay)
+            if (FindReceipt(db, write, digest, legacyDigest) is long replay)
             {
                 db.Execute("COMMIT");
                 return new(replay, true);
@@ -203,6 +403,7 @@ public sealed class SqliteCharacterStore : IDisposable
             long revision = checked(write.ExpectedRevision + 1);
             var slot = previous == null ? FindSlot(db, write.Account) : 0;
             WriteState(db, write, previous, revision, slot, location);
+            if (write.Quests != null) WriteQuests(db, write.Id.ToString(), previous?.Quests, write.Quests);
             if (write.Timing != null) WriteTiming(db, write.Id, write.Timing);
             using (var receipt = db.Prepare("INSERT INTO operation_receipt(id, operation, revision, digest) VALUES(?1, ?2, ?3, ?4)"))
             {
@@ -265,7 +466,8 @@ public sealed class SqliteCharacterStore : IDisposable
                         bool timingChanged = item.Timing != null && (previous.Timing == null ||
                             !item.Timing.Buffs.SequenceEqual(previous.Timing.Buffs) ||
                             !item.Timing.Cooldowns.SequenceEqual(previous.Timing.Cooldowns));
-                        if (!locationChanged && !timingChanged)
+                        var questUpdates = CheckpointQuestUpdates(previous.Quests, item.ActiveQuests);
+                        if (!locationChanged && !timingChanged && questUpdates.Count == 0)
                         {
                             db.Execute("RELEASE SAVEPOINT cp");
                             continue;
@@ -281,6 +483,7 @@ public sealed class SqliteCharacterStore : IDisposable
                         var location = new V11Location(checked((ushort)item.Scene), checked((byte)item.Line), item.X, item.Y, item.Z);
                         WriteState(db, write, previous, revision, 0, location);
                         if (timingChanged) WriteTiming(db, item.Id, item.Timing!);
+                        foreach (var unit in questUpdates) UpdateQuestCheckpoint(db, item.Id.ToString(), unit);
                         WriteClock(db, item.GameTick);
                         db.Execute("RELEASE SAVEPOINT cp");
                         committed.Add(item.Id);
@@ -311,13 +514,15 @@ public sealed class SqliteCharacterStore : IDisposable
         if (previous != null && previous.Account != write.Account) throw new CharacterConflictException("character owner changed");
     }
 
-    private static long? FindReceipt(SqliteDatabase db, CharacterWrite write, byte[] digest)
+    private static long? FindReceipt(SqliteDatabase db, CharacterWrite write, byte[] digest, byte[]? legacyDigest)
     {
         using var receipt = db.Prepare("SELECT revision, digest FROM operation_receipt WHERE id=?1 AND operation=?2");
         receipt.Bind(1, write.Id.ToString());
         receipt.Bind(2, write.OperationId.ToString("N"));
         if (!receipt.Step()) return null;
-        if (!digest.SequenceEqual(receipt.Blob(1))) throw new CharacterConflictException("operation id already used");
+        var storedDigest = receipt.Blob(1);
+        if (!digest.SequenceEqual(storedDigest) && (legacyDigest == null || !legacyDigest.SequenceEqual(storedDigest)))
+            throw new CharacterConflictException("operation id already used");
         return receipt.Integer(0);
     }
 
@@ -401,15 +606,16 @@ public sealed class SqliteCharacterStore : IDisposable
         if (db.Changes != 1) throw new CharacterConflictException("character revision changed");
     }
 
-    private static byte[] Digest(CharacterWrite write)
+    private static byte[] Digest(CharacterWrite write, byte[] baseSave, CharacterQuests? quests)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var metadata = FormattableString.Invariant($"{write.Account}/{write.ExpectedRevision}/{write.Residence?.HomeLine}/{write.Residence?.Guild}/{write.GameTick}");
         hash.AppendData(System.Text.Encoding.ASCII.GetBytes(metadata));
         hash.AppendData([0]);
-        hash.AppendData(write.Save);
+        hash.AppendData(baseSave);
         if (write.Timing != null)
             hash.AppendData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(write.Timing));
+        if (quests != null) QuestSaveCodec.AppendCanonicalDigest(hash, quests);
         return hash.GetHashAndReset();
     }
 

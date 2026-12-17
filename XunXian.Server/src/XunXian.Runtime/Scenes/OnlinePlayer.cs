@@ -36,6 +36,28 @@ public class OnlinePlayer
     public bool InFight { get; set; }
     public int? RecoverySecond { get; set; }
     internal HashSet<int> KnownNpcs { get; } = [];
+    internal Dictionary<ushort, byte>? QuestFlags { get; set; }
+    internal Dictionary<ushort, SavedQuestUnit>? ActiveQuests { get; set; }
+
+    internal CharacterQuests? SnapshotQuests()
+    {
+        if (QuestFlags == null && ActiveQuests == null) return null;
+        var flags = QuestFlags == null ? new Dictionary<ushort, byte>() : new Dictionary<ushort, byte>(QuestFlags);
+        var active = ActiveQuests == null ? new Dictionary<ushort, SavedQuestUnit>() :
+            ActiveQuests.ToDictionary(p => p.Key, p => QuestSaveCodec.CloneUnit(p.Value));
+        return new(flags, active);
+    }
+
+    internal SavedQuestUnit[]? SnapshotActiveQuests() =>
+        ActiveQuests == null ? null : ActiveQuests.Values.OrderBy(u => u.QuestId).Select(QuestSaveCodec.CloneUnit).ToArray();
+
+    internal void LoadQuests(CharacterQuests? quests)
+    {
+        if (quests == null) { QuestFlags = null; ActiveQuests = null; return; }
+        QuestFlags = new Dictionary<ushort, byte>(quests.Flags);
+        ActiveQuests = quests.Active.ToDictionary(p => p.Key, p => QuestSaveCodec.CloneUnit(p.Value));
+    }
+
     public IReadOnlySet<int> VisibleNpcs => KnownNpcs;
     public RageClock RageClock { get; set; } = new();
     public (int Model, int Level, int Career) Appearance { get; set; }

@@ -1,5 +1,15 @@
 # Python 服务端迁移验收
 
+## 2026-12-17 任务表结构化与 v11 模板投影（Schema 1 / `user_version = 1`）
+
+`XunXian.Persistence` 新增 `SaveDocument.WithoutProperties` / `HasAnyProperty` 与 `QuestSaveCodec`，将 v11 属性 `11`（任务状态 2-bit 数组）与 `77`（20 字节进行中任务列表）的编解码下沉到持久化边界；`SavedQuests` 复用该编解码并保留原有 delta 写入字节行为，`OnlineQuestRules` 新增 `CharacterQuests` 重载。
+
+`SqliteCharacterStore` 新增 `character_quest_flag` 与 `character_quest_active` 表（`UNIQUE(id, only_id)`），并通过 `PRAGMA user_version`（`0 → 1`）在单事务内自动迁移老库残留的 `11`/`77` 并从 `character_state.payload` 剔除。`Read(id)` 返回剔除后的底座 `payload` 与强类型 `Quests`；`ExportV11` / `MaterializeV11` 负责在 `character-store export-v11` 和进图加载边界拼回紧凑 v11。`Commit` 按行级 diff 更新任务表并将规范化任务摘要纳入 `operation_receipt`；未传入 `Quests` 且不含 `11`/`77` 的写入保留既有任务数据。`OfflineControlPlane.UpdateCharacter` 对写入时钟取 `Math.Max(TimeTick(), expected.GameTick)`，避免异步检查点推进时钟后即时写入被误判为时钟回退。
+
+`OnlinePlayer` 在 SQLite 模式下维护内存任务态，`OnlineQuests.RecordKill` 仅更新内存并随 `CharacterWriteQueue` 异步批量落盘（延迟检查点仅更新既有活跃任务行，不复活已完成任务）；`Accept` / `Complete` 叠加未刷盘的击杀进度并在单事务内立即提交任务与奖励。
+
+Release 构建 0 警告、0 错误；按 SHA-256 清单核验本地离线资源包后，全量回归 379 通过、1 失败（`shutdown_flushes_pending_async_kill_progress_across_restart` 因模拟时钟 `0` 落后于控制面墙钟 `TimeTick()`），在 `OfflineControlPlane.EnqueueCheckpoint` 补齐 `Math.Max(requested, TimeTick())` 后，Release 重新构建 0 警告、0 错误，定向复跑 `Persistence` / `Sqlite` 专项 20 项通过、0 失败、0 跳过（含新增 7 项 `QuestPersistenceTests`）。此批无需 Python，未重跑原版客户端，待 Schema 2～4 完成后集中复跑全量 `-Full`。
+
 ## 2026-12-17 在线世界归属与场景线路分桶（Batch 5）
 
 `OnlineGame` 持有 `OnlineWorld`，`Combat.World` 仍指向同一实例。账号索引阻止同账号重复进场；玩家和 NPC 按 `(SceneId, Line)` 分桶，实例内共享 16 位 `AutoId` 分配池。传送在持久化成功后按源实例清理视野、召唤物和旧编号，再接入目标实例；不改协议编码、检查点失效时机和 Batch 4 锁顺序。

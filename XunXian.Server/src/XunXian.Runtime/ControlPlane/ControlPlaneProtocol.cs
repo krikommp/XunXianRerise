@@ -304,7 +304,7 @@ public sealed class OfflineControlPlane : IDisposable
         {
             if (!ulong.TryParse(onlyId, out var id)) return null;
             writeQueue?.WaitForIdle(id);
-            return database.Read(id)?.Save;
+            return database.ExportV11(id);
         }
         if (saveDir != null)
         {
@@ -313,6 +313,16 @@ public sealed class OfflineControlPlane : IDisposable
         }
         return memorySaves.GetValueOrDefault(onlyId);
     }
+
+    public byte[]? ExportV11(ulong id)
+    {
+        if (database == null) return ReadSave(id.ToString());
+        writeQueue?.WaitForIdle(id);
+        return database.ExportV11(id);
+    }
+
+    public bool MatchesSnapshot(CharacterSnapshot expected, byte[] candidateV11) =>
+        database != null ? SqliteCharacterStore.MatchesV11(expected, candidateV11) : expected.Save.SequenceEqual(candidateV11);
 
     public CharacterSnapshot? ReadCharacter(ulong account, ulong id)
     {
@@ -336,12 +346,13 @@ public sealed class OfflineControlPlane : IDisposable
     }
 
     public void UpdateCharacter(CharacterSnapshot expected, byte[] blob, CharacterResidence? residence = null,
-        CharacterTiming? timing = null)
+        CharacterTiming? timing = null, CharacterQuests? quests = null)
     {
         if (database != null)
         {
             writeQueue?.WaitForIdle(expected.Id);
-            database.Commit(new(expected.Id, expected.Account, expected.Revision, Guid.NewGuid(), blob, residence, TimeTick(), timing));
+            long tick = Math.Max(TimeTick(), expected.GameTick);
+            database.Commit(new(expected.Id, expected.Account, expected.Revision, Guid.NewGuid(), blob, residence, tick, timing, quests));
         }
         else
         {
@@ -356,9 +367,10 @@ public sealed class OfflineControlPlane : IDisposable
     public void CheckpointTime() => database?.Checkpoint(TimeTick());
 
     public void EnqueueCheckpoint(ulong account, ulong id, int scene, int line, float x, float y, float z,
-        CharacterTiming? timing, long? gameTick = null)
+        CharacterTiming? timing, long? gameTick = null, SavedQuestUnit[]? activeQuests = null)
     {
-        writeQueue?.Enqueue(new(id, account, scene, line, x, y, z, timing, gameTick ?? TimeTick()));
+        long tick = gameTick is long requested ? Math.Max(requested, TimeTick()) : TimeTick();
+        writeQueue?.Enqueue(new(id, account, scene, line, x, y, z, timing, tick, activeQuests));
     }
 
     public void EnqueueClock(long? gameTick = null)

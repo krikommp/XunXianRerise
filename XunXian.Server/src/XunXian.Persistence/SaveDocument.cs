@@ -73,6 +73,36 @@ public sealed class SaveDocument
         return cells;
     }
 
+    /// <summary>Returns a copy of this save with all records matching propertyIds removed; all other records stay byte-for-byte identical.</summary>
+    public byte[] WithoutProperties(params ReadOnlySpan<int> propertyIds)
+    {
+        if (propertyIds.IsEmpty || !HasAnyProperty(propertyIds)) return (byte[])bytes.Clone();
+
+        int length = bytes.Length;
+        foreach (var record in records)
+            if (propertyIds.Contains(record.Id)) length -= record.End - record.Start;
+
+        var result = new byte[length];
+        bytes.AsSpan(0, 5).CopyTo(result);
+        int target = 5;
+        foreach (var record in records)
+        {
+            if (propertyIds.Contains(record.Id)) continue;
+            var encoded = bytes.AsSpan(record.Start, record.End - record.Start);
+            encoded.CopyTo(result.AsSpan(target));
+            target += encoded.Length;
+        }
+        result[target] = 0xff;
+        return result;
+    }
+
+    public bool HasAnyProperty(params ReadOnlySpan<int> propertyIds)
+    {
+        foreach (var record in records)
+            if (propertyIds.Contains(record.Id)) return true;
+        return false;
+    }
+
     /// <summary>Replace all occurrences at the first occurrence, or append before FF.</summary>
     public byte[] Replace(int propertyId, byte[] encodedProperty)
     {
