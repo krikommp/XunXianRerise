@@ -1,3 +1,4 @@
+using XunXian.Core;
 using XunXian.Protocol;
 using XunXian.Gameplay.Skills;
 using XunXian.Runtime.Combat;

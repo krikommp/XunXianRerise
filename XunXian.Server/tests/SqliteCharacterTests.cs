@@ -1,3 +1,4 @@
+using XunXian.Core;
 using System.Diagnostics;
 using XunXian.CharacterStore;
 using XunXian.Gameplay.Skills;

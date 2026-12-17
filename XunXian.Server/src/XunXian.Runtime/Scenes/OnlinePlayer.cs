@@ -1,3 +1,4 @@
+using XunXian.Core;
 using System.Text;
 using XunXian.Persistence;
 using XunXian.Gameplay.Skills;

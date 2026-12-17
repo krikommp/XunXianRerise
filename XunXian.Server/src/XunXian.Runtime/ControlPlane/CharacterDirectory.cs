@@ -12,6 +12,9 @@ public sealed class CharacterDirectory(OfflineControlPlane plane)
 {
     public NewCharacterSetup? Setup { get; set; }
 
+    internal static byte[] EncodeLobbyPreview(byte[] save) => CharacterPreview.Encode(save);
+    internal static byte[] EncodeWorldLoad(byte[] save) => CharacterPreview.EncodeWorldLoad(save);
+
     public static ulong AccountId(string account)
     {
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(account));

@@ -60,7 +60,7 @@ internal sealed class LobbyPacketHandler
                 foreach (ulong character in Characters.Owned(session.AccountId))
                 {
                     if (Characters.Read(session.AccountId, character) is {} save)
-                        deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(character, new(save), OriginalClient: true)));
+                        deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterListEntry(character, new(save), OriginalClient: true)));
                 }
                 deliveries.Add(new OutboundDelivery(session, 0, new GmsCharInfoReply(0, existing == null ? 0 : session.CharacterId)));
                 return deliveries;
@@ -68,7 +68,7 @@ internal sealed class LobbyPacketHandler
             var blob = Characters.Read(session.AccountId, session.CharacterId);
             if (blob == null) return [new(session, 0, new GmsCharInfoReply(0, 0))];
             deliveries.Add(new OutboundDelivery(session, 0, new GmsCharInfoReply(0, session.CharacterId)));
-            deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(session.CharacterId, new(blob))));
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterListEntry(session.CharacterId, new(blob))));
             return deliveries;
         }
         if (request is GmsCreateCharRequest req)
@@ -95,7 +95,7 @@ internal sealed class LobbyPacketHandler
             }
             game.RestoreLobbyCharacter(session.Player, created);
             deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(true)));
-            deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(created.CharacterId, new(created.Save), OriginalClient: session.OriginalClient)));
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterListEntry(created.CharacterId, new(created.Save), OriginalClient: session.OriginalClient)));
             return deliveries;
         }
         if (request is GmsSelectCharRequest select)

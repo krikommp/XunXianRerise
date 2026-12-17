@@ -42,7 +42,7 @@ static class GatewayCharacters
         Send(NativeAppCodecs.EncodeGmsLoginReq("roster", "pw"));
         var replies = handlers.DispatchChannel(peer, 0,
             NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsCharInfoReq()), [peer]);
-        var previews = replies.Select(reply => reply.Message).OfType<GmsCharacterPreview>().ToArray();
+        var previews = replies.Select(reply => reply.Message).OfType<GmsCharacterListEntry>().ToArray();
         Check.Equal(2, previews.Length);
         Check.True(previews.Select(preview => preview.CharacterId).SequenceEqual(new ulong[] { 42, 43 }));
         Check.True(previews.All(preview => preview.OriginalClient));
@@ -55,7 +55,7 @@ static class GatewayCharacters
         Check.Equal(43UL, peer.CharacterId);
         var refreshed = handlers.DispatchChannel(peer, 0,
             NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteGms, NativeAppCodecs.EncodeGmsCharInfoReq()), [peer]);
-        Check.Equal(2, refreshed.Count(reply => reply.Message is GmsCharacterPreview));
+        Check.Equal(2, refreshed.Count(reply => reply.Message is GmsCharacterListEntry));
         Check.Equal(43UL, ((GmsCharInfoReply)refreshed[^1].Message).CharacterId);
         Check.Equal(43UL, peer.CharacterId);
     }

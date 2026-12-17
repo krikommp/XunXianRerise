@@ -1,3 +1,4 @@
+using XunXian.Core;
 using XunXian.Gameplay.Skills;
 
 namespace XunXian.Gameplay.Careers;

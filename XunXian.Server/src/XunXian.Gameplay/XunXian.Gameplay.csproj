@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="..\XunXian.Core\XunXian.Core.csproj" />
+    <ProjectReference Include="..\XunXian.Protocol\XunXian.Protocol.csproj" />
     <ProjectReference Include="..\XunXian.Resources\XunXian.Resources.csproj" />
     <ProjectReference Include="..\XunXian.Persistence\XunXian.Persistence.csproj" />
     <InternalsVisibleTo Include="XunXian.Runtime" />

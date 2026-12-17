@@ -1,3 +1,6 @@
+using XunXian.Gateway.Session;
+using XunXian.Gateway.Transport;
+
 namespace Server;
 
 public static class CharacterPreviewTests
@@ -6,6 +9,23 @@ public static class CharacterPreviewTests
     private const string Header = "000b000b00";
     private const string Dense = "200a0023048101";
     private static string Zeros(int cells) => new('0', cells * 8);
+
+    [Test]
+    public static void GatewayPreservesLobbyAndWorldLoadBytes()
+    {
+        const string saved = Header + "01070010d1b0cfc9ff";
+        const string client = Header + "01070018e5afbbe4bb99";
+        var snapshot = new CharacterSaveSnapshot(Convert.FromHexString(saved));
+
+        Check.Equal("700400002a00000000000000" + saved, Convert.ToHexStringLower(
+            NativeAppCodecs.EncodeServerMessage(new GmsCharacterListEntry(42, snapshot))));
+        Check.Equal("700400002a00000000000000" + client + Dense + Zeros(96) + "21", Convert.ToHexStringLower(
+            NativeAppCodecs.EncodeServerMessage(new GmsCharacterListEntry(42, snapshot, OriginalClient: true))));
+        Check.Equal("71c900000704030201" + saved, Convert.ToHexStringLower(
+            NativeAppCodecs.EncodeServerMessage(new WorldLoad(snapshot, WorldLoadMode.SavedSnapshot, 7, 0x01020304))));
+        Check.Equal("71c900010704030201" + client, Convert.ToHexStringLower(
+            NativeAppCodecs.EncodeServerMessage(new WorldLoad(snapshot, WorldLoadMode.ClientSnapshot, 7, 0x01020304))));
+    }
 
     private static void Compare(string input, string expected)
     {

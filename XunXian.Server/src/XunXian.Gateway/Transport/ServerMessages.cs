@@ -1,6 +1,5 @@
 using XunXian.Gateway.Session;
 using XunXian.Protocol;
-using XunXian.Runtime.Scenes;
 
 namespace XunXian.Gateway.Transport;
 
@@ -8,7 +7,7 @@ public sealed record GmsLineList(IReadOnlyList<LobbyLine> Entries) : ServerMessa
 {
     public GmsLineList(int line, string? name = null) : this([new(line, name)]) { }
 }
-public sealed record GmsCharacterPreview(ulong CharacterId, CharacterSaveSnapshot Snapshot, bool OriginalClient = false) : ServerMessage;
+public sealed record GmsCharacterListEntry(ulong CharacterId, CharacterSaveSnapshot Snapshot, bool OriginalClient = false) : ServerMessage;
 public sealed record GmsCreateCharacterResult(bool Success) : ServerMessage;
 public sealed record GmsSelectLineResult(bool Success) : ServerMessage;
 public sealed record GmsStartVerification(int TransactionId) : ServerMessage;
@@ -22,7 +21,7 @@ public static partial class NativeAppCodecs
         GmsLoginReply(var result, uint client, ulong account) => EncodeGmsLoginReply(result, client, account),
         GmsLoginReply => throw new ArgumentException("LOGIN reply requires a client and account ID", nameof(message)),
         GmsLineList lines => GatewayLobby.EncodeLineList(lines),
-        GmsCharacterPreview preview => GatewayLobby.EncodeCharacterPreview(preview),
+        GmsCharacterListEntry preview => GatewayLobby.EncodeCharacterListEntry(preview),
         GmsCharInfoReply(var result, var character) => EncodeGmsCharInfoReply(result, character.GetValueOrDefault()),
         GmsCreateCharacterResult(var success) => EncodeCreateCharacterResult(success),
         GmsSelectCharReply(var result, var character) => EncodeGmsSelectCharReply(result, character),

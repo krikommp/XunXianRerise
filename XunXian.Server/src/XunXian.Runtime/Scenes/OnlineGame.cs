@@ -1,3 +1,4 @@
+using XunXian.Core;
 using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Protocol;

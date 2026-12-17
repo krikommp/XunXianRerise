@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using XunXian.Gateway.Transport;
+using XunXian.Runtime.ControlPlane;
 
 namespace XunXian.Gateway.Session;
 
@@ -36,11 +37,11 @@ public static class GatewayLobby
         return bytes.ToArray();
     }
 
-    internal static byte[] EncodeCharacterPreview(GmsCharacterPreview message)
+    internal static byte[] EncodeCharacterListEntry(GmsCharacterListEntry message)
     {
         var snapshot = message.Snapshot.Data;
         ReadOnlySpan<byte> payload = message.OriginalClient
-            ? global::Server.CharacterPreview.Encode(snapshot)
+            ? CharacterDirectory.EncodeLobbyPreview(snapshot)
             : snapshot;
         var frame = new byte[12 + payload.Length];
         frame[0] = 0x70;

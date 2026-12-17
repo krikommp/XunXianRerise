@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\XunXian.Core\XunXian.Core.csproj" />
+    <InternalsVisibleTo Include="XunXian.Gameplay" />
+    <InternalsVisibleTo Include="XunXian.Runtime" />
+    <InternalsVisibleTo Include="Tests" />
+  </ItemGroup>
+</Project>

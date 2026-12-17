@@ -1,3 +1,4 @@
+using XunXian.Core;
 using System.Security.Cryptography;
 using System.Text;
 using XunXian.Gameplay.Skills;

@@ -5,8 +5,6 @@ using XunXian.Runtime.ControlPlane;
 
 namespace XunXian.Runtime.Scenes;
 
-public sealed record LobbyLine(int Line, string? Name = null);
-
 public sealed partial class OnlineGame
 {
     private readonly IReadOnlySet<int>? clientSyncAttributeIds;

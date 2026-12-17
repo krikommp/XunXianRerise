@@ -1,6 +1,6 @@
 using System.Net;
 using Server;
-using XunXian.Gameplay.Skills;
+using XunXian.Core;
 using XunXian.Gateway.Transport;
 
 namespace XunXian.Gateway.Session;
@@ -28,7 +28,6 @@ public sealed class GatewayPeerSession
     public ulong AreaId => Player.AreaId;
     public string CharacterName { get => Player.CharacterName; set => Player.CharacterName = value; }
     public int CombatHealth => Player.CombatHealth;
-    public GroundMotion? Walk => Player.Walk;
     public IReadOnlySet<int> VisibleNpcs => Player.VisibleNpcs;
     public int PeerSlot { get; }
     public int ClientId { get; set; }

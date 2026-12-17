@@ -1,3 +1,4 @@
+using XunXian.Core;
 using XunXian.Gameplay.Careers;
 using XunXian.Gameplay.Practice;
 using XunXian.Gameplay.Skills;

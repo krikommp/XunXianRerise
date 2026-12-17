@@ -1,3 +1,4 @@
+using XunXian.Core;
 using XunXian.Gameplay.Inventory;
 using XunXian.Resources.Tables;
 using XunXian.Gateway.Server;
@@ -288,7 +289,7 @@ static class OnlineWorldTests
         Check.True(server.Handlers.Game.Sight.Sees(a.CharacterId, b.AutoId) && server.Handlers.Game.Sight.Sees(b.CharacterId, a.AutoId));
         Check.Equal(2, npc.Observers.Count);
         GatewayPacketHandlers.Deliver(game.Step(++now, 5), peers);
-        Check.True(a.Walk == null);
+        Check.True(a.Player.Walk == null);
     }
 
     internal static void Verify(string root)

@@ -2,7 +2,8 @@ using XunXian.Protocol;
 using System.Buffers.Binary;
 using System.Text;
 using Server;
-using XunXian.Gameplay.Skills;
+using XunXian.Core;
+using XunXian.Runtime.ControlPlane;
 
 namespace XunXian.Gateway.Session;
 
@@ -166,7 +167,7 @@ public static class GatewayWorldEntry
     {
         var snapshot = message.Snapshot.Data;
         ReadOnlySpan<byte> playerData = message.Mode == WorldLoadMode.ClientSnapshot
-            ? CharacterPreview.EncodeWorldLoad(snapshot)
+            ? CharacterDirectory.EncodeWorldLoad(snapshot)
             : snapshot;
         var buf = new byte[9 + playerData.Length];
         buf[0] = 0x71; buf[1] = 0xC9; buf[2] = 0; buf[3] = (byte)message.Mode; buf[4] = message.Flag;

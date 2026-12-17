@@ -1,4 +1,4 @@
-using XunXian.Gameplay.Skills;
+using XunXian.Core;
 
 namespace XunXian.Protocol;
 

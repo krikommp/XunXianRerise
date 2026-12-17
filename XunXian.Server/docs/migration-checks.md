@@ -1,5 +1,11 @@
 # Python 服务端迁移验收
 
+## 2026-12-17 抽取协议契约（Batch 3）
+
+`XunXian.Protocol` 仅引用 Core，承载共享出站消息、线路条目和纯通知编码。`Vec3F` 迁入 Core，140 字节的 `InventoryUnit` 按原布局迁入 Protocol。Gateway 不再直接引用 Gameplay，角色列表和进图预览经 Runtime 的 `CharacterDirectory` 复用原 v11 编码；包头、模式及负载格式不变。Gateway 仍通过 Runtime 间接使用 Gameplay。
+
+隔离 Release 构建 0 警告、0 错误；新增逐字节用例覆盖大厅和进图的存档及客户端模式。无外部资源回归 350 项通过、0 失败、12 跳过；按 SHA-256 清单核验本地资源包后 362 项通过、0 失败、0 跳过。此批无需 Python，未重跑原版客户端；原版客户端联调沿用下列待办。
+
 ## 2026-12-17 拆分角色存档工具入口（Batch 2A）
 
 v11 存档导入、导出和手工备份已迁到独立的 `XunXian.CharacterStore`。从 `XunXian.Server/` 运行 `dotnet run --project src/XunXian.CharacterStore -- <import-v11|export-v11|backup> ...`，直接传子命令及原参数，不再经 `Server` 传 `character-store`。网关仍使用原有备份目录和间隔参数调度，网关和工具共用 `SqliteCharacterStore.BackupTo`，无需 Python。

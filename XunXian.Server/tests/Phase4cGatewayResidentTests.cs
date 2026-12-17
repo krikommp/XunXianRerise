@@ -1,3 +1,4 @@
+using XunXian.Core;
 using System.Buffers.Binary;
 using System.Text;
 using XunXian.Gameplay.Skills;

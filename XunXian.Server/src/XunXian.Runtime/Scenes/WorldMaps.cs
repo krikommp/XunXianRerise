@@ -1,3 +1,4 @@
+using XunXian.Core;
 using XunXian.Gameplay.Skills;
 using XunXian.Resources.Tables;
 using XunXian.Resources.World;
