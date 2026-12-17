@@ -1,5 +1,11 @@
 # Python 服务端迁移验收
 
+## 2026-12-17 整理协议目录与编解码边界（Batch 3B）
+
+Protocol 按请求和出站消息分目录，再按业务域组织；仅引用 Core。通知编码迁回 Gateway，应用层请求解码及出站编码仍在 Gateway，原契约声明、编解码方法及 140 字节物品格式均未改动。传输层帧类型留在 Gateway。
+
+隔离 Release 构建 0 警告、0 错误。无外部资源 350 项通过、0 失败、12 跳过；本地资源包经 SHA-256 清单核验后 362 项通过、0 失败、0 跳过。此批无需 Python，未重跑原版客户端；原版客户端联调沿用下列待办。
+
 ## 2026-12-17 抽取协议契约（Batch 3）
 
 `XunXian.Protocol` 仅引用 Core，承载共享出站消息、线路条目和纯通知编码。`Vec3F` 迁入 Core，140 字节的 `InventoryUnit` 按原布局迁入 Protocol。Gateway 不再直接引用 Gameplay，角色列表和进图预览经 Runtime 的 `CharacterDirectory` 复用原 v11 编码；包头、模式及负载格式不变。Gateway 仍通过 Runtime 间接使用 Gameplay。

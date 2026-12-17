@@ -3,17 +3,6 @@ using XunXian.Protocol;
 
 namespace XunXian.Gateway.Transport;
 
-public sealed record GmsLineList(IReadOnlyList<LobbyLine> Entries) : ServerMessage
-{
-    public GmsLineList(int line, string? name = null) : this([new(line, name)]) { }
-}
-public sealed record GmsCharacterListEntry(ulong CharacterId, CharacterSaveSnapshot Snapshot, bool OriginalClient = false) : ServerMessage;
-public sealed record GmsCreateCharacterResult(bool Success) : ServerMessage;
-public sealed record GmsSelectLineResult(bool Success) : ServerMessage;
-public sealed record GmsStartVerification(int TransactionId) : ServerMessage;
-internal sealed record WorldReturnToSelectionNotice : ServerMessage;
-public sealed record PrivateChatDelivery(string Sender, string Text, int Vip = 0) : ServerMessage;
-
 public static partial class NativeAppCodecs
 {
     public static byte[] EncodeServerMessage(ServerMessage message) => message switch

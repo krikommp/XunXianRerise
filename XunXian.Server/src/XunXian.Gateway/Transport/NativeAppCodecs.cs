@@ -5,44 +5,6 @@ using XunXian.Protocol;
 
 namespace XunXian.Gateway.Transport;
 
-public sealed record GmsLoginRequest(
-    string Account,
-    string Password,
-    string AuthCode,
-    byte[] Extension,
-    string CharacterPasswordMd5,
-    string UserInfo,
-    bool NewVersion) : ILobbyRequest;
-
-public sealed record GmsLoginReply(byte ResultCode, uint? ClientId, ulong? AccountId) : ServerMessage;
-
-public sealed record GmsCharInfoReply(byte ResultCode, ulong? CharacterId) : ServerMessage;
-
-public sealed record GmsCreateCharRequest(string Name, byte Career, ushort Model, ushort Reserved, byte Line) : ILobbyRequest;
-
-public sealed record GmsSelectCharRequest(long CharacterId, string CharacterPasswordMd5) : ILobbyRequest;
-
-public sealed record GmsSelectCharReply(byte ResultCode, long CharacterId) : ServerMessage;
-
-public sealed record GmsStartResult(byte ResultCode, ushort? QueueSize) : ServerMessage;
-
-public sealed record WorldTaskCommand(byte Task, ushort WPara, float X, float Y, float Z, ulong AreaId, bool Predicted = false) : IClientRequest
-{
-    public bool StopsMovement => Task == 0;
-    public bool StartsMovement => Task == 4;
-}
-
-public sealed record WorldSkillTaskCommand(
-    ushort SkillId,
-    ushort TargetId,
-    (float X, float Y, float Z) Position,
-    ulong AreaId,
-    (float X, float Y, float Z) AimXyz,
-    ulong AimNavigation,
-    uint ClientTick) : IClientRequest;
-
-public sealed record PrivateChatMessage(string PeerName, string Text) : IClientRequest;
-
 public readonly ref struct ClientRouteFrame(byte channelByte, byte routeIndex, ReadOnlySpan<byte> body)
 {
     public byte ChannelByte { get; } = channelByte;

@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
-using XunXian.Gateway.Transport;
+using XunXian.Protocol;
 using XunXian.Runtime.ControlPlane;
 
 namespace XunXian.Gateway.Session;

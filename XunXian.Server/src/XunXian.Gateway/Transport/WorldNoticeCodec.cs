@@ -1,6 +1,7 @@
+using XunXian.Protocol;
 using static System.Buffers.Binary.BinaryPrimitives;
 
-namespace XunXian.Protocol;
+namespace XunXian.Gateway.Transport;
 
 public static class WorldNoticeCodec
 {

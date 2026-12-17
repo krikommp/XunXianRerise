@@ -1,3 +1,4 @@
+using XunXian.Gateway.Transport;
 using XunXian.Protocol;
 using System.Buffers.Binary;
 using System.Security.Cryptography;

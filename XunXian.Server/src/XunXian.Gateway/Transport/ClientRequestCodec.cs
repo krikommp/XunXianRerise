@@ -1,27 +1,7 @@
 using System.Buffers.Binary;
+using XunXian.Protocol;
 
 namespace XunXian.Gateway.Transport;
-
-public interface IClientRequest;
-public interface ILobbyRequest : IClientRequest;
-public sealed record ListLines : ILobbyRequest;
-public sealed record CharacterInfo : ILobbyRequest;
-public sealed record SelectLine(byte Line) : ILobbyRequest;
-public sealed record StartGame : ILobbyRequest;
-public sealed record ConfirmStart(int TransactionId) : ILobbyRequest;
-
-public sealed record SelectTarget(ushort TargetId) : IClientRequest;
-public sealed record ChangeMoveMethod(byte Method) : IClientRequest;
-public sealed record OpenLoot(ushort TargetId) : IClientRequest;
-public sealed record TakeAllLoot : IClientRequest;
-public sealed record ReviveAtPortal : IClientRequest;
-public sealed record CancelState(ushort Serial) : IClientRequest;
-public sealed record ReturnToSelection(int Ping) : IClientRequest;
-public sealed record MoveItem(ushort Source, ushort Destination) : IClientRequest;
-public sealed record ToggleAvatar(ushort FlagIndex) : IClientRequest;
-public sealed record UseItem(ushort Position) : IClientRequest;
-public sealed record AcceptQuest(ushort QuestId) : IClientRequest;
-public sealed record CompleteQuest(ushort QuestId) : IClientRequest;
 
 public static partial class NativeAppCodecs
 {

@@ -1,3 +1,4 @@
+using XunXian.Gateway.Transport;
 using XunXian.Protocol;
 using System.Text;
 using XunXian.Gameplay.Inventory;

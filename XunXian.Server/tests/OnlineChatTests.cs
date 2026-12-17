@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;

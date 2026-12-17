@@ -1,3 +1,4 @@
+using XunXian.Protocol;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
