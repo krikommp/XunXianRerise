@@ -80,6 +80,24 @@ static class OnlineInventoryTests
         Check.Equal(new InventoryUnlock(200), rightClick[0].Message);
         Check.Equal(new InventoryRelocate(200, 1800), rightClick[1].Message);
         Check.Equal((ushort)1800, SavedInventory.Read(plane.ReadSave("1")!).Units[1].Position);
+
+        var afterEquip = plane.ReadSave("1")!;
+        plane.WriteSave("1", SaveDelta.Append(afterEquip, SaveWriter.Array(17, new Dictionary<int, int> { [1] = 3 }, 'B')));
+        byte[] drag = [0x29, 0x0a, 8, 7, 202, 0, 0, 0, 0];
+        var redirected = Send(drag);
+        Check.Equal(new InventoryRelocate(1800, 200), redirected[0].Message);
+        var remaining = SavedInventory.Read(plane.ReadSave("1")!).Units;
+        Check.Equal((ushort)200, remaining[1].Position);
+        Check.Equal((ushort)202, remaining[3].Position);
+        Check.Equal((ushort)7, remaining[3].Quantity);
+
+        var full = SaveDelta.Append(afterEquip, SaveWriter.Array(17, new Dictionary<int, int> { [1] = 3 }, 'B'));
+        full = SavedInventory.Update(full, [], added: [InventoryUnit.Create(2, 4, 200, 4, 3, false, 0),
+            InventoryUnit.Create(2, 5, 201, 4, 3, false, 0)]);
+        plane.WriteSave("1", full);
+        Check.True(Send(drag).Select(reply => reply.Message)
+            .SequenceEqual(new ServerMessage[] { new InventoryUnlock(1800), new InventoryUnlock(202) }));
+        Check.True(full.SequenceEqual(plane.ReadSave("1")!));
     }
 
     [Test(RequiresEnvironment = "XX_MAIN_ROOT")]

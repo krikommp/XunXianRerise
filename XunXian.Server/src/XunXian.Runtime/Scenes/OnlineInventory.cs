@@ -17,6 +17,14 @@ public sealed partial class OnlineGame
         return MoveInventory(player, source, destination, sight, snapshot, storage.Materialize(snapshot));
     }
 
+    public IReadOnlyList<WorldDelivery> DragInventory(OnlinePlayer player, ushort source, ushort destination, double sight)
+    {
+        var deliveries = MoveInventory(player, source, destination, sight);
+        if (deliveries.Count != 0 || !Registered(player) ||
+            source / InventoryRuntime.PositionStride != EquipmentRuntime.EquipBox) return deliveries;
+        return [new(player, new InventoryUnlock(source)), new(player, new InventoryUnlock(destination))];
+    }
+
     private IReadOnlyList<WorldDelivery> MoveInventory(OnlinePlayer player, ushort source, ushort destination, double sight,
         CharacterSnapshot snapshot, byte[] save)
     {

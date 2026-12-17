@@ -72,8 +72,20 @@ public static class EquipmentRuntime
         if (target != null)
         {
             var other = Item(target);
-            if (Slot(other) != slot || !SingleItem(target)) return null;
-            if (fromEquipment)
+            bool canSwap = Slot(other) == slot && SingleItem(target);
+            if (fromEquipment && !canSwap)
+            {
+                int box = destination / InventoryRuntime.PositionStride;
+                int first = box * InventoryRuntime.PositionStride;
+                int count = Math.Min(capacities[box], InventoryRuntime.PositionStride);
+                var occupied = units.Values.Select(unit => (int)unit.Position).ToHashSet();
+                int free = Enumerable.Range(first, count).FirstOrDefault(position => !occupied.Contains(position));
+                if (free == 0) return null;
+                destination = (ushort)free;
+                target = null;
+            }
+            else if (!canSwap) return null;
+            else if (fromEquipment)
             {
                 if (!Eligible(other, attributes)) return null;
                 cells = other;

@@ -99,7 +99,7 @@ public sealed class GatewayPacketHandlers
                 TakeAllLoot => Deliver(Game.TakeLoot(session.Player), allPeers),
                 ReviveAtPortal => Deliver(Game.Revive(session.Player, sightRadius), allPeers),
                 CancelState cancel => Deliver(Game.CancelState(session.Player, cancel.Serial), allPeers),
-                MoveItem item => Deliver(Game.MoveInventory(session.Player, item.Source, item.Destination, sightRadius), allPeers),
+                MoveItem item => Deliver(Game.DragInventory(session.Player, item.Source, item.Destination, sightRadius), allPeers),
                 ToggleAvatar avatar => Deliver(Game.ToggleAvatar(session.Player, avatar.FlagIndex, sightRadius), allPeers),
                 UseItem item => Deliver(Game.UseInventoryItem(session.Player, item.Position, item.Target, item.Argument, sightRadius), allPeers),
                 AcceptQuest quest => Deliver(Game.AcceptQuest(session.Player, quest.QuestId), allPeers),
