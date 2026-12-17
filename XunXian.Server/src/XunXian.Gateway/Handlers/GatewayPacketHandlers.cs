@@ -15,13 +15,11 @@ public sealed class GatewayPacketHandlers
 
     public LobbyPacketHandler Lobby => lobby;
     public OnlineCombat Combat => Game.Combat;
-    public SocialPacketHandler Social { get; }
 
     public GatewayPacketHandlers(OnlineGame game)
     {
         Game = game;
         lobby = new LobbyPacketHandler(Game);
-        Social = new SocialPacketHandler();
     }
 
     internal static OutboundDelivery[] Deliver(IEnumerable<WorldDelivery> deliveries, IReadOnlyCollection<GatewayPeerSession> peers)
@@ -66,7 +64,7 @@ public sealed class GatewayPacketHandlers
             return request switch
             {
                 ILobbyRequest lobbyRequest => lobby.HandleGmsMessage(session, lobbyRequest, allPeers, sightRadius),
-                PrivateChatMessage chat => Social.HandlePrivateChat(session, chat, allPeers),
+                PrivateChatMessage chat => DeliverPrivateChat(session, chat, allPeers),
                 SelectTarget target => Deliver(Game.SelectTarget(session.Player, target.TargetId, sightRadius), allPeers),
                 ChangeMoveMethod move => Deliver(Game.ChangeMoveMethod(session.Player, move.Method, sightRadius), allPeers),
                 WorldSkillTaskCommand skill => Deliver(Game.Cast(session.Player, new(skill.SkillId, skill.TargetId), sightRadius), allPeers),
@@ -96,4 +94,14 @@ public sealed class GatewayPacketHandlers
     private static OutboundDelivery[] DeliverItemUse(GatewayPeerSession session, ushort position,
         IReadOnlyList<ServerMessage>? messages) => messages == null ? [] :
         [new(session, 0, new InventoryUnlock(position)), .. messages.Select(message => new OutboundDelivery(session, 0, message))];
+
+    private OutboundDelivery[] DeliverPrivateChat(GatewayPeerSession session, PrivateChatMessage chat,
+        IReadOnlyCollection<GatewayPeerSession> peers)
+    {
+        var connections = peers.Where(peer => peer.InWorld && peer.HandshakeState == PeerHandshakeState.Established)
+            .ToLookup(peer => peer.Player);
+        var message = Game.SendPrivateMessage(session.Player, chat.PeerName, chat.Text, connections.Select(c => c.Key));
+        return message == null ? [] :
+            [new(connections[message.Recipient].First(), 1, new PrivateChatDelivery(message.SenderName, message.Text, message.Vip))];
+    }
 }
