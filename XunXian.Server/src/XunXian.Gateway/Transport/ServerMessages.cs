@@ -1,10 +1,10 @@
 using XunXian.Gateway.Session;
 using XunXian.Protocol;
+using XunXian.Runtime.Scenes;
 
 namespace XunXian.Gateway.Transport;
 
-public sealed record GmsLineEntry(int Line, string? Name = null);
-public sealed record GmsLineList(IReadOnlyList<GmsLineEntry> Entries) : ServerMessage
+public sealed record GmsLineList(IReadOnlyList<LobbyLine> Entries) : ServerMessage
 {
     public GmsLineList(int line, string? name = null) : this([new(line, name)]) { }
 }

@@ -83,6 +83,13 @@ static class GatewayCharacters
         byte[] expectedLine = [0x70, 0x07, 1, 0, 0, 0, 4, .. name, 0xff, 1, 0, 0, 1, 0];
         Check.True(line.SequenceEqual(expectedLine));
 
+        game.Lines = new([new(1, new(1, 1), "贪狼"), new(2, new(2, 1), "破军")], 2);
+        var sharedList = (GmsLineList)handlers.Dispatch(peer, new ListLines(), [peer], 60).Single().Message;
+        Check.True(sharedList.Entries.SequenceEqual(new LobbyLine[] { new(2, "破军"), new(1, "贪狼") }));
+        var routedPeer = new GatewayPeerSession(2) { LoggedIn = true, RoutedLine = 1 };
+        var routedList = (GmsLineList)handlers.Dispatch(routedPeer, new ListLines(), [routedPeer], 60).Single().Message;
+        Check.Equal(new LobbyLine(1, "贪狼"), routedList.Entries.Single());
+
         Check.True(game.Enter(peer.Player, plane.ReadSave("42")!, 60) != null);
         peer.Player.MoveTo(new(11, 0, 12), 1);
         var exit = handlers.DispatchChannel(peer, 0, NativeAppCodecs.WrapClientRoute(

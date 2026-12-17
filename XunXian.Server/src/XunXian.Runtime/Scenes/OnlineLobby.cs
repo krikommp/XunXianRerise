@@ -5,9 +5,37 @@ using XunXian.Runtime.ControlPlane;
 
 namespace XunXian.Runtime.Scenes;
 
+public sealed record LobbyLine(int Line, string? Name = null);
+
 public sealed partial class OnlineGame
 {
     private readonly IReadOnlySet<int>? clientSyncAttributeIds;
+
+    public LobbyLine[] ListLobbyLines(OnlinePlayer player, byte? routedLine)
+    {
+        if (routedLine == null && Lines is { } lines)
+            return lines.All.OrderByDescending(line => line.WireIndex == lines.Default)
+                .Select(line => new LobbyLine(line.WireIndex, line.Name)).ToArray();
+
+        int line = routedLine ?? player.GzsIndex;
+        return [new(line, Lines?.Name(checked((byte)line)))];
+    }
+
+    public CharacterCreation? CreateLobbyCharacter(OnlinePlayer player, byte? routedLine, string name, byte line,
+        int model, int career)
+    {
+        if (Characters.Setup is not { } setup ||
+            !MaySelectLobbyLine(line, setup.SceneId, checked((byte)player.GzsIndex), routedLine))
+            return null;
+
+        return Characters.Create(player.AccountId, name, line, model, career);
+    }
+
+    public bool MaySelectLobbyLine(OnlinePlayer player, byte line, byte? routedLine) =>
+        MaySelectLobbyLine(line, checked((ushort)player.SceneId), (byte)player.GzsIndex, routedLine);
+
+    private bool MaySelectLobbyLine(byte line, ushort map, byte storedLine, byte? routedLine) =>
+        (routedLine == null || line == routedLine) && MaySelect(line, map, storedLine);
 
     public void ResolveLoginCharacter(OnlinePlayer player, ulong account, byte? routedLine)
     {

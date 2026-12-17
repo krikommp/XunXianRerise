@@ -19,15 +19,8 @@ internal sealed class LobbyPacketHandler
         this.game = game;
     }
 
-    private OutboundDelivery LineList(GatewayPeerSession session)
-    {
-        if (session.RoutedLine == null && game.Lines is {} lines)
-            return new(session, 0, new GmsLineList(lines.All
-                .OrderByDescending(line => line.WireIndex == lines.Default)
-                .Select(line => new GmsLineEntry(line.WireIndex, line.Name)).ToArray()));
-        int line = session.RoutedLine ?? session.GzsIndex;
-        return new(session, 0, new GmsLineList(line, game.Lines?.Name(checked((byte)line))));
-    }
+    private OutboundDelivery LineList(GatewayPeerSession session) =>
+        new(session, 0, new GmsLineList(game.ListLobbyLines(session.Player, session.RoutedLine)));
 
     public IReadOnlyList<OutboundDelivery> HandleGmsMessage(
         GatewayPeerSession session,
@@ -80,9 +73,7 @@ internal sealed class LobbyPacketHandler
         }
         if (request is GmsCreateCharRequest req)
         {
-            if (session.SelectedCharacterId.HasValue || Characters.Setup is not {} setup ||
-                (session.RoutedLine is byte routed && req.Line != routed) ||
-                !game.MaySelect(req.Line, setup.SceneId, checked((byte)session.GzsIndex)))
+            if (session.SelectedCharacterId.HasValue)
             {
                 deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(false)));
                 return deliveries;
@@ -90,7 +81,7 @@ internal sealed class LobbyPacketHandler
             CharacterCreation? created;
             try
             {
-                created = Characters.Create(session.AccountId, req.Name, req.Line, req.Model, req.Career);
+                created = game.CreateLobbyCharacter(session.Player, session.RoutedLine, req.Name, req.Line, req.Model, req.Career);
             }
             catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
             {
@@ -119,9 +110,7 @@ internal sealed class LobbyPacketHandler
 
         if (request is SelectLine(var requestedLine))
         {
-            byte expectedLine = (byte)session.GzsIndex;
-            if (session.SelectedCharacterId.HasValue && (session.RoutedLine == null || session.RoutedLine == requestedLine) &&
-                game.MaySelect(requestedLine, checked((ushort)session.SceneId), expectedLine))
+            if (session.SelectedCharacterId.HasValue && game.MaySelectLobbyLine(session.Player, requestedLine, session.RoutedLine))
             {
                 session.SelectedLineIndex = requestedLine;
                 deliveries.Add(new OutboundDelivery(session, 0, new GmsSelectLineResult(true)));

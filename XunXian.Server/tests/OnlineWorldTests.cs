@@ -320,6 +320,17 @@ static class OnlineWorldTests
         var tables = ResourceCatalog.Read(opts.DpkPath!).OpenTableManager([StarterInventory.BoxTable,
             KnownTableIds.Item, KnownTableIds.Model, KnownTableIds.Career, KnownTableIds.GlobalSetting]);
         app.Game.Characters.Setup = NewCharacterSetup.FromTables(300, target.Position, tables);
+        app.Game.Lines = new([new(1, new(1, 1), "贪狼", Maps: [300]), new(2, new(2, 1), "破军", Maps: [300]),
+            new(3, new(2, 2), "测试线", Maps: [133])], 1);
+        var newcomer = new OnlinePlayer();
+        app.Game.ResolveLoginCharacter(newcomer, CharacterDirectory.AccountId("newcomer"), null);
+        Check.True(app.Game.CreateLobbyCharacter(newcomer, 1, "绑定入口", 2, 4, 3) == null);
+        Check.True(app.Game.CreateLobbyCharacter(newcomer, null, "禁止地图", 3, 4, 3) == null);
+        var newCharacter = app.Game.CreateLobbyCharacter(newcomer, null, "破军角色", 2, 4, 3);
+        Check.True(newCharacter != null);
+        var newSave = saves.ReadSave(newCharacter!.CharacterId.ToString())!;
+        Check.Equal((byte)2, (byte)SaveDocument.Parse(newSave).Scalar(36)!);
+
         var first = new List<XunXian.Gateway.Handlers.OutboundDelivery>();
         foreach (var peer in clients)
         {
