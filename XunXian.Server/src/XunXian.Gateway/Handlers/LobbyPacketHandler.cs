@@ -11,7 +11,7 @@ namespace XunXian.Gateway.Handlers;
 
 public sealed class LobbyPacketHandler
 {
-    private readonly OfflineCharacters characters;
+    private readonly CharacterDirectory characters;
     private readonly OfflineControlPlane controlPlane;
     private readonly OnlineGame game;
     private readonly IReadOnlySet<int>? clientSyncAttributeIds;
@@ -19,7 +19,7 @@ public sealed class LobbyPacketHandler
     private int nextTransactionId = 1000;
 
 
-    public NewCharacterSetup? CharacterSetup { private get; set; }
+    public NewCharacterSetup? CharacterSetup { private get => characters.Setup; set => characters.Setup = value; }
 
     public LobbyPacketHandler(
         OfflineControlPlane controlPlane,
@@ -51,7 +51,7 @@ public sealed class LobbyPacketHandler
         if (request is GmsLoginRequest login)
         {
             if (session.LoggedIn || string.IsNullOrWhiteSpace(login.Account)) return [];
-            session.AccountId = OfflineCharacters.AccountId(login.Account);
+            session.AccountId = CharacterDirectory.AccountId(login.Account);
             session.CharacterId = characters.Resolve(session.AccountId);
             if (characters.Read(session.AccountId, session.CharacterId) is {} owned)
                 session.GzsIndex = SavedLocation.Read(SaveDocument.Parse(owned)).Line ?? 0;
@@ -104,24 +104,23 @@ public sealed class LobbyPacketHandler
                 deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(false)));
                 return deliveries;
             }
-            if (CharacterSetup == null || characters.Allocate(session.AccountId) is not ulong character)
-            {
-                deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(false)));
-                return deliveries;
-            }
-
-            byte[] blob;
+            CharacterCreation? created;
             try
             {
-                blob = CharacterSetup.Create(character, session.AccountId, req.Name, req.Line, req.Model, req.Career);
-                controlPlane.CreateCharacter(session.AccountId, character, blob);
+                created = characters.Create(session.AccountId, req.Name, req.Line, req.Model, req.Career);
             }
             catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
             {
                 deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(false)));
                 return deliveries;
             }
-            session.CharacterId = character;
+            if (created == null)
+            {
+                deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(false)));
+                return deliveries;
+            }
+            byte[] blob = created.Save;
+            session.CharacterId = created.CharacterId;
             session.Player.Restore(blob, tableRowLookup);
             deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(true)));
             deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(session.CharacterId, new(blob), OriginalClient: session.OriginalClient)));
