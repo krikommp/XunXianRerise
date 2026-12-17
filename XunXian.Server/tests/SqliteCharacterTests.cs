@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using XunXian.CharacterStore;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Server;
 using XunXian.Gateway.Transport;
@@ -10,6 +12,28 @@ namespace Server;
 
 static class SqliteCharacterTests
 {
+    static (int ExitCode, string Output, string Error) RunCharacterStore(params string[] args)
+    {
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            ArgumentList = { typeof(CharacterStoreCommands).Assembly.Location }
+        };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start character store CLI");
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(10000))
+        {
+            process.Kill();
+            process.WaitForExit();
+            throw new TimeoutException("Character store CLI did not exit");
+        }
+        return (process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
+    }
+
     [Test]
     static void sqlite_character_directory_returns_only_owned_characters_in_slot_order()
     {
@@ -43,7 +67,7 @@ static class SqliteCharacterTests
             store.Checkpoint(400);
             using var stop = new CancellationTokenSource();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            var scheduled = CharacterStoreCommands.BackupPeriodically(db, destination, TimeSpan.FromMilliseconds(30), stop.Token);
+            var scheduled = CharacterStoreBackup.BackupPeriodically(db, destination, TimeSpan.FromMilliseconds(30), stop.Token);
             try
             {
                 while (!Directory.EnumerateFiles(destination, "*.sqlite").Any()) await Task.Delay(10, timeout.Token);
@@ -147,7 +171,9 @@ static class SqliteCharacterTests
             Check.Equal(80L, secondWriter.GameTick());
 
             string backup = Path.Combine(root.FullName, "consistent.sqlite");
-            store.BackupTo(backup);
+            var newline = Environment.NewLine;
+            Check.Equal((0, $"SQLite backup complete{newline}", ""), RunCharacterStore("backup", dbPath, backup));
+            Check.Equal((1, "", $"backup destination already exists{newline}"), RunCharacterStore("backup", dbPath, backup));
             var restored = new SqliteCharacterStore(backup);
             var snapshot = restored.Read(93)!;
             Check.True(snapshot.Save.SequenceEqual(grant));
@@ -159,11 +185,35 @@ static class SqliteCharacterTests
 
             string export = Path.Combine(root.FullName, "export.v11.bin");
             string imported = Path.Combine(root.FullName, "import.sqlite");
-            Check.Equal(0, CharacterStoreCommands.Run(["export-v11", backup, "93", export]));
+            Check.Equal((0, $"character=93 revision=2{newline}", ""), RunCharacterStore("export-v11", backup, "93", export));
+            string existing = Path.Combine(root.FullName, "existing.v11.bin");
+            File.WriteAllText(existing, "keep");
+            var refusedExport = RunCharacterStore("export-v11", backup, "93", existing);
+            Check.Equal(1, refusedExport.ExitCode);
+            Check.Equal("", refusedExport.Output);
+            Check.Equal("keep", File.ReadAllText(existing));
+            Check.True(grant.SequenceEqual(File.ReadAllBytes(export)));
             var importId = Guid.NewGuid().ToString();
-            Check.Equal(0, CharacterStoreCommands.Run(["import-v11", imported, export, importId]));
-            Check.Equal(0, CharacterStoreCommands.Run(["import-v11", imported, export, importId]));
+            Check.Equal((0, $"character=93 revision=1 replayed=False{newline}", ""), RunCharacterStore("import-v11", imported, export, importId));
+            Check.Equal((0, $"character=93 revision=1 replayed=True{newline}", ""), RunCharacterStore("import-v11", imported, export, importId));
             Check.True(grant.SequenceEqual(new SqliteCharacterStore(imported).Read(93)!.Save));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Test]
+    static void sqlite_character_cli_reports_invalid_arguments_and_missing_database()
+    {
+        var root = Directory.CreateTempSubdirectory("xx-wal-cli-");
+        try
+        {
+            var database = Path.Combine(root.FullName, "missing.sqlite");
+            var destination = Path.Combine(root.FullName, "destination.sqlite");
+            var newline = Environment.NewLine;
+            const string usage = "character-store import-v11 <database> <save> <operation-guid> | export-v11 <database> <character-id> <save> | backup <database> <destination>";
+            Check.Equal((1, "", usage + newline), RunCharacterStore("import-v11", database, destination, "invalid-guid"));
+            Check.Equal((1, "", "character database does not exist" + newline), RunCharacterStore("backup", database, destination));
+            Check.Equal(0, root.GetFiles().Length);
         }
         finally { root.Delete(true); }
     }

@@ -53,7 +53,7 @@ public static partial class GatewayRunner
                 watchers.Add(new ModuleReleaseFile(opts.ModuleReleasePath, administration).WatchAsync(background.Token));
             }
             if (opts.BackupDirectory != null && opts.CharacterDatabase != null)
-                watchers.Add(CharacterStoreCommands.BackupPeriodically(opts.CharacterDatabase, opts.BackupDirectory,
+                watchers.Add(CharacterStoreBackup.BackupPeriodically(opts.CharacterDatabase, opts.BackupDirectory,
                     TimeSpan.FromSeconds(opts.BackupIntervalSeconds), background.Token));
             foreach (var line in lines) Console.WriteLine($"LINE READY 127.0.0.1:{line.Port}");
             Console.WriteLine($"GATEWAY READY {opts.Host}:{host.BoundPort}");

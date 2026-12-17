@@ -1,6 +1,7 @@
 using XunXian.Persistence;
+using SaveDocument = Server.SaveDocument;
 
-namespace Server;
+namespace XunXian.CharacterStore;
 
 internal static class CharacterStoreCommands
 {
@@ -36,18 +37,4 @@ internal static class CharacterStoreCommands
 
     private static SqliteCharacterStore OpenExisting(string path) =>
         File.Exists(path) ? new(path) : throw new FileNotFoundException("character database does not exist", path);
-
-    public static async Task BackupPeriodically(string database, string destination, TimeSpan interval, CancellationToken stop)
-    {
-        var store = OpenExisting(database);
-        var output = Directory.CreateDirectory(destination);
-        using var timer = new PeriodicTimer(interval);
-        while (await timer.WaitForNextTickAsync(stop))
-        {
-            string file = Path.Combine(output.FullName, FormattableString.Invariant($"characters-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss-fff}.sqlite"));
-            try { store.BackupTo(file); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            { Console.Error.WriteLine($"Character database backup failed: {error.Message}"); }
-        }
-    }
 }

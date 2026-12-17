@@ -1,8 +1,10 @@
 # Python 服务端迁移验收
 
-## 待办：拆分角色存档工具入口
+## 2026-12-17 拆分角色存档工具入口（Batch 2A）
 
-将 `character-store` 的 v11 存档导入、导出和手工备份迁到独立命令行工具。`gateway` 继续处理账号登录、角色列表、创角、选角和在线存档。当前网关通过 `CharacterStoreCommands.BackupPeriodically` 启动定时备份。拆分时由网关负责定时调度，网关和工具共用持久化层的备份操作。
+v11 存档导入、导出和手工备份已迁到独立的 `XunXian.CharacterStore`。从 `XunXian.Server/` 运行 `dotnet run --project src/XunXian.CharacterStore -- <import-v11|export-v11|backup> ...`，直接传子命令及原参数，不再经 `Server` 传 `character-store`。网关仍使用原有备份目录和间隔参数调度，网关和工具共用 `SqliteCharacterStore.BackupTo`，无需 Python。
+
+Release 构建 0 警告、0 错误。SQLite 专项 6 项通过，覆盖命令行输出、导入重放、拒绝覆盖、备份恢复及定时调度。无资源包全量回归 348 项通过、0 项失败、12 项跳过；加载本地离线资源包后 360 项通过、0 项失败、0 项跳过。
 
 ## 待办：原版客户端双阵营双线路联调
 

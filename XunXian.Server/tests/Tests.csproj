@@ -5,6 +5,7 @@
   <ItemGroup>
     <ProjectReference Include="../src/XunXian.Core/XunXian.Core.csproj" />
     <ProjectReference Include="../src/XunXian.Persistence/XunXian.Persistence.csproj" />
+    <ProjectReference Include="../src/XunXian.CharacterStore/XunXian.CharacterStore.csproj" />
     <ProjectReference Include="../src/XunXian.Resources/XunXian.Resources.csproj" />
     <ProjectReference Include="../src/XunXian.Events/XunXian.Events.csproj" />
     <ProjectReference Include="../src/XunXian.Scripting/XunXian.Scripting.csproj" />
