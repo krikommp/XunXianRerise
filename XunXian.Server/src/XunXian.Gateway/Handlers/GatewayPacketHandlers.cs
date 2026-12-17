@@ -33,8 +33,8 @@ public sealed class GatewayPacketHandlers
         Func<double>? now = null)
     {
         Game = new OnlineGame(controlPlane, sightSync, fieldEngine, sceneResolver ?? ((_, _) => scene), tableRowLookup,
-            now, itemUse: itemUseRuntime);
-        lobby = new LobbyPacketHandler(controlPlane, Game, clientSyncAttributeIds, tableRowLookup);
+            now, itemUse: itemUseRuntime, clientSyncAttributeIds: clientSyncAttributeIds);
+        lobby = new LobbyPacketHandler(Game);
         Social = new SocialPacketHandler();
     }
 

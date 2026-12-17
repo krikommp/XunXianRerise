@@ -3,6 +3,7 @@ using XunXian.Persistence;
 using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
+using XunXian.Protocol;
 using System.Text;
 
 namespace Server;
@@ -91,6 +92,51 @@ static class GatewayCharacters
         Check.True(messages[1].AsSpan().SequenceEqual(new byte[] { 0x70, 0x06, 0x01 }));
         Check.True(!peer.InWorld && peer.SelectedCharacterId == null);
         Check.Equal(11f, (float)SaveDocument.Parse(plane.ReadSave("42")!).Scalar(1)!);
+    }
+
+    [Test]
+    static void original_entry_keeps_transaction_and_filtered_attribute_order_on_takeover()
+    {
+        var plane = new OfflineControlPlane();
+        Seed(plane, "entrant", 42);
+        var handlers = new GatewayPacketHandlers(plane, clientSyncAttributeIds: new HashSet<int> { 8, 7 });
+        using var game = handlers.Game;
+        var first = new GatewayPeerSession(1) { OriginalClient = true };
+        var second = new GatewayPeerSession(2) { OriginalClient = true, RoutedLine = 1 };
+        GatewayPeerSession[] peers = [first, second];
+        IReadOnlyList<OutboundDelivery> Send(GatewayPeerSession peer, ILobbyRequest request) =>
+            handlers.Lobby.HandleGmsMessage(peer, request, peers, 60);
+        IReadOnlyList<OutboundDelivery> Enter(GatewayPeerSession peer)
+        {
+            Send(peer, new GmsLoginRequest("entrant", "", "", [], "", "", false));
+            Check.Equal(new GmsSelectCharReply(0, 42),
+                Send(peer, new GmsSelectCharRequest(42, "")).Single().Message);
+            var verify = (GmsStartVerification)Send(peer, new StartGame()).Single().Message;
+            Check.Equal((byte)2, ((GmsStartResult)Send(peer, new ConfirmStart(verify.TransactionId))
+                .Single().Message).ResultCode);
+            Check.True(!peer.InWorld);
+            Check.Equal(new GmsSelectLineResult(true), Send(peer, new SelectLine(1)).Single().Message);
+            var entered = Send(peer, new ConfirmStart(verify.TransactionId));
+            Check.True(entered.Take(7).Select(d => d.Message.GetType()).SequenceEqual(new[]
+            {
+                typeof(WorldLoad), typeof(PlayerAttribute), typeof(PlayerAttribute), typeof(SceneInit),
+                typeof(PlayerCreate), typeof(CharacterCreateFollowup), typeof(GmsStartResult)
+            }));
+            Check.Equal(new PlayerAttribute(7, 1000), entered[1].Message);
+            Check.Equal(new PlayerAttribute(8, 500), entered[2].Message);
+            Check.True(peer.PendingStartTransactionId == 0);
+            return entered;
+        }
+
+        Enter(first);
+        first.Player.MoveTo(new(12, 0, 35), 1);
+        int actor = first.AutoId;
+        var resumed = Enter(second);
+        Check.True(first.Replaced && !first.InWorld && second.InWorld);
+        Check.True(ReferenceEquals(first.Player, second.Player));
+        Check.Equal(actor, second.AutoId);
+        Check.Equal(12f, second.Position.X);
+        Check.Equal(0, resumed.Count(d => d.Target == first));
     }
 
     [Test]

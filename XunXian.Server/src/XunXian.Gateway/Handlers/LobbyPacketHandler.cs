@@ -2,7 +2,6 @@ using Server;
 using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
-using XunXian.Persistence;
 using XunXian.Runtime.ControlPlane;
 using XunXian.Runtime.Scenes;
 using XunXian.Protocol;
@@ -12,26 +11,16 @@ namespace XunXian.Gateway.Handlers;
 public sealed class LobbyPacketHandler
 {
     private readonly CharacterDirectory characters;
-    private readonly OfflineControlPlane controlPlane;
     private readonly OnlineGame game;
-    private readonly IReadOnlySet<int>? clientSyncAttributeIds;
-    private readonly Func<int, int, IReadOnlyList<string>?>? tableRowLookup;
     private int nextTransactionId = 1000;
 
 
     public NewCharacterSetup? CharacterSetup { private get => characters.Setup; set => characters.Setup = value; }
 
-    public LobbyPacketHandler(
-        OfflineControlPlane controlPlane,
-        OnlineGame game,
-        IReadOnlySet<int>? clientSyncAttributeIds = null,
-        Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null)
+    public LobbyPacketHandler(OnlineGame game)
     {
-        this.controlPlane = controlPlane;
         this.game = game;
-        characters = new(controlPlane);
-        this.clientSyncAttributeIds = clientSyncAttributeIds;
-        this.tableRowLookup = tableRowLookup;
+        characters = game.Characters;
     }
 
     private OutboundDelivery LineList(GatewayPeerSession session)
@@ -51,11 +40,7 @@ public sealed class LobbyPacketHandler
         if (request is GmsLoginRequest login)
         {
             if (session.LoggedIn || string.IsNullOrWhiteSpace(login.Account)) return [];
-            session.AccountId = CharacterDirectory.AccountId(login.Account);
-            session.CharacterId = characters.Resolve(session.AccountId);
-            if (characters.Read(session.AccountId, session.CharacterId) is {} owned)
-                session.GzsIndex = SavedLocation.Read(SaveDocument.Parse(owned)).Line ?? 0;
-            else session.GzsIndex = session.RoutedLine ?? game.Lines?.Default ?? 1;
+            game.ResolveLoginCharacter(session.Player, CharacterDirectory.AccountId(login.Account), session.RoutedLine);
             session.LoggedIn = true;
             if (session.OriginalClient)
             {
@@ -78,11 +63,7 @@ public sealed class LobbyPacketHandler
         {
             if (session.OriginalClient)
             {
-                var existing = characters.Read(session.AccountId, session.CharacterId);
-                if (existing != null)
-                {
-                    session.Player.Restore(existing, tableRowLookup);
-                }
+                var existing = game.RestoreLobbyCharacter(session.Player, session.CharacterId);
                 foreach (ulong character in characters.Owned(session.AccountId))
                 {
                     if (characters.Read(session.AccountId, character) is {} save)
@@ -119,19 +100,15 @@ public sealed class LobbyPacketHandler
                 deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(false)));
                 return deliveries;
             }
-            byte[] blob = created.Save;
-            session.CharacterId = created.CharacterId;
-            session.Player.Restore(blob, tableRowLookup);
+            game.RestoreLobbyCharacter(session.Player, created);
             deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(true)));
-            deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(session.CharacterId, new(blob), OriginalClient: session.OriginalClient)));
+            deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(created.CharacterId, new(created.Save), OriginalClient: session.OriginalClient)));
             return deliveries;
         }
         if (request is GmsSelectCharRequest select)
         {
-            if (select.CharacterId <= 0 || characters.Read(session.AccountId, (ulong)select.CharacterId) is not { } selected)
+            if (select.CharacterId <= 0 || game.RestoreLobbyCharacter(session.Player, (ulong)select.CharacterId) == null)
                 return [new(session, 0, new GmsSelectCharReply(1, select.CharacterId))];
-            session.CharacterId = (ulong)select.CharacterId;
-            session.Player.Restore(selected, tableRowLookup);
             session.SelectedCharacterId = session.CharacterId;
             session.SelectedLineIndex = null;
             deliveries.Add(new OutboundDelivery(session, 0, new GmsSelectCharReply(0, select.CharacterId)));
@@ -175,28 +152,20 @@ public sealed class LobbyPacketHandler
                 return deliveries;
             }
             session.PendingStartTransactionId = 0;
-            session.Player.UsesNativeWorldFeatures = session.OriginalClient;
             var desiredLine = session.SelectedLineIndex ?? session.RoutedLine;
-            var entry = game.Resume(session.AccountId, session.CharacterId, blob, sightRadius, desiredLine)
-                ?? game.Enter(session.Player, blob, sightRadius, desiredLine);
+            var entry = game.Start(session.Player, blob, sightRadius, desiredLine, session.OriginalClient);
             if (entry == null) return [new(session, 0, new GmsStartResult(2, 0))];
             foreach (var old in allPeers.Where(p => p != session && p.Player == entry.Player)) old.Replaced = true;
             session.Player = entry.Player;
             session.WorldEpoch = entry.Player.SessionEpoch;
-            session.Player.UsesNativeWorldFeatures = session.OriginalClient;
             blob = entry.Save;
 
             if (session.OriginalClient)
             {
                 deliveries.Add(new OutboundDelivery(session, 0, new WorldLoad(new(blob), WorldLoadMode.ClientSnapshot)));
 
-                var attrs = PlayerAttributes.Read(blob);
-                foreach (int attrId in attrs.Keys.OrderBy(k => k))
-                {
-                    if (clientSyncAttributeIds != null && !clientSyncAttributeIds.Contains(attrId))
-                        continue;
-                    deliveries.Add(new OutboundDelivery(session, 0, new PlayerAttribute((ushort)attrId, attrs[attrId])));
-                }
+                foreach (var attribute in game.EntryAttributes(entry))
+                    deliveries.Add(new OutboundDelivery(session, 0, attribute));
 
                 deliveries.Add(new OutboundDelivery(session, 0, new SceneInit(
                     (ushort)session.SceneId,
@@ -252,11 +221,9 @@ public sealed class LobbyPacketHandler
         IReadOnlyCollection<GatewayPeerSession> allPeers,
         double sightRadius)
     {
-        if (!session.InWorld) return [];
-        var current = controlPlane.ReadCharacter(session.AccountId, session.CharacterId)
-            ?? throw new InvalidDataException("missing owned character");
-        return GatewayPacketHandlers.Deliver(game.Transfer(session.Player, targetSceneId, targetPos, current.Save,
-            blob => controlPlane.UpdateCharacter(current, blob), sightRadius), allPeers);
+        return session.InWorld
+            ? GatewayPacketHandlers.Deliver(game.Transfer(session.Player, targetSceneId, targetPos, sightRadius), allPeers)
+            : [];
     }
 
     public void PersistSessionSave(GatewayPeerSession session)
