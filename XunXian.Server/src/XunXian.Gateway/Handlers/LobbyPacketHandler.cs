@@ -80,7 +80,7 @@ internal sealed class LobbyPacketHandler
         }
         if (request is GmsCreateCharRequest req)
         {
-            if (session.SelectedCharacterId.HasValue || CharacterSetup is not {} setup ||
+            if (session.SelectedCharacterId.HasValue || Characters.Setup is not {} setup ||
                 (session.RoutedLine is byte routed && req.Line != routed) ||
                 !game.MaySelect(req.Line, setup.SceneId, checked((byte)session.GzsIndex)))
             {
