@@ -139,7 +139,7 @@ static class SqliteCharacterTests
             ulong owner = OfflineCharacters.AccountId("sqlite");
             var import = new CharacterWrite(93, owner, 0, Guid.NewGuid(), initial, new(1, 500), GameTick: 40);
             Check.Equal(new CharacterReceipt(1, false), store.Commit(import));
-            Check.True(initial.SequenceEqual(store.Read(93)!.Save));
+            Check.True(SqliteCharacterStore.MatchesV11(store.Read(93)!, initial));
 
             var moved = SavedLocation.RelocatePlayerSave(initial, 2, 2, [10, 20, 30]);
             var grant = SavedPlayerState.UpdateAttributes(moved, new Dictionary<int, int> { [35] = 500 });
@@ -157,7 +157,7 @@ static class SqliteCharacterTests
             // Simulate a commit whose response was lost before the process restarted.
             using var secondWriter = new SqliteCharacterStore(dbPath);
             Check.Equal(new CharacterReceipt(2, true), secondWriter.Commit(operation));
-            Check.Equal(500, SaveDocument.Parse(secondWriter.Read(93)!.Save).Cells(10)[35]);
+            Check.Equal((int?)500, secondWriter.Read(93)!.Profile!.Money);
             try
             {
                 secondWriter.Commit(operation with { OperationId = Guid.NewGuid(), Save = initial });
@@ -179,7 +179,7 @@ static class SqliteCharacterTests
             Check.Equal((1, "", $"backup destination already exists{newline}"), RunCharacterStore("backup", dbPath, backup));
             using var restored = new SqliteCharacterStore(backup);
             var snapshot = restored.Read(93)!;
-            Check.True(snapshot.Save.SequenceEqual(grant));
+            Check.True(SqliteCharacterStore.MatchesV11(snapshot, grant));
             Check.Equal(new CharacterResidence(1, 500), snapshot.Residence);
             Check.Equal(80L, restored.GameTick());
             Check.Equal(new CharacterReceipt(2, true), restored.Commit(operation));
@@ -195,12 +195,12 @@ static class SqliteCharacterTests
             Check.Equal(1, refusedExport.ExitCode);
             Check.Equal("", refusedExport.Output);
             Check.Equal("keep", File.ReadAllText(existing));
-            Check.True(grant.SequenceEqual(File.ReadAllBytes(export)));
+            Check.True(SqliteCharacterStore.MatchesV11(snapshot, File.ReadAllBytes(export)));
             var importId = Guid.NewGuid().ToString();
             Check.Equal((0, $"character=93 revision=1 replayed=False{newline}", ""), RunCharacterStore("import-v11", imported, export, importId));
             Check.Equal((0, $"character=93 revision=1 replayed=True{newline}", ""), RunCharacterStore("import-v11", imported, export, importId));
             using var importedStore = new SqliteCharacterStore(imported);
-            Check.True(grant.SequenceEqual(importedStore.Read(93)!.Save));
+            Check.True(SqliteCharacterStore.MatchesV11(importedStore.Read(93)!, grant));
         }
         finally { root.Delete(true); }
     }

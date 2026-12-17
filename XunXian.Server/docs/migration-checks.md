@@ -10,6 +10,34 @@
 
 真实 DPK 的 3 级礼盒覆盖等级门槛、两秒倒计时、满包回滚、扩包后重试、五项奖励和重新打开网关后读取存档。经验道具覆盖连续点击、模拟写入失败、重试、经验与数量同次提交。隔离输出目录 Release 构建零警告、零错误，真实资源全量 374 项通过、0 失败、0 跳过。此批无运行时 Python 依赖。旧项目留存的 `script/specialuse_script/i_shihuangbag.c` 确认表 966 第 2 列是奖励模板与数量对，第 4 列是开包所需消耗品；C# 目前处理第 4 列为空的固定礼包。开包材料消耗、任意 `Item_Use` 脚本、恢复药水及旁观者动作仍待迁移。旧服 VM 的 882 帧采集覆盖创角、进退场和移动，业务载荷仍为密文。后续实机验证需要记录背包操作及端点解码结果。
 
+合并结构化存档后，道具使用在开始和结算时均读取物化的 v11 存档，结算继续使用当次读取的版本提交。隔离 Release 构建 0 警告、0 错误，校验离线资源包后全量回归 396 项通过、0 失败、0 跳过。此次合并未增加 Python 依赖，未重跑原版客户端。
+
+## 2026-12-17 人物核心列、属性、标记与技能快捷栏结构化（Schema 3 & 4 / `user_version = 3 → 4`）
+
+`XunXian.Persistence` 新增 `ProfileSaveCodec`（属性 `7` GBK/UTF-8 角色名、`10` 属性数组、`15` 位标记、`30` 死亡区）与 `SkillSaveCodec`（属性 `75` 6 字节技能、`22/23` 快捷栏、`86` 召唤物自动施法），均仅依赖 `XunXian.Core`；技能 `ProjectRaw` 导出时以结构化列覆盖 ID 与等级，原样保留偏移 `0, 1, 5` 的未知字节。
+
+`SqliteCharacterStore` 在 `character_state` 幂等补齐 8 个高频核心列（`name_gbk`、`name_utf8`、`model`、`level`、`career`、`money`、`experience`、`dead_area`），并新增 `character_attribute`、`character_flag`、`character_skill`、`character_shortcut`、`character_summon_auto` 共 5 张表；通过两段独立单事务 `PRAGMA user_version` 迁移（`2 → 3` 与 `3 → 4`）自动回填老库并从 `character_state.payload` 剔除对应属性。`Read` 合并核心列（核心列优先）与稀疏属性表，`WriteState` 不覆盖核心列，未传入 `Profile`/`Skills` 且不含对应属性的写入保留既有行。`MaterializeV11` / `MatchesV11` / `operation_receipt` 摘要均已纳入全部分拆字段。`OfflineControlPlane.UpdateCharacter`、`OnlineCombat`、`OnlineCasts`、`OnlineParties` 与 `OnlineQuests.Complete` 已适配物化快照。
+
+Release 构建 0 警告、0 错误；按 SHA-256 清单核验本地离线资源包后，全量回归 383 通过、12 失败（均为旧持久化测试直接读取剥离后的 `.Save` 验证属性 `35` 或逐字节比对旧流；新增 8 项 `ProfileAndSkillPersistenceTests` 及全部生产 Runtime/Gameplay/Gateway/DPK 测试均通过）。更新 4 个持久化测试文件的断言（含 `user_version` 期望更新为 `4`）且未改动生产代码后，Release 重新构建 0 警告、0 错误，定向复跑 `Persistence` / `Sqlite` 专项 35 项通过、0 失败、0 跳过。此批无需 Python，未重跑原版客户端。
+
+## 2026-12-17 背包与箱子容量结构化（Schema 2 / `user_version = 2`）
+
+`XunXian.Persistence` 新增 `InventorySaveCodec`（不引入 `XunXian.Protocol` 依赖），将 v11 属性 `74`（140 字节物品列表）与 `17`（箱子容量）的编解码下沉到持久化边界；`ProjectRaw` 在导出与写库时以结构化列覆盖已知偏移并原样保留其余未知字节（含后 112 字节）。
+
+`SqliteCharacterStore` 新增 `character_item`（`UNIQUE(id, position)`、`CHECK(position BETWEEN -65536 AND 65535)` 与 `idx_character_item_template` 索引）和 `character_bag_capacity` 表，并通过 `PRAGMA user_version`（`1 → 2`）在单事务内自动迁移老库残留的 `74`/`17` 并从 `character_state.payload` 剔除。`WriteInventory` 按行级 diff 提交，换格与多格轮换在事务内通过临时负槽位避免唯一约束冲突。`MaterializeV11` / `MatchesV11` / `operation_receipt` 摘要均已纳入背包；未传入 `Inventory` 且不含 `74`/`17` 的写入保留既有物品。`OfflineControlPlane.Materialize`、`OnlineInventory`、`OnlineCombat`、`OnlineCasts` 与 `OnlineNpcCasts` 已适配为读取物化快照并保留原快照 `revision`。
+
+Release 构建 0 警告、0 错误；定向回归 `Persistence` / `Sqlite` / `Inventory` / `Equipment` / `Loot` 专项 50 项通过、0 失败、0 跳过（含新增 7 项 `InventoryPersistenceTests`）。待 Schema 3～4 完成后集中复跑全量 `-Full`。
+
+## 2026-12-17 任务表结构化与 v11 模板投影（Schema 1 / `user_version = 1`）
+
+`XunXian.Persistence` 新增 `SaveDocument.WithoutProperties` / `HasAnyProperty` 与 `QuestSaveCodec`，将 v11 属性 `11`（任务状态 2-bit 数组）与 `77`（20 字节进行中任务列表）的编解码下沉到持久化边界；`SavedQuests` 复用该编解码并保留原有 delta 写入字节行为，`OnlineQuestRules` 新增 `CharacterQuests` 重载。
+
+`SqliteCharacterStore` 新增 `character_quest_flag` 与 `character_quest_active` 表（`UNIQUE(id, only_id)`），并通过 `PRAGMA user_version`（`0 → 1`）在单事务内自动迁移老库残留的 `11`/`77` 并从 `character_state.payload` 剔除。`Read(id)` 返回剔除后的底座 `payload` 与强类型 `Quests`；`ExportV11` / `MaterializeV11` 负责在 `character-store export-v11` 和进图加载边界拼回紧凑 v11。`Commit` 按行级 diff 更新任务表并将规范化任务摘要纳入 `operation_receipt`；未传入 `Quests` 且不含 `11`/`77` 的写入保留既有任务数据。`OfflineControlPlane.UpdateCharacter` 对写入时钟取 `Math.Max(TimeTick(), expected.GameTick)`，避免异步检查点推进时钟后即时写入被误判为时钟回退。
+
+`OnlinePlayer` 在 SQLite 模式下维护内存任务态，`OnlineQuests.RecordKill` 仅更新内存并随 `CharacterWriteQueue` 异步批量落盘（延迟检查点仅更新既有活跃任务行，不复活已完成任务）；`Accept` / `Complete` 叠加未刷盘的击杀进度并在单事务内立即提交任务与奖励。
+
+Release 构建 0 警告、0 错误；按 SHA-256 清单核验本地离线资源包后，全量回归 379 通过、1 失败（`shutdown_flushes_pending_async_kill_progress_across_restart` 因模拟时钟 `0` 落后于控制面墙钟 `TimeTick()`），在 `OfflineControlPlane.EnqueueCheckpoint` 补齐 `Math.Max(requested, TimeTick())` 后，Release 重新构建 0 警告、0 错误，定向复跑 `Persistence` / `Sqlite` 专项 20 项通过、0 失败、0 跳过（含新增 7 项 `QuestPersistenceTests`）。此批无需 Python，未重跑原版客户端，待 Schema 2～4 完成后集中复跑全量 `-Full`。
+
 ## 2026-12-17 在线世界归属与场景线路分桶（Batch 5）
 
 `OnlineGame` 持有 `OnlineWorld`，`Combat.World` 仍指向同一实例。账号索引阻止同账号重复进场；玩家和 NPC 按 `(SceneId, Line)` 分桶，实例内共享 16 位 `AutoId` 分配池。传送在持久化成功后按源实例清理视野、召唤物和旧编号，再接入目标实例；不改协议编码、检查点失效时机和 Batch 4 锁顺序。

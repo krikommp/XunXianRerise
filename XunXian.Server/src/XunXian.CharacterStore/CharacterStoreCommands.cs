@@ -22,8 +22,9 @@ internal static class CharacterStoreCommands
         {
             using var store = OpenExisting(source);
             var snapshot = store.Read(key) ?? throw new InvalidDataException("character does not exist");
+            var exported = SqliteCharacterStore.MaterializeV11(snapshot);
             using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            output.Write(snapshot.Save);
+            output.Write(exported);
             output.Flush(flushToDisk: true);
             Console.WriteLine($"character={key} revision={snapshot.Revision}");
             return 0;

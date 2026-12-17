@@ -255,7 +255,7 @@ public sealed partial class OnlineCombat
     {
         var snapshot = ReadPlayerState(peer);
         if (snapshot == null) return false;
-        var save = snapshot.Save;
+        var save = controlPlane.Materialize(snapshot);
         try
         {
             switch (effect)
@@ -317,8 +317,9 @@ public sealed partial class OnlineCombat
     private bool ChangeSkillRage(OnlinePlayer peer, int amount, IEnumerable<OnlinePlayer> viewers,
         List<WorldDelivery> deliveries)
     {
-        if (ReadPlayerState(peer) is not { } snapshot || RageChange.Apply(snapshot.Save, (ushort)peer.AutoId, amount, 2) is not { } change)
-            return false;
+        if (ReadPlayerState(peer) is not { } snapshot) return false;
+        var save = controlPlane.Materialize(snapshot);
+        if (RageChange.Apply(save, (ushort)peer.AutoId, amount, 2) is not { } change) return false;
         if (change.Attribute != null)
         {
             WritePlayerSave(snapshot, change.Save);
@@ -341,7 +342,8 @@ public sealed partial class OnlineCombat
         if (target.Player is { } player)
         {
             if (ReadPlayerState(player) is not {} snapshot) return;
-            int lost = player.TakeDamage(damage, 0, snapshot.Save, blob => WritePlayerSave(snapshot, blob));
+            var save = controlPlane.Materialize(snapshot);
+            int lost = player.TakeDamage(damage, 0, save, blob => WritePlayerSave(snapshot, blob));
             if (lost == 0) return;
             player.LastCombatMs = peer.LastCombatMs;
             deliveries.Add(new(player, new PlayerAttribute(PlayerAttributeIds.Health, player.CombatHealth)));

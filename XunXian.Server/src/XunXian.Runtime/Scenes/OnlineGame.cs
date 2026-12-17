@@ -22,7 +22,7 @@ public sealed record OnlineEntry(OnlinePlayer Player, byte[] Save, IReadOnlyList
 public sealed partial class OnlineGame : IDisposable
 {
     private sealed record SavedCursor(int SceneId, int Line, int XBits, int YBits, int ZBits,
-        CharacterTiming? Timing, double NextDueTime);
+        CharacterTiming? Timing, SavedQuestUnit[]? ActiveQuests, double NextDueTime);
 
     private readonly Dictionary<ulong, OnlinePlayer> online = [];
     private readonly Dictionary<ulong, OnlinePlayer> onlineByAccount = [];
@@ -108,14 +108,20 @@ public sealed partial class OnlineGame : IDisposable
             return null;
         storage.InvalidateCheckpoint(player.CharacterId);
         var expected = storage.ReadCharacter(player.AccountId, player.CharacterId);
-        if (expected == null || !expected.Save.SequenceEqual(save)) return null;
-        player.Restore(save, tables);
+        if (expected == null || !storage.MatchesSnapshot(expected, save)) return null;
+        var baseSave = expected.Save;
+        var entrySave = storage.UsesDatabase ? SqliteCharacterStore.MaterializeV11(expected) : save;
+        player.Restore(entrySave, tables);
         byte storedLine = checked((byte)player.GzsIndex);
         byte line = selectedLine ?? storedLine;
         if (!MaySelect(line, checked((ushort)player.SceneId), storedLine)) return null;
         player.GzsIndex = line;
         var storedPosition = player.Position;
-        if (line != storedLine) save = player.LocatedSave(save);
+        if (line != storedLine)
+        {
+            entrySave = player.LocatedSave(entrySave);
+            baseSave = storage.UsesDatabase ? player.LocatedSave(baseSave) : entrySave;
+        }
         if (World.Maps is { } maps && !maps.Available(player.SceneId)) return null;
         var navigation = World.Enter(player.SceneId, player.GzsIndex);
         player.Navigation = navigation;
@@ -127,15 +133,19 @@ public sealed partial class OnlineGame : IDisposable
                 return null;
             player.AreaId = placement.NavigationId;
             player.Position = WorldMaps.Position(placement);
-            if (player.Position != point) save = player.LocatedSave(save);
+            if (player.Position != point)
+            {
+                entrySave = player.LocatedSave(entrySave);
+                baseSave = storage.UsesDatabase ? player.LocatedSave(baseSave) : entrySave;
+            }
         }
 
         var scene = scenes?.Invoke(checked((ushort)player.SceneId), checked((byte)player.GzsIndex));
         int actor = World.Allocate(player.SceneId, player.GzsIndex);
         try
         {
-            player.Join(scene, save);
-            if (line != storedLine) storage.UpdateCharacter(expected, save, expected.Residence ?? new(storedLine, null));
+            player.Join(scene, entrySave);
+            if (line != storedLine) storage.UpdateCharacter(expected, baseSave, expected.Residence ?? new(storedLine, null));
         }
         catch
         {
@@ -147,13 +157,15 @@ public sealed partial class OnlineGame : IDisposable
         player.SessionEpoch = checked(++nextSessionEpoch);
         player.InWorld = true;
         online.Add(player.CharacterId, player);
+        if (storage.UsesDatabase) player.LoadQuests(expected.Quests ?? CharacterQuests.Empty);
         onlineByAccount.Add(player.AccountId, player);
         AddToScene(player);
         double time = now();
         if (expected.Timing != null) Combat.RestoreTiming(player, expected.Timing, time);
         if (storage.UsesDatabase)
         {
-            var cursor = CreateCursor(player, expected.Timing, InitialCheckpointDue(player.CharacterId, time));
+            var cursor = CreateCursor(player, expected.Timing, player.SnapshotActiveQuests(),
+                InitialCheckpointDue(player.CharacterId, time));
             savedCursors[player.CharacterId] = line != storedLine ? cursor : cursor with
             {
                 XBits = FloatBits(storedPosition.X),
@@ -168,7 +180,7 @@ public sealed partial class OnlineGame : IDisposable
         var deliveries = new List<WorldDelivery>();
         UpdateSight(player, sight, deliveries);
         Combat.SyncTiming(player, now(), deliveries);
-        return new(player, save, deliveries);
+        return new(player, entrySave, deliveries);
     }
 
     private OnlineEntry? Resume(ulong account, ulong character, byte[] save, double sight, byte? selectedLine)
@@ -221,9 +233,10 @@ public sealed partial class OnlineGame : IDisposable
         double time = now();
         var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
         bool timingChanged = timing != null && !SameTiming(current.Timing, timing);
-        if (timingChanged || !updated.SequenceEqual(current.Save))
-            storage.UpdateCharacter(current, updated, timing: timingChanged ? timing : null);
-        if (storage.UsesDatabase) SyncCursor(player, timing, time);
+        var quests = ChangedQuests(player, current);
+        if (timingChanged || quests != null || !updated.SequenceEqual(current.Save))
+            storage.UpdateCharacter(current, updated, timing: timingChanged ? timing : null, quests: quests);
+        if (storage.UsesDatabase) SyncCursor(player, timing, player.SnapshotActiveQuests(), time);
     }
 
     private IReadOnlyList<WorldDelivery> ExpireDisconnected(double time)
@@ -248,6 +261,7 @@ public sealed partial class OnlineGame : IDisposable
     {
         if (!Registered(player)) return [];
         InvalidateCursor(player);
+        player.LoadQuests(null);
         var deliveries = new List<WorldDelivery>();
         movement.RemoveFromSight(player, Peers(player), deliveries);
         World.ClearSummons(player, player.SceneId, player.GzsIndex);
@@ -271,7 +285,8 @@ public sealed partial class OnlineGame : IDisposable
         double time = now();
         var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
         return Transfer(player, scene, point, current.Save,
-            blob => storage.UpdateCharacter(current, blob, timing: timing), sight, timing, time);
+            blob => storage.UpdateCharacter(current, blob, timing: timing, quests: ChangedQuests(player, current)),
+            sight, timing, time);
     }
 
     private IReadOnlyList<WorldDelivery> Transfer(OnlinePlayer player, ushort scene, Vec3F point,
@@ -300,7 +315,7 @@ public sealed partial class OnlineGame : IDisposable
             World.Release(scene, line, actor);
             throw;
         }
-        if (storage.UsesDatabase) SyncCursor(player, timing, time);
+        if (storage.UsesDatabase) SyncCursor(player, timing, player.SnapshotActiveQuests(), time);
         var deliveries = new List<WorldDelivery>();
         movement.RemoveFromSight(player, PlayersInScene(source.Scene, source.Line), deliveries);
         World.ClearSummons(player, source.Scene, source.Line);
@@ -338,8 +353,9 @@ public sealed partial class OnlineGame : IDisposable
                 ?? throw new InvalidDataException("missing owned character");
             double time = now();
             var timing = Combat.TimingFor(player, time);
-            storage.UpdateCharacter(current, player.LocatedSave(current.Save), new(binding.HomeLine, guild), timing: timing);
-            SyncCursor(player, timing, time);
+            storage.UpdateCharacter(current, player.LocatedSave(current.Save), new(binding.HomeLine, guild),
+                timing: timing, quests: ChangedQuests(player, current));
+            SyncCursor(player, timing, player.SnapshotActiveQuests(), time);
         }
         residence[player.CharacterId] = (binding.HomeLine, guild);
         return true;
@@ -359,7 +375,8 @@ public sealed partial class OnlineGame : IDisposable
         var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
         var deliveries = Transfer(player, rule.TargetMap, rule.Landing, current.Save,
             updated => storage.UpdateCharacter(current, updated,
-                changeHome ? new(rule.TargetLine, null) : new(binding.HomeLine, binding.Guild), timing: timing),
+                changeHome ? new(rule.TargetLine, null) : new(binding.HomeLine, binding.Guild),
+                timing: timing, quests: ChangedQuests(player, current)),
             sight, timing, time, rule.TargetLine);
         if (changeHome && deliveries.Count != 0) residence[player.CharacterId] = (rule.TargetLine, null);
         return deliveries;
@@ -372,9 +389,26 @@ public sealed partial class OnlineGame : IDisposable
     private static bool SameTiming(CharacterTiming? a, CharacterTiming? b) =>
         a == null ? b == null : b != null && a.Buffs.SequenceEqual(b.Buffs) && a.Cooldowns.SequenceEqual(b.Cooldowns);
 
-    private SavedCursor CreateCursor(OnlinePlayer player, CharacterTiming? timing, double nextDue) =>
+    private static bool SameActiveQuests(SavedQuestUnit[]? previous, SavedQuestUnit[]? current)
+    {
+        if (previous == null || current == null) return previous == current;
+        if (previous.Length != current.Length) return false;
+        for (int index = 0; index < previous.Length; index++)
+            if (!QuestSaveCodec.SameUnit(previous[index], current[index])) return false;
+        return true;
+    }
+
+    private CharacterQuests? ChangedQuests(OnlinePlayer player, CharacterSnapshot current)
+    {
+        if (!storage.UsesDatabase || player.ActiveQuests is not { Count: > 0 }) return null;
+        var merged = OnlineQuests.CurrentQuests(player, current);
+        return merged.ValueEquals(current.Quests ?? CharacterQuests.Empty) ? null : merged;
+    }
+
+    private static SavedCursor CreateCursor(OnlinePlayer player, CharacterTiming? timing,
+        SavedQuestUnit[]? activeQuests, double nextDue) =>
         new(player.SceneId, player.GzsIndex, FloatBits(player.Position.X), FloatBits(player.Position.Y),
-            FloatBits(player.Position.Z), timing, nextDue);
+            FloatBits(player.Position.Z), timing, activeQuests, nextDue);
 
     private double InitialCheckpointDue(ulong characterId, double time) =>
         time + (characterId % 100UL / 100.0) * Math.Max(0.04, CheckpointIntervalSeconds);
@@ -382,10 +416,12 @@ public sealed partial class OnlineGame : IDisposable
     private bool EnqueueIfDirty(OnlinePlayer player, double time, bool force = false)
     {
         var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
+        var activeQuests = storage.UsesDatabase ? player.SnapshotActiveQuests() : null;
         savedCursors.TryGetValue(player.CharacterId, out var cursor);
         bool dirty = force || cursor == null || cursor.SceneId != player.SceneId || cursor.Line != player.GzsIndex ||
             cursor.XBits != FloatBits(player.Position.X) || cursor.YBits != FloatBits(player.Position.Y) ||
-            cursor.ZBits != FloatBits(player.Position.Z) || !SameTiming(cursor.Timing, timing);
+            cursor.ZBits != FloatBits(player.Position.Z) || !SameTiming(cursor.Timing, timing) ||
+            !SameActiveQuests(cursor.ActiveQuests, activeQuests);
         double nextDue = time + Math.Max(0.04, CheckpointIntervalSeconds);
         if (!dirty)
         {
@@ -394,13 +430,14 @@ public sealed partial class OnlineGame : IDisposable
         }
 
         storage.EnqueueCheckpoint(player.AccountId, player.CharacterId, player.SceneId, player.GzsIndex,
-            player.Position.X, player.Position.Y, player.Position.Z, timing, ToTick(time));
-        savedCursors[player.CharacterId] = CreateCursor(player, timing, nextDue);
+            player.Position.X, player.Position.Y, player.Position.Z, timing, ToTick(time), activeQuests: activeQuests);
+        savedCursors[player.CharacterId] = CreateCursor(player, timing, activeQuests, nextDue);
         return true;
     }
 
-    private void SyncCursor(OnlinePlayer player, CharacterTiming? timing, double time) =>
-        savedCursors[player.CharacterId] = CreateCursor(player, timing, time + Math.Max(0.04, CheckpointIntervalSeconds));
+    private void SyncCursor(OnlinePlayer player, CharacterTiming? timing, SavedQuestUnit[]? activeQuests, double time) =>
+        savedCursors[player.CharacterId] = CreateCursor(player, timing, activeQuests,
+            time + Math.Max(0.04, CheckpointIntervalSeconds));
 
     private void InvalidateCursor(OnlinePlayer player)
     {

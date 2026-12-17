@@ -132,7 +132,7 @@ public sealed partial class OnlineCombat
             !SkillMotionMath.InArc(npc.Position, target.Position, yaw, hit.Arc)) return;
         var snapshot = ReadPlayerState(target);
         if (snapshot == null) return;
-        var save = snapshot.Save;
+        var save = controlPlane.Materialize(snapshot);
         int damage;
         try { damage = Math.Min(target.CombatHealth, rules.NpcPhysicalDamage(npc.Actor.Profile.BaseAttack, npc.Level, hit, save)); }
         catch (Exception error) when (error is InvalidDataException or InvalidOperationException or KeyNotFoundException or FormatException or OverflowException)

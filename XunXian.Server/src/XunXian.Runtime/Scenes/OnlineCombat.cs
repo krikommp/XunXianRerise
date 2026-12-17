@@ -85,7 +85,8 @@ public sealed partial class OnlineCombat
         session.OpenLootTargetId = 0;
         try
         {
-            var packets = World.Collect(session, target, snapshot.Save, blob => WritePlayerSave(snapshot, blob), clock());
+            var packets = World.Collect(session, target, controlPlane.Materialize(snapshot),
+                blob => WritePlayerSave(snapshot, blob), clock());
             return packets.Select(packet => new WorldDelivery(session, packet)).ToArray();
         }
         catch (InvalidDataException) { return []; }
@@ -100,7 +101,8 @@ public sealed partial class OnlineCombat
         if (landing == null) return [];
         var portal = WorldMaps.Position(landing);
         var navigationId = landing.NavigationId;
-        if (!session.Revive(portal, navigationId, snapshot.Save, blob => WritePlayerSave(snapshot, blob))) return [];
+        var save = controlPlane.Materialize(snapshot);
+        if (!session.Revive(portal, navigationId, save, blob => WritePlayerSave(snapshot, blob))) return [];
 
         return
         [
@@ -328,7 +330,7 @@ public sealed partial class OnlineCombat
             return;
         }
         if (ReadPlayerState(peer) is not { } snapshot) return;
-        var save = snapshot.Save;
+        var save = controlPlane.Materialize(snapshot);
         var attributes = PlayerAttributes.Read(save);
         if (!attributes.ContainsKey(4) || !attributes.ContainsKey(5) || !attributes.ContainsKey(6) || !attributes.ContainsKey(PlayerAttributeIds.Career))
         {
@@ -360,7 +362,8 @@ public sealed partial class OnlineCombat
         peer.RageClock.Poll(now, actor, peer.Appearance.Career, fighting, double.NegativeInfinity, amount =>
         {
             if (ReadPlayerState(peer) is not { } snapshot) return true;
-            if (RageChange.Apply(snapshot.Save, actor, amount, 2) is not { } change) return false;
+            var save = controlPlane.Materialize(snapshot);
+            if (RageChange.Apply(save, actor, amount, 2) is not { } change) return false;
             if (change.Attribute != null)
             {
                 WritePlayerSave(snapshot, change.Save);
@@ -376,7 +379,8 @@ public sealed partial class OnlineCombat
     private CharacterSnapshot? ReadPlayerState(OnlinePlayer player) =>
         controlPlane.ReadCharacter(player.AccountId, player.CharacterId);
 
-    private byte[]? ReadPlayerSave(OnlinePlayer player) => ReadPlayerState(player)?.Save;
+    private byte[]? ReadPlayerSave(OnlinePlayer player) =>
+        ReadPlayerState(player) is { } state ? controlPlane.Materialize(state) : null;
 
     private void WritePlayerSave(CharacterSnapshot previous, byte[] updated) =>
         controlPlane.UpdateCharacter(previous, updated);
