@@ -450,7 +450,10 @@ public static partial class NativeAppCodecs
         uint tick = BinaryPrimitives.ReadUInt32LittleEndian(body.Slice(48, 4));
         if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
             throw new WireException("nonfinite world skill task position");
-        return new WorldSkillTaskCommand(skill, target, (x, y, z), areaId, (ax, ay, az), anav, tick);
+        return new WorldSkillTaskCommand(skill, target, (x, y, z), areaId, (ax, ay, az), anav, tick)
+        {
+            Argument = BinaryPrimitives.ReadUInt16LittleEndian(body[6..])
+        };
     }
 
     public static byte[] EncodeWorldReturnToSelection(int ping = 0)

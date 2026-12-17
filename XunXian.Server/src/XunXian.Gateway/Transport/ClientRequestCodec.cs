@@ -50,7 +50,7 @@ public static partial class NativeAppCodecs
         _ => null
     };
 
-    // Item use also reads the final byte as an argument. Bytes 6 and 7 are unused here.
+    // The move command uses a third word. Item use reads the final byte as an argument.
     private static IClientRequest? DecodeCommand(ReadOnlySpan<byte> body)
     {
         ushort first = BinaryPrimitives.ReadUInt16LittleEndian(body[2..]);
@@ -59,12 +59,12 @@ public static partial class NativeAppCodecs
         {
             0x02 => new AcceptQuest(first),
             0x06 => new CompleteQuest(first),
-            0x0A => new MoveItem(first, second),
+            0x0A => new MoveItem(first, second) { Quantity = BinaryPrimitives.ReadUInt16LittleEndian(body[6..]) },
             0x0B => new UseItem(first) { Target = second, Argument = body[8] },
             0x0E => new TakeAllLoot(),
             0x1B => new ReviveAtPortal(),
             0x23 => new CancelState(first),
-            0x2C => new ToggleAvatar(second),
+            0x2C => new ToggleAvatar(second) { Position = first },
             _ => null
         };
     }

@@ -43,18 +43,32 @@ static class ClientRequestTests
         }
         Check.True(Command(2) is AcceptQuest(0x1234));
         Check.True(Command(6) is CompleteQuest(0x1234));
-        Check.True(Command(10) is MoveItem(0x1234, 0x5678));
+        Check.True(Command(10) is MoveItem(0x1234, 0x5678) { Quantity: 0x0201 });
         Check.True(Command(11) is UseItem(0x1234) { Target: 0x5678, Argument: 3 });
         Check.True(Command(14) is TakeAllLoot);
         Check.True(Command(27) is ReviveAtPortal);
         Check.True(Command(35) is CancelState(0x1234));
-        Check.True(Command(44) is ToggleAvatar(0x5678));
+        Check.True(Command(44) is ToggleAvatar(0x5678) { Position: 0x1234 });
         Check.True(NativeAppCodecs.DecodeClientRequest(0, packet, 1, true) == null);
         Check.True(NativeAppCodecs.DecodeClientRequest(0, packet, 2, false) == null);
         Check.True(NativeAppCodecs.DecodeClientRequest(0, packet.AsSpan(0, 10), 2, true) == null);
         Check.True(Command(0xFE) == null);
         Check.True(NativeAppCodecs.DecodeClientRequest(0, [0x66, 0xFF, 0x49, 0x34, 0x12], 2, true) is SelectTarget(0x1234));
         Check.True(NativeAppCodecs.DecodeClientRequest(0, [0x66, 0xFF, 0x47, 7], 2, true) == null);
+    }
+
+    [Test]
+    static void original_client_inventory_operations_preserve_wire_fields()
+    {
+        IClientRequest? Decode(string hex) => NativeAppCodecs.DecodeClientRequest(
+            0, Convert.FromHexString(hex), 1, true);
+
+        Check.True(Decode("66FF290BC8000000000000") is UseItem(200) { Target: 0, Argument: 0 });
+        Check.True(Decode("66FF290BCE000000000000") is UseItem(206) { Target: 0, Argument: 0 });
+        Check.True(Decode("66FF290AD9001807000000") is MoveItem(217, 1816) { Quantity: 0 });
+        Check.True(Decode("66FF292C18072B01000000") is ToggleAvatar(299) { Position: 1816 });
+        Check.True(Decode("66FF4A0211004900CA0000000000000000000000000000000000000000001F152544DD4DAE43A6EBE743120100000000202200000000")
+            is WorldSkillTaskCommand { SkillId: 17, TargetId: 73, Argument: 202 });
     }
 
     [Test]

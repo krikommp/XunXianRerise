@@ -97,15 +97,15 @@
 | 世界 `4A 00` | 28 | 停步。与下一项共用任务参数、预测标志、位置及导航布局 | native_transport.py、移动测试 |
 | 世界 `4A 04` | 28 | 参数 u16、预测字节、三字节未用区、XYZ f32、导航 u64 | native_transport.py、OnlineWorldTests、双 UDP |
 | 世界 `4A 07` | 28 | 同任务布局，参数承载尸体对象 u16 | native_transport.py、本机 UDP |
-| 世界 `4A 02` | 52 | 技能和目标各 u16、两字节未用区、瞄准 XYZ 与导航、当前位置 XYZ 与导航、客户端步号 u32 | native_transport.py、M6EndToEndGatewayTests |
+| 世界 `4A 02` | 52 | 技能、目标和任务参数各 u16，随后为瞄准 XYZ 与导航、当前位置 XYZ 与导航、客户端步号 u32。四级回生水样本的技能为 17，目标为本人，偏移 6 的任务参数为背包槽 | native_transport.py、M6EndToEndGatewayTests、2026-12-17 原版客户端 |
 | 世界 `29 02` | 9 | 第一个 u16 为领取任务 ID | ClientRequestTests、本机 UDP |
 | 世界 `29 06` | 9 | 第一个 u16 为完成任务 ID | ClientRequestTests、本机 UDP |
-| 世界 `29 0A` | 9 | 两个 u16 为源、目标槽 | ClientRequestTests、装备流程 |
-| 世界 `29 0B` | 9 | 物品位置 u16、目标 u16、两个保留字节和参数 u8。已接入的自用道具要求目标和参数为零 | Python native_gateway_server.py、ClientRequestTests、OnlineInventoryTests |
+| 世界 `29 0A` | 9 | 源槽、目标槽、数量各 u16，最后一字节保留。背包拖动和拖到外衣槽样本的数量为 0，表示整组。当前线上运行时按整组移动 | ClientRequestTests、2026-12-17 原版客户端 |
+| 世界 `29 0B` | 9 | 物品位置 u16、目标 u16、两个保留字节和参数 u8。原版客户端对礼包、温馨小提示和仙藤服装右键均发此包，目标和参数均为零。仙藤服装样本只收到解锁 | Python native_gateway_server.py、ClientRequestTests、2026-12-17 原版客户端 |
 | 世界 `29 0E` | 9 | 全取已打开尸体，两个 u16 当前未用 | ClientRequestTests、M6EndToEndGatewayTests |
 | 世界 `29 1B` | 9 | 传送阵复活，两个 u16 当前未用 | ClientRequestTests、本机 UDP 复活 |
 | 世界 `29 23` | 9 | 第一个 u16 为取消的状态序号 | ClientRequestTests、M6EndToEndGatewayTests |
-| 世界 `29 2C` | 9 | 第二个 u16 为时装开关编号 | ClientRequestTests、时装路径 |
+| 世界 `29 2C` | 9 | 时装槽和开关编号各 u16、三个保留字节。原版客户端外衣样本为槽 1816、开关 299，开关两次使用同一请求 | ClientRequestTests、2026-12-17 原版客户端 |
 | 世界 `2C 01` | 6 | ping i32 | native_transport.py、双 UDP 回选角 |
 | 私聊 `01 01` | 5 + 两个字符串 | GB18030 目标及 u8 长度、GB18030 正文及 u16 长度 | native_transport.py、Phase4dGatewayNetworkTests |
 

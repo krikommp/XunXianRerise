@@ -7,8 +7,14 @@ public sealed record TakeAllLoot : IClientRequest;
 public sealed record ReviveAtPortal : IClientRequest;
 public sealed record CancelState(ushort Serial) : IClientRequest;
 public sealed record ReturnToSelection(int Ping) : IClientRequest;
-public sealed record MoveItem(ushort Source, ushort Destination) : IClientRequest;
-public sealed record ToggleAvatar(ushort FlagIndex) : IClientRequest;
+public sealed record MoveItem(ushort Source, ushort Destination) : IClientRequest
+{
+    public ushort Quantity { get; init; }
+}
+public sealed record ToggleAvatar(ushort FlagIndex) : IClientRequest
+{
+    public ushort Position { get; init; }
+}
 public sealed record UseItem(ushort Position) : IClientRequest
 {
     public ushort Target { get; init; }
@@ -30,6 +36,10 @@ public sealed record WorldSkillTaskCommand(
     ulong AreaId,
     (float X, float Y, float Z) AimXyz,
     ulong AimNavigation,
-    uint ClientTick) : IClientRequest;
+    uint ClientTick) : IClientRequest
+{
+    // In the captured item skill task this word identifies the source inventory position.
+    public ushort Argument { get; init; }
+}
 
 public sealed record PrivateChatMessage(string PeerName, string Text) : IClientRequest;
