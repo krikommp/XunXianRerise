@@ -1,5 +1,3 @@
-using Server;
-using XunXian.Gameplay.Skills;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
 using XunXian.Runtime.ControlPlane;
@@ -8,19 +6,17 @@ using XunXian.Protocol;
 
 namespace XunXian.Gateway.Handlers;
 
-public sealed class LobbyPacketHandler
+internal sealed class LobbyPacketHandler
 {
-    private readonly CharacterDirectory characters;
     private readonly OnlineGame game;
     private int nextTransactionId = 1000;
 
 
-    public NewCharacterSetup? CharacterSetup { private get => characters.Setup; set => characters.Setup = value; }
+    private CharacterDirectory Characters => game.Characters;
 
     public LobbyPacketHandler(OnlineGame game)
     {
         this.game = game;
-        characters = game.Characters;
     }
 
     private OutboundDelivery LineList(GatewayPeerSession session)
@@ -64,15 +60,15 @@ public sealed class LobbyPacketHandler
             if (session.OriginalClient)
             {
                 var existing = game.RestoreLobbyCharacter(session.Player, session.CharacterId);
-                foreach (ulong character in characters.Owned(session.AccountId))
+                foreach (ulong character in Characters.Owned(session.AccountId))
                 {
-                    if (characters.Read(session.AccountId, character) is {} save)
+                    if (Characters.Read(session.AccountId, character) is {} save)
                         deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(character, new(save), OriginalClient: true)));
                 }
                 deliveries.Add(new OutboundDelivery(session, 0, new GmsCharInfoReply(0, existing == null ? 0 : session.CharacterId)));
                 return deliveries;
             }
-            var blob = characters.Read(session.AccountId, session.CharacterId);
+            var blob = Characters.Read(session.AccountId, session.CharacterId);
             if (blob == null) return [new(session, 0, new GmsCharInfoReply(0, 0))];
             deliveries.Add(new OutboundDelivery(session, 0, new GmsCharInfoReply(0, session.CharacterId)));
             deliveries.Add(new OutboundDelivery(session, 0, new GmsCharacterPreview(session.CharacterId, new(blob))));
@@ -88,7 +84,7 @@ public sealed class LobbyPacketHandler
             CharacterCreation? created;
             try
             {
-                created = characters.Create(session.AccountId, req.Name, req.Line, req.Model, req.Career);
+                created = Characters.Create(session.AccountId, req.Name, req.Line, req.Model, req.Career);
             }
             catch (Exception error) when (error is ArgumentException or IOException or InvalidDataException or KeyNotFoundException or FormatException or OverflowException)
             {
@@ -142,7 +138,7 @@ public sealed class LobbyPacketHandler
         if (request is ConfirmStart confirm)
         {
             int tid = confirm.TransactionId;
-            var blob = characters.Read(session.AccountId, session.CharacterId);
+            var blob = Characters.Read(session.AccountId, session.CharacterId);
             if (tid == 0 || tid != session.PendingStartTransactionId || blob == null ||
                 session.SelectedCharacterId != session.CharacterId ||
                 (session.OriginalClient && session.SelectedLineIndex == null) ||
@@ -174,7 +170,7 @@ public sealed class LobbyPacketHandler
                     session.Position.X,
                     session.Position.Z,
                     0)));
-                deliveries.Add(new OutboundDelivery(session, 0, OnlineMovement.BuildPlayerCreate(session.Player)));
+                deliveries.Add(new OutboundDelivery(session, 0, entry.Appearance));
                 deliveries.Add(new OutboundDelivery(session, 0, new CharacterCreateFollowup((ushort)session.AutoId)));
                 deliveries.Add(new OutboundDelivery(session, 0, new GmsStartResult(1, QueueSize: null)));
                 deliveries.AddRange(GatewayPacketHandlers.Deliver(entry.Deliveries, allPeers));
@@ -190,32 +186,13 @@ public sealed class LobbyPacketHandler
                 session.Position.X,
                 session.Position.Z,
                 0)));
-            deliveries.Add(new OutboundDelivery(session, 0, OnlineMovement.BuildPlayerCreate(session.Player)));
+            deliveries.Add(new OutboundDelivery(session, 0, entry.Appearance));
 
             deliveries.AddRange(GatewayPacketHandlers.Deliver(entry.Deliveries, allPeers));
             return deliveries;
         }
 
         return [];
-    }
-
-    public IReadOnlyList<OutboundDelivery> HandleReturnToSelection(
-        GatewayPeerSession session,
-        IReadOnlyCollection<GatewayPeerSession> allPeers)
-    {
-        return session.InWorld ? GatewayPacketHandlers.Deliver(game.RequestExit(session.Player), allPeers) : [];
-    }
-
-    public IReadOnlyList<OutboundDelivery> TransferPlayerToScene(
-        GatewayPeerSession session,
-        ushort targetSceneId,
-        Vec3F targetPos,
-        IReadOnlyCollection<GatewayPeerSession> allPeers,
-        double sightRadius)
-    {
-        return session.InWorld
-            ? GatewayPacketHandlers.Deliver(game.Transfer(session.Player, targetSceneId, targetPos, sightRadius), allPeers)
-            : [];
     }
 
 }

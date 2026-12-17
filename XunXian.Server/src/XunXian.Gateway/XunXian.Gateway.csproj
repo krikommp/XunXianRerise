@@ -1,8 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <ProjectReference Include="..\XunXian.Core\XunXian.Core.csproj" />
-    <ProjectReference Include="..\XunXian.Resources\XunXian.Resources.csproj" />
-    <ProjectReference Include="..\XunXian.Persistence\XunXian.Persistence.csproj" />
     <ProjectReference Include="..\XunXian.Gameplay\XunXian.Gameplay.csproj" />
     <ProjectReference Include="..\XunXian.Runtime\XunXian.Runtime.csproj" />
     <InternalsVisibleTo Include="Server" />

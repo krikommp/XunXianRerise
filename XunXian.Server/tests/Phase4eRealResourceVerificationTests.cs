@@ -85,7 +85,7 @@ static class Phase4eRealResourceVerificationTests
             GatewayCharacters.Learn(plane, 201001, skillId);
             using var game = new OnlineGame(plane, scenes: (_, _) => scene);
             var server = new NativeGatewayServer(game);
-            server.Handlers.Combat.ConfigureSkills(rules);
+            game.Combat.ConfigureSkills(rules);
             await using var host = new NativeGatewayHost(server, host: "127.0.0.1", port: 0)
             {
                 SightRadius = 60.0,

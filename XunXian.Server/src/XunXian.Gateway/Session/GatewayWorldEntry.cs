@@ -72,7 +72,6 @@ public static class GatewayWorldEntry
         return packet;
     }
 
-    public const int PlayerAttributeTable = 22;
 
     private static byte[] EncodePlayerBitFlag(ushort index, bool enabled)
     {

@@ -77,7 +77,7 @@ static class GatewayCharacters
             SelectedCharacterId = 42,
             LoggedIn = true
         };
-        var list = handlers.Lobby.HandleGmsMessage(peer, new ListLines(), [peer], 60).Single();
+        var list = handlers.Dispatch(peer, new ListLines(), [peer], 60).Single();
         byte[] line = NativeAppCodecs.EncodeForClient(list.Message, list.Channel, true);
         byte[] name = CodePagesEncodingProvider.Instance.GetEncoding(936)!.GetBytes("贪狼");
         byte[] expectedLine = [0x70, 0x07, 1, 0, 0, 0, 4, .. name, 0xff, 1, 0, 0, 1, 0];
@@ -106,7 +106,7 @@ static class GatewayCharacters
         var second = new GatewayPeerSession(2) { OriginalClient = true, RoutedLine = 1 };
         GatewayPeerSession[] peers = [first, second];
         IReadOnlyList<OutboundDelivery> Send(GatewayPeerSession peer, ILobbyRequest request) =>
-            handlers.Lobby.HandleGmsMessage(peer, request, peers, 60);
+            handlers.Dispatch(peer, request, peers, 60);
         IReadOnlyList<OutboundDelivery> Enter(GatewayPeerSession peer)
         {
             Send(peer, new GmsLoginRequest("entrant", "", "", [], "", "", false));

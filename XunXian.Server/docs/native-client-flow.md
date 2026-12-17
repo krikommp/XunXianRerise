@@ -1,6 +1,6 @@
 # 原版客户端协议与业务调用图
 
-本文按 2026-12-17 工作区源码整理，范围是线路入口、登录、线路列表、查角、创角、预览、选角、进图和返回选角。协议格式、业务编排和运行时状态按当前项目实际归属展示。
+本文按 2026-12-17 源码整理，范围是线路入口、登录、线路列表、查角、创角、预览、选角、进图和返回选角。背包、私聊和世界循环的验收见 [Gateway 业务迁移验收](gateway-runtime-checks.md)。
 
 ```mermaid
 classDiagram
@@ -29,10 +29,6 @@ classDiagram
         XunXian.Gateway
         <<interface>>
     }
-    class IClientRequest {
-        XunXian.Gateway
-        <<interface>>
-    }
     class ILobbyRequest {
         XunXian.Gateway
         <<interface>>
@@ -42,7 +38,7 @@ classDiagram
         <<record>>
     }
     class ServerMessage {
-        XunXian.Gateway namespace XunXian.Protocol
+        XunXian.Gameplay namespace XunXian.Protocol
         <<abstract record>>
     }
     class GatewayPacketHandlers {
@@ -87,6 +83,9 @@ classDiagram
     class OnlineGame {
         XunXian.Runtime
     }
+    class GatewayApplication {
+        XunXian.Server
+    }
     class WorldDelivery {
         XunXian.Runtime
     }
@@ -102,14 +101,18 @@ classDiagram
     GatewayPacketHandlers --> LobbyPacketHandler : lobby request
     GatewayPacketHandlers --> GatewayPeerSession : bind connection state
     LobbyPacketHandler --> CharacterDirectory : account and character use cases
+    OnlineGame --> CharacterDirectory : lobby and world entry
+    GatewayApplication --> OnlineGame : configure resources rules and persistence
+    NativeGatewayHost --> OnlineGame : run world clock and report disconnects
     OfflineCharacters --> CharacterDirectory : compatibility facade
     CharacterDirectory --> OfflineControlPlane : ownership and save access
-    LobbyPacketHandler --> SavedLocation : read selected character line
+    OnlineGame --> SavedLocation : resolve stored line and position
     SavedLocation --> SaveDocument : parse v11 fields
     CharacterDirectory --> NewCharacterSetup : build character save
     CharacterDirectory ..> CharacterCreation : return created identity and save
     CharacterDirectory --> OfflineControlPlane : commit created character
-    LobbyPacketHandler --> OnlineGame : enter resume exit and save
+    LobbyPacketHandler --> OnlineGame : restore candidate and start
+    GatewayPacketHandlers --> OnlineGame : world commands and exit
     OnlineGame ..> WorldDelivery : produce typed results
     GatewayPacketHandlers --> GatewayLobby : encode line and preview
     GatewayPacketHandlers --> GatewayWorldEntry : encode world messages
@@ -117,7 +120,7 @@ classDiagram
     GatewayWorldEntry --> CharacterPreview : world-load projection
     NativeAppCodecs ..> ServerMessage : typed outbound dispatch
 
-    note for LobbyPacketHandler "Current code owns lobby orchestration, including character persistence coordination and online entry decisions."
+    note for LobbyPacketHandler "Owns lobby protocol state, selected line, start transaction, connection binding and reply order."
     note for NativeAppCodecs "Owns command IDs, lengths, offsets, byte order, VN2 and route framing."
     note for IClientRequest "GmsCreateCharRequest retains Reserved without inferred meaning."
 ```
@@ -128,12 +131,12 @@ classDiagram
 
 登录请求由 `GatewayPacketHandlers` 分发到 `LobbyPacketHandler`。Gateway 将账号和角色用例交给 Runtime 的 `CharacterDirectory`，该服务通过 `OfflineControlPlane` 查询归属和存档。创角由该服务分配角色号，调用 Server 装配的 `NewCharacterSetup` 生成初始存档，再提交控制面并返回 `CharacterCreation`。`OfflineCharacters` 保留为既有调用者的兼容门面。线路列表和角色预览以消息 record 交给 `GatewayLobby` 编码。预览投影由 Gameplay 的 `CharacterPreview` 执行，存档字段和线路位置由 Persistence 的 `SaveDocument`、`SavedLocation` 读取。
 
-选角与选线校验后，开始游戏确认由 `LobbyPacketHandler` 调用 Runtime 的 `OnlineGame.Resume` 或 `Enter`。Runtime 返回世界消息和存档快照，Gateway 依客户端类型组合顺序并编码进图消息。返回选角请求同样由 Gateway 分发到 `OnlineGame.RequestExit`，成功退场的投递由 Gateway 清理连接选中状态，并按原版顺序发送退场通知和大厅成功回复。
+选角与选线校验后，`LobbyPacketHandler` 在开始游戏事务确认时调用 `OnlineGame.Start`。Runtime 决定复用在线实体或首次进场，并提供世界消息、存档载荷及按编号排序的属性快照。Gateway 处理旧连接接管，按客户端类型排列并编码进图消息。返回选角请求分发到 `OnlineGame.RequestExit`，成功退场时 Gateway 清理连接选中状态，原版客户端依次收到退场通知和大厅成功回复。
 
 ## 边界与证据
 
-Gateway 保留线路与世界传输、握手和可靠通道、应用协议编解码、连接及会话绑定、按类型分发、目标客户端消息投影与发送顺序。账号映射、角色归属读取、角色号分配、创角初始化与创建提交已由 Runtime 的 `CharacterDirectory` 承担。`LobbyPacketHandler` 仍负责大厅协议状态机和消息顺序，并协调选角、线路选择与进退场调用。Runtime 不引用 Gateway。没有新增项目。
+Gateway 保留线路与世界传输、握手和可靠通道、应用协议编解码、连接及会话绑定、按类型分发、目标客户端消息投影与发送顺序。Runtime 的 `CharacterDirectory` 负责账号映射、角色归属、角色号分配和创建提交。`OnlineGame` 负责角色恢复、在线世界步进、断线保留和传送存档。Server 的 `GatewayApplication` 装配世界、资源、规则和存储。
 
 创角请求中的 `Reserved` 是具名原值，业务不解释。传输字段、编码和偏移仍由 Gateway 的协议边界管理。
 
-登录至进图、原版创角和同连接重选人物已有 2026-12-17 问道 95 客户端实测记录，参见 [迁移检查](migration-checks.md) 与 [协议清单](native-client-protocol.md)。本批把角色目录和创角提交用例迁入 Runtime，协议字节行为未变。
+登录至进图、原版创角和同连接重选人物已有 2026-12-17 问道 95 客户端实测记录。本轮重新运行了原版格式与本机 UDP 测试。见 [迁移检查](migration-checks.md)、[协议清单](native-client-protocol.md) 与 [Gateway 业务迁移验收](gateway-runtime-checks.md)。

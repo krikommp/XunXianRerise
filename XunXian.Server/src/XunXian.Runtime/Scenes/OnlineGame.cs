@@ -13,7 +13,10 @@ public sealed record WorldDelivery(OnlinePlayer Target, ServerMessage Message);
 public readonly record struct CastIntent(ushort SkillId, ushort TargetId);
 public readonly record struct MovementIntent(bool StartsMovement, bool StopsMovement, Vec3F Position, ulong AreaId,
     bool Predicted = false);
-public sealed record OnlineEntry(OnlinePlayer Player, byte[] Save, IReadOnlyList<WorldDelivery> Deliveries);
+public sealed record OnlineEntry(OnlinePlayer Player, byte[] Save, IReadOnlyList<WorldDelivery> Deliveries)
+{
+    public PlayerCreate Appearance => OnlineMovement.BuildPlayerCreate(Player);
+}
 
 public sealed partial class OnlineGame : IDisposable
 {

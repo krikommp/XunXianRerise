@@ -36,7 +36,7 @@ static class M6EndToEndGatewayTests
             var server = new NativeGatewayServer(game);
             server.Handlers.Game.Quests.Rules = new([new(501)]);
             GatewayCharacters.Learn(plane, 201001, 2045);
-            server.Handlers.Combat.ConfigureSkills(new GatewaySkillFixture());
+            game.Combat.ConfigureSkills(new GatewaySkillFixture());
 
             await using var host = new NativeGatewayHost(server, host: "127.0.0.1", port: 0)
             {
@@ -341,10 +341,10 @@ static class M6EndToEndGatewayTests
             using var game = new OnlineGame(plane, field: fieldEngine, scenes: (_, _) => scene);
             var server = new NativeGatewayServer(game);
             GatewayCharacters.Learn(plane, 101001, 4001);
-            server.Handlers.Combat.ConfigureSkills(new GatewaySkillFixture());
-            server.Handlers.Combat.World.Maps = new FieldMapFixture();
-            server.Handlers.Combat.World.Enter(1, 1);
-            var npc = server.Handlers.Combat.World.Npcs.Single();
+            game.Combat.ConfigureSkills(new GatewaySkillFixture());
+            game.Combat.World.Maps = new FieldMapFixture();
+            game.Combat.World.Enter(1, 1);
+            var npc = game.Combat.World.Npcs.Single();
 
             await using var host = new NativeGatewayHost(server, host: "127.0.0.1", port: 0);
             host.Start();
@@ -412,7 +412,7 @@ static class M6EndToEndGatewayTests
             int previousId = session.AutoId;
             await client.CloseAsync();
             await Until(witness, p => p[1] == 0x80 && Actor(p) == previousId);
-            Check.True(!server.Handlers.Combat.World.Npcs.Single().Observers.Contains(previousId));
+            Check.True(!game.Combat.World.Npcs.Single().Observers.Contains(previousId));
             await using var reconnect = new NativeGatewayClient("127.0.0.1", host.BoundPort);
             await reconnect.ConnectAsync(clientId: 203);
             await Phase4dGatewayNetworkTests.EnterWorldAsync(reconnect, "field1", 101001);
@@ -467,7 +467,7 @@ static class M6EndToEndGatewayTests
             using var game = new OnlineGame(plane, scenes: Resolve, gameplay: gameplay);
             var server = new NativeGatewayServer(game);
             GatewayCharacters.Learn(plane, 101001, 4028);
-            server.Handlers.Combat.ConfigureSkills(new GatewaySkillFixture());
+            game.Combat.ConfigureSkills(new GatewaySkillFixture());
 
             await using var host = new NativeGatewayHost(server);
             host.Start();
@@ -519,8 +519,9 @@ static class M6EndToEndGatewayTests
 
             // 3. Multi-scene transfer 1 -> 133
             var session = server.Sessions.Values.Single();
-            var transferDeliveries = server.Handlers.Lobby.TransferPlayerToScene(
-                session, 133, new XunXian.Gameplay.Skills.Vec3F(660f, 348f, 463f), [session], 60.0);
+            IReadOnlyList<WorldDelivery> transferDeliveries;
+            lock (game.SyncRoot)
+                transferDeliveries = game.Transfer(session.Player, 133, new(660f, 348f, 463f), 60);
             Check.Equal(133, session.SceneId);
             Check.True(transferDeliveries.Select(d => NativeAppCodecs.EncodeServerMessage(d.Message))
                 .Any(packet => packet[1] == 0xCA && BinaryPrimitives.ReadUInt16LittleEndian(packet.AsSpan(3, 2)) == 133));

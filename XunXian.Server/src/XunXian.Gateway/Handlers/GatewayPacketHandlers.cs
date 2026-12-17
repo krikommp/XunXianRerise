@@ -1,6 +1,5 @@
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
-using XunXian.Runtime.Combat;
 using XunXian.Runtime.Scenes;
 using XunXian.Protocol;
 
@@ -12,9 +11,6 @@ public sealed class GatewayPacketHandlers
 {
     private readonly LobbyPacketHandler lobby;
     public OnlineGame Game { get; }
-
-    public LobbyPacketHandler Lobby => lobby;
-    public OnlineCombat Combat => Game.Combat;
 
     public GatewayPacketHandlers(OnlineGame game)
     {
@@ -79,7 +75,7 @@ public sealed class GatewayPacketHandlers
                 UseItem item => DeliverItemUse(session, item.Position, Game.UseInventoryItem(session.Player, item.Position)),
                 AcceptQuest quest => Deliver(Game.AcceptQuest(session.Player, quest.QuestId), allPeers),
                 CompleteQuest quest => Deliver(Game.CompleteQuest(session.Player, quest.QuestId), allPeers),
-                ReturnToSelection => lobby.HandleReturnToSelection(session, allPeers),
+                ReturnToSelection => Deliver(Game.RequestExit(session.Player), allPeers),
                 _ => []
             };
         }
@@ -88,7 +84,6 @@ public sealed class GatewayPacketHandlers
             Console.Error.WriteLine($"GATEWAY {request?.GetType().Name} failed for slot {session.PeerSlot}: {error.Message}");
             return request is UseItem item ? [new(session, 0, new InventoryUnlock(item.Position))] : [];
         }
-
     }
 
     private static OutboundDelivery[] DeliverItemUse(GatewayPeerSession session, ushort position,

@@ -176,15 +176,15 @@ static class OnlineWorldTests
         var c = Login(3, "gamma", 3);
         Check.True(server.Handlers.Game.Sight.Sees(a.CharacterId, b.AutoId) && server.Handlers.Game.Sight.Sees(b.CharacterId, a.AutoId));
         var old = b.AutoId;
-        var transfer = handlers.Lobby.TransferPlayerToScene(b, 2, new(0, 1, 0), server.Sessions.Values, 20);
+        var transfer = GatewayPacketHandlers.Deliver(game.Transfer(b.Player, 2, new(0, 1, 0), 20), server.Sessions.Values);
         Check.True(transfer.Any(d => d.Target == a && NativeAppCodecs.EncodeServerMessage(d.Message)[1] == 0x80));
         Check.True(!server.Handlers.Game.Sight.Sees(a.CharacterId, old) && !server.Handlers.Game.Sight.Sees(a.CharacterId, c.AutoId));
         Check.True(!server.Handlers.Game.Sight.Sees(b.CharacterId, a.AutoId));
-        handlers.Lobby.TransferPlayerToScene(b, 1, new(3, 1, 0), server.Sessions.Values, 20);
+        game.Transfer(b.Player, 1, new(3, 1, 0), 20);
         Check.True(server.Handlers.Game.Sight.Sees(a.CharacterId, b.AutoId));
         var previous = b.AutoId;
         handlers.DispatchChannel(b, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldReturnToSelection()), server.Sessions.Values);
-        server.DisconnectSession(2);
+        server.Sessions.Remove(2);
         var again = Login(2, "beta", 2);
         Check.True(again.AutoId != previous && !server.Handlers.Game.Sight.Sees(a.CharacterId, previous));
         Check.True(server.Handlers.Game.Sight.Sees(a.CharacterId, again.AutoId));
@@ -250,7 +250,7 @@ static class OnlineWorldTests
         var plane = new OfflineControlPlane();
         using var game = new OnlineGame(plane, now: () => now);
         var server = new NativeGatewayServer(game);
-        var combat = server.Handlers.Combat;
+        var combat = game.Combat;
         combat.World.Maps = new FieldMapFixture();
         combat.ConfigureSkills(new GatewaySkillFixture());
         combat.World.Enter(1, 1);
@@ -299,7 +299,7 @@ static class OnlineWorldTests
             "--scene-id", "300", "--scenes", root, "--saves", saveRoot]);
         using var app = new GatewayApplication(opts);
         var server = app.Server;
-        var combat = server.Handlers.Combat;
+        var combat = app.Game.Combat;
         var world = combat.World;
         Check.True(world.Npcs.Count > 0);
         world.Enter(300, 1);

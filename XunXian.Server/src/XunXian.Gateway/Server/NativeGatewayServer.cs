@@ -8,6 +8,4 @@ public sealed class NativeGatewayServer(OnlineGame game)
 {
     public GatewayPacketHandlers Handlers { get; } = new(game);
     public Dictionary<int, GatewayPeerSession> Sessions { get; } = [];
-
-    public void DisconnectSession(int peerSlot) => Sessions.Remove(peerSlot);
 }

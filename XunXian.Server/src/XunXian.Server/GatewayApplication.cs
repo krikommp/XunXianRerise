@@ -18,7 +18,7 @@ public sealed class GatewayApplication : IDisposable
 {
     internal static readonly int[] OnlineTableIds = [
         StarterInventory.BoxTable, KnownTableIds.Item, KnownTableIds.Model, KnownTableIds.Career, KnownTableIds.GlobalSetting,
-        KnownTableIds.Drop, GatewayWorldEntry.PlayerAttributeTable, 33, 82, 83, 88, 121, 123, 500, 505, 204, 205, 206, 209,
+        KnownTableIds.Drop, KnownTableIds.PlayerAttribute, 33, 82, 83, 88, 121, 123, 500, 505, 204, 205, 206, 209,
         .. MethodUnitIndex.MethodUnitInputs, .. SkillCatalog.GroupTables.SelectMany(group => new[] { group, group + 1, group + 2 }),
     ];
     private sealed record LineConfiguration(byte Default, WorldLine[] Lines, TravelRule[]? Travel);
@@ -56,9 +56,7 @@ public sealed class GatewayApplication : IDisposable
                 items = new ItemUseRuntime(snapshot, 1);
             }
             scenes = new(opts.SaveDir, (ushort)Math.Clamp(opts.SightRadius, 1, 65535), service);
-            var database = opts.CharacterDatabase == null ? null : new SqliteCharacterStore(opts.CharacterDatabase);
-            var storage = new OfflineControlPlane(opts.SaveDir, database);
-            Game = CreateGame(opts, storage, scenes, items, catalog, gameplay);
+            Game = CreateGame(opts, scenes, items, catalog, gameplay);
             Server = new NativeGatewayServer(Game);
             foreach (string module in opts.Modules ?? []) Game.Modules.Stage(module);
             Game.Combat.SkillModule = opts.SkillModule;
@@ -89,7 +87,7 @@ public sealed class GatewayApplication : IDisposable
         }
     }
 
-    private static OnlineGame CreateGame(GatewayOptions opts, OfflineControlPlane storage, OnlineScenes scenes,
+    private static OnlineGame CreateGame(GatewayOptions opts, OnlineScenes scenes,
         ItemUseRuntime? itemUseRuntime, ResourceCatalog? dpkCatalog, GameplayRuntime? gameplay)
     {
         if (dpkCatalog == null && (opts.SceneRoot != null || opts.SceneNavigationPath != null))
@@ -104,20 +102,15 @@ public sealed class GatewayApplication : IDisposable
             dpkTables = dpkCatalog.OpenTableManager(OnlineTableIds);
             fieldCombat = new FieldCombatEngine(dpkTables);
 
-            var syncTable = dpkTables.Table(GatewayWorldEntry.PlayerAttributeTable);
-            syncAttributeIds = [];
-            foreach (var (key, row) in syncTable.ByKey)
-            {
-                if (row.Cells.Length > 2 && int.TryParse(row.Cells[2], out int syncFlag) && syncFlag != 0)
-                {
-                    syncAttributeIds.Add(key);
-                }
-            }
+            syncAttributeIds = dpkTables.Table(KnownTableIds.PlayerAttribute).ByKey
+                .Where(entry => new PlayerAttributeTableRow(entry.Value).SyncOnEntry)
+                .Select(entry => entry.Key).ToHashSet();
             tableRowLookup = (tableId, rowKey) =>
                 dpkTables.Table(tableId).ByKey.TryGetValue(rowKey, out var r) ? r.Cells : null;
         }
 
-        var game = new OnlineGame(storage,
+        var database = opts.CharacterDatabase == null ? null : new SqliteCharacterStore(opts.CharacterDatabase);
+        var game = new OnlineGame(new OfflineControlPlane(opts.SaveDir, database),
             scenes: scenes.Resolve,
             clientSyncAttributeIds: syncAttributeIds,
             tables: tableRowLookup,

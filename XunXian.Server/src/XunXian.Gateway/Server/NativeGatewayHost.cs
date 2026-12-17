@@ -381,7 +381,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         if (!sessionsByEndpoint.TryGetValue(remote, out var current) || current != peer) return [];
         peer.HandshakeState = PeerHandshakeState.Closed;
         sessionsByEndpoint.Remove(remote);
-        Server.DisconnectSession(peer.PeerSlot);
+        Server.Sessions.Remove(peer.PeerSlot);
         return GatewayPacketHandlers.Deliver(game.Disconnect(peer.Player, peer.WorldEpoch, interrupted: preserve),
             Server.Sessions.Values);
     }
