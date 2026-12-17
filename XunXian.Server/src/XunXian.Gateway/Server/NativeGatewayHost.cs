@@ -12,32 +12,30 @@ public sealed class NativeGatewayHost : IAsyncDisposable
 {
     private readonly string hostAddress;
     private readonly int requestedPort;
-    private readonly object gate = new();
+    private readonly OnlineGame game;
     private readonly Dictionary<IPEndPoint, GatewayPeerSession> sessionsByEndpoint = [];
     private readonly CancellationTokenSource cts = new();
     private UdpClient? udp;
     private Task? receiveTask;
     private Task? maintenanceTask;
+    private Task? worldTask;
     private int nextSlot = 1;
 
     public NativeGatewayServer Server { get; }
-    public GameplayRuntime? Gameplay { get; }
     public uint NoopIntervalMs { get; init; } = 5000;
     public uint DropTimeoutMs { get; init; } = 30000;
-    public double DisconnectRetentionSeconds { get; init; } = 60;
     public LineTickets? Tickets { get; init; }
     public uint AddressWindowMs { get; init; } = 30000;
     public double SightRadius { get; init; } = 60.0;
     public int BoundPort { get; private set; }
 
     public NativeGatewayHost(
-        NativeGatewayServer? server = null,
-        GameplayRuntime? gameplay = null,
+        NativeGatewayServer server,
         string host = "127.0.0.1",
         int port = 0)
     {
-        Server = server ?? new NativeGatewayServer();
-        Gameplay = gameplay;
+        Server = server;
+        game = server.Handlers.Game;
         hostAddress = host;
         requestedPort = port;
     }
@@ -46,8 +44,15 @@ public sealed class NativeGatewayHost : IAsyncDisposable
     {
         if (udp != null) return;
         var bindEp = new IPEndPoint(IPAddress.Parse(hostAddress), requestedPort);
-        udp = new UdpClient(bindEp);
-        BoundPort = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+        var socket = new UdpClient(bindEp);
+        try { worldTask = game.RunAsync(SightRadius, PublishWorldAsync, cts.Token); }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+        udp = socket;
+        BoundPort = ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
         receiveTask = Task.Run(() => ReceiveLoopAsync(cts.Token));
         maintenanceTask = Task.Run(() => MaintenanceLoopAsync(cts.Token));
     }
@@ -95,35 +100,29 @@ public sealed class NativeGatewayHost : IAsyncDisposable
     private async Task MaintenanceLoopAsync(CancellationToken ct)
     {
         const int resendIntervalMs = 200;
-        long nextResend = Environment.TickCount64 + resendIntervalMs;
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                await Task.Delay((int)global::Server.WorldClock.StepMs, ct);
+                await Task.Delay(resendIntervalMs, ct);
                 if (udp == null) continue;
                 var toSend = new List<(IPEndPoint Endpoint, byte[] Datagram)>();
                 long nowMs = Environment.TickCount64;
-                lock (gate)
+                lock (game.SyncRoot)
                 {
-                    EnqueueDeliveries(Server.Handlers.Tick(Server.Sessions.Values, Server.Handlers.Game.Time, SightRadius, Gameplay), toSend);
-                    if (nowMs >= nextResend)
+                    foreach (var kv in sessionsByEndpoint.ToArray())
                     {
-                        nextResend = nowMs + resendIntervalMs;
-                        foreach (var kv in sessionsByEndpoint.ToArray())
+                        var session = kv.Value;
+                        if (nowMs - session.LastActivityMs > DropTimeoutMs)
                         {
-                            var session = kv.Value;
-                            if (nowMs - session.LastActivityMs > DropTimeoutMs)
-                            {
-                                EnqueueDeliveries(RemovePeerLocked(kv.Key, session, preserve: true), toSend);
-                                continue;
-                            }
-                            if (session.HandshakeState != PeerHandshakeState.Established) continue;
-                            foreach (var (_, dg) in session.SendChannel0.UnackedDatagrams())
-                                toSend.Add((kv.Key, dg));
-                            foreach (var (_, dg) in session.SendChannel1.UnackedDatagrams())
-                                toSend.Add((kv.Key, dg));
+                            EnqueueDeliveries(RemovePeerLocked(kv.Key, session, preserve: true), toSend);
+                            continue;
                         }
+                        if (session.HandshakeState != PeerHandshakeState.Established) continue;
+                        foreach (var (_, dg) in session.SendChannel0.UnackedDatagrams())
+                            toSend.Add((kv.Key, dg));
+                        foreach (var (_, dg) in session.SendChannel1.UnackedDatagrams())
+                            toSend.Add((kv.Key, dg));
                     }
                 }
                 if (udp is { } socket) await SendBatchAsync(socket, toSend, ct);
@@ -164,7 +163,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         var outbound = new List<(IPEndPoint, byte[])>();
         if (raw.Length < 4) return outbound;
 
-        lock (gate)
+        lock (game.SyncRoot)
         {
             long nowMs = Environment.TickCount64;
             var header = NativeTransport.OpenFrame(raw);
@@ -382,34 +381,27 @@ public sealed class NativeGatewayHost : IAsyncDisposable
     private void DisconnectPeerLocked(IPEndPoint remote, GatewayPeerSession peer, List<(IPEndPoint, byte[])> outbound)
         => EnqueueDeliveries(RemovePeerLocked(remote, peer), outbound);
 
-    private List<OutboundDelivery> RemovePeerLocked(IPEndPoint remote, GatewayPeerSession peer, bool preserve = false)
+    private IReadOnlyList<OutboundDelivery> RemovePeerLocked(IPEndPoint remote, GatewayPeerSession peer, bool preserve = false)
     {
-        var deliveries = new List<OutboundDelivery>();
-        if (!sessionsByEndpoint.TryGetValue(remote, out var current) || current != peer) return deliveries;
+        if (!sessionsByEndpoint.TryGetValue(remote, out var current) || current != peer) return [];
         peer.HandshakeState = PeerHandshakeState.Closed;
         sessionsByEndpoint.Remove(remote);
-        if (peer.InWorld && !((preserve || peer.Player.InFight) &&
-            Server.Handlers.Game.Hold(peer.Player, peer.WorldEpoch, DisconnectRetentionSeconds)))
-        {
-            try { Server.Handlers.Lobby.PersistSessionSave(peer); }
-            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
-            {
-                Server.Handlers.Game.Hold(peer.Player, peer.WorldEpoch, 1);
-                Console.Error.WriteLine($"Disconnect save failed for slot {peer.PeerSlot}: {error.Message}");
-                Server.DisconnectSession(peer.PeerSlot);
-                return deliveries;
-            }
-            Server.Handlers.Lobby.LeaveWorld(peer, Server.Sessions.Values.ToArray(), deliveries);
-        }
-        Server.DisconnectSession(peer.PeerSlot);
-        return deliveries;
+        Server.Sessions.Remove(peer.PeerSlot);
+        return GatewayPacketHandlers.Deliver(game.Disconnect(peer.Player, peer.WorldEpoch, interrupted: preserve),
+            Server.Sessions.Values);
+    }
+
+    private Task PublishWorldAsync(IReadOnlyList<WorldDelivery> results, CancellationToken ct)
+    {
+        if (udp is not { } socket) return Task.CompletedTask;
+        var outbound = new List<(IPEndPoint Endpoint, byte[] Datagram)>();
+        EnqueueDeliveries(GatewayPacketHandlers.Deliver(results, Server.Sessions.Values), outbound);
+        return SendBatchAsync(socket, outbound, ct);
     }
 
     public async Task StopAsync()
     {
         cts.Cancel();
-        udp?.Dispose();
-        udp = null;
         if (receiveTask != null)
         {
             try { await receiveTask; } catch { }
@@ -418,12 +410,15 @@ public sealed class NativeGatewayHost : IAsyncDisposable
         {
             try { await maintenanceTask; } catch (OperationCanceledException) { }
         }
-        foreach (var (address, peer) in sessionsByEndpoint.ToArray())
+        if (worldTask != null) await worldTask;
+        udp?.Dispose();
+        udp = null;
+        lock (game.SyncRoot)
         {
-            DisconnectPeerLocked(address, peer, []);
+            foreach (var (address, peer) in sessionsByEndpoint.ToArray())
+                DisconnectPeerLocked(address, peer, []);
+            game.Shutdown();
         }
-        Server.Handlers.Game.ExpireDisconnected(double.PositiveInfinity);
-        Server.ControlPlane.CheckpointTime();
     }
 
     public async ValueTask DisposeAsync()

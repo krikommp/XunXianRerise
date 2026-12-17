@@ -4,6 +4,7 @@ using XunXian.Gateway.Server;
 using XunXian.Gateway.Transport;
 using XunXian.Resources.Tables;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Scenes;
 
 namespace Server;
 
@@ -82,9 +83,10 @@ static class Phase4eRealResourceVerificationTests
             GatewayCharacters.Seed(plane, "cast02", 201002);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene"), new SceneTemplate(1, 1, 60), 1);
             GatewayCharacters.Learn(plane, 201001, skillId);
-            var server = new NativeGatewayServer(plane, scene);
-            server.Handlers.Combat.ConfigureSkills(rules);
-            await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0)
+            using var game = new OnlineGame(plane, scenes: (_, _) => scene);
+            var server = new NativeGatewayServer(game);
+            game.Combat.ConfigureSkills(rules);
+            await using var host = new NativeGatewayHost(server, host: "127.0.0.1", port: 0)
             {
                 SightRadius = 60.0,
             };

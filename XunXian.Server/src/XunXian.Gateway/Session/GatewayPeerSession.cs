@@ -30,7 +30,6 @@ public sealed class GatewayPeerSession
     public int CombatHealth => Player.CombatHealth;
     public GroundMotion? Walk => Player.Walk;
     public IReadOnlySet<int> VisibleNpcs => Player.VisibleNpcs;
-    public bool SharesScene(GatewayPeerSession other) => Player.SharesScene(other.Player);
     public int PeerSlot { get; }
     public int ClientId { get; set; }
     public bool OriginalClient { get; set; }

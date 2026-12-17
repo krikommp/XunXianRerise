@@ -9,6 +9,7 @@ using XunXian.Resources.Tables;
 using XunXian.Resources.World;
 using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Scenes;
 
 namespace Server;
 
@@ -31,12 +32,13 @@ static class M6EndToEndGatewayTests
             GatewayCharacters.Seed(plane, "m6hero1", 201001);
             GatewayCharacters.Seed(plane, "m6hero2", 201002);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene"), new SceneTemplate(1, 1, 30), 1);
-            var server = new NativeGatewayServer(plane, scene);
+            using var game = new OnlineGame(plane, scenes: (_, _) => scene);
+            var server = new NativeGatewayServer(game);
             server.Handlers.Game.Quests.Rules = new([new(501)]);
             GatewayCharacters.Learn(plane, 201001, 2045);
-            server.Handlers.Combat.ConfigureSkills(new GatewaySkillFixture());
+            game.Combat.ConfigureSkills(new GatewaySkillFixture());
 
-            await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0)
+            await using var host = new NativeGatewayHost(server, host: "127.0.0.1", port: 0)
             {
                 SightRadius = 30.0,
             };
@@ -215,8 +217,9 @@ static class M6EndToEndGatewayTests
                 });
             plane.WriteSave("90011", saveBlob);
 
-            var server = new NativeGatewayServer(plane, scene);
-            await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0);
+            using var game = new OnlineGame(plane, scenes: (_, _) => scene);
+            var server = new NativeGatewayServer(game);
+            await using var host = new NativeGatewayHost(server, host: "127.0.0.1", port: 0);
             host.Start();
 
             using var udp = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
@@ -335,14 +338,15 @@ static class M6EndToEndGatewayTests
             GatewayCharacters.Seed(plane, "field1", 101001, 10, 10);
             GatewayCharacters.Seed(plane, "field2", 101002, 10, 10);
             using var scene = new SavedScene(Path.Combine(saveDir.FullName, "scene-1-1"), new SceneTemplate(1, 1, 60), 1);
-            var server = new NativeGatewayServer(plane, scene, fieldEngine: fieldEngine);
+            using var game = new OnlineGame(plane, field: fieldEngine, scenes: (_, _) => scene);
+            var server = new NativeGatewayServer(game);
             GatewayCharacters.Learn(plane, 101001, 4001);
-            server.Handlers.Combat.ConfigureSkills(new GatewaySkillFixture());
-            server.Handlers.Combat.World.Maps = new FieldMapFixture();
-            server.Handlers.Combat.World.Enter(1, 1);
-            var npc = server.Handlers.Combat.World.Npcs.Single();
+            game.Combat.ConfigureSkills(new GatewaySkillFixture());
+            game.Combat.World.Maps = new FieldMapFixture();
+            game.Combat.World.Enter(1, 1);
+            var npc = game.Combat.World.Npcs.Single();
 
-            await using var host = new NativeGatewayHost(server, gameplay: null, host: "127.0.0.1", port: 0);
+            await using var host = new NativeGatewayHost(server, host: "127.0.0.1", port: 0);
             host.Start();
 
             await using var client = new NativeGatewayClient("127.0.0.1", host.BoundPort);
@@ -408,7 +412,7 @@ static class M6EndToEndGatewayTests
             int previousId = session.AutoId;
             await client.CloseAsync();
             await Until(witness, p => p[1] == 0x80 && Actor(p) == previousId);
-            Check.True(!server.Handlers.Combat.World.Npcs.Single().Observers.Contains(previousId));
+            Check.True(!game.Combat.World.Npcs.Single().Observers.Contains(previousId));
             await using var reconnect = new NativeGatewayClient("127.0.0.1", host.BoundPort);
             await reconnect.ConnectAsync(clientId: 203);
             await Phase4dGatewayNetworkTests.EnterWorldAsync(reconnect, "field1", 101001);
@@ -460,11 +464,12 @@ static class M6EndToEndGatewayTests
 
             var plane = new OfflineControlPlane(saveDir.FullName);
             GatewayCharacters.Seed(plane, "stage4u", 101001);
-            var server = new NativeGatewayServer(plane, Resolve(1, 1), sceneResolver: Resolve);
+            using var game = new OnlineGame(plane, scenes: Resolve, gameplay: gameplay);
+            var server = new NativeGatewayServer(game);
             GatewayCharacters.Learn(plane, 101001, 4028);
-            server.Handlers.Combat.ConfigureSkills(new GatewaySkillFixture());
+            game.Combat.ConfigureSkills(new GatewaySkillFixture());
 
-            await using var host = new NativeGatewayHost(server, gameplay, "127.0.0.1", 0);
+            await using var host = new NativeGatewayHost(server);
             host.Start();
 
             await using var client = new NativeGatewayClient("127.0.0.1", host.BoundPort);
@@ -507,15 +512,16 @@ static class M6EndToEndGatewayTests
             Check.Equal(slot, BinaryPrimitives.ReadUInt16LittleEndian(buffRem.AsSpan(7, 2)));
 
             // 2. Event notice via GameplayRuntime.QueueNotice -> 0x71 0xFF
-            gameplay.QueueNotice(5100, "test", 0.0);
+            lock (game.SyncRoot) gameplay.QueueNotice(5100, "test", 0.0);
             var (_, noticePkt) = await client.ReceiveAppMessageAsync(TimeSpan.FromSeconds(2));
             Check.Equal((byte)0xFF, noticePkt[1]);
             Check.Equal(5100, BinaryPrimitives.ReadInt32LittleEndian(noticePkt.AsSpan(5, 4)));
 
             // 3. Multi-scene transfer 1 -> 133
             var session = server.Sessions.Values.Single();
-            var transferDeliveries = server.Handlers.Lobby.TransferPlayerToScene(
-                session, 133, new XunXian.Gameplay.Skills.Vec3F(660f, 348f, 463f), [session], 60.0);
+            IReadOnlyList<WorldDelivery> transferDeliveries;
+            lock (game.SyncRoot)
+                transferDeliveries = game.Transfer(session.Player, 133, new(660f, 348f, 463f), 60);
             Check.Equal(133, session.SceneId);
             Check.True(transferDeliveries.Select(d => NativeAppCodecs.EncodeServerMessage(d.Message))
                 .Any(packet => packet[1] == 0xCA && BinaryPrimitives.ReadUInt16LittleEndian(packet.AsSpan(3, 2)) == 133));

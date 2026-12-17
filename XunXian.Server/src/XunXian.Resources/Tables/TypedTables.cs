@@ -2,6 +2,7 @@ namespace XunXian.Resources.Tables;
 
 public static class KnownTableIds
 {
+    public const int PlayerAttribute = 22;
     public const int Level = 32;
     public const int GlobalSetting = 23;
     public const int Box = 39;
@@ -23,6 +24,11 @@ public static class KnownTableIds
     public const int GiftPackage = 966;
 
     public static readonly int[] MethodUnitBanks = [199, 226, 228, 230, 1402, 1412];
+}
+
+public readonly record struct PlayerAttributeTableRow(LoadedTableRow Row)
+{
+    public bool SyncOnEntry => Row.Cells.Length > 2 && int.TryParse(Row.Cells[2], out int value) && value != 0;
 }
 
 public readonly record struct ItemTableRow(LoadedTableRow Row)

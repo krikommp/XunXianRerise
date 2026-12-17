@@ -18,7 +18,7 @@ public sealed class GatewayApplication : IDisposable
 {
     internal static readonly int[] OnlineTableIds = [
         StarterInventory.BoxTable, KnownTableIds.Item, KnownTableIds.Model, KnownTableIds.Career, KnownTableIds.GlobalSetting,
-        KnownTableIds.Drop, GatewayWorldEntry.PlayerAttributeTable, 33, 82, 83, 88, 121, 123, 500, 505, 204, 205, 206, 209,
+        KnownTableIds.Drop, KnownTableIds.PlayerAttribute, 33, 82, 83, 88, 121, 123, 500, 505, 204, 205, 206, 209,
         .. MethodUnitIndex.MethodUnitInputs, .. SkillCatalog.GroupTables.SelectMany(group => new[] { group, group + 1, group + 2 }),
     ];
     private sealed record LineConfiguration(byte Default, WorldLine[] Lines, TravelRule[]? Travel);
@@ -29,7 +29,7 @@ public sealed class GatewayApplication : IDisposable
     private ResidentSceneService? service;
     private OnlineScenes? scenes;
     public NativeGatewayServer Server { get; }
-    public GameplayRuntime? Gameplay { get; }
+    public OnlineGame Game { get; }
 
     public GatewayApplication(GatewayOptions opts)
     {
@@ -44,6 +44,7 @@ public sealed class GatewayApplication : IDisposable
             }
             ResourceCatalog? catalog = string.IsNullOrWhiteSpace(opts.DpkPath) ? null : ResourceCatalog.Read(opts.DpkPath);
             ItemUseRuntime? items = null;
+            GameplayRuntime? gameplay = null;
             if (!string.IsNullOrWhiteSpace(opts.WorldRoot))
             {
                 resources = new WorldResources(opts.WorldRoot, ["mb", "dynamicmb", "script"]);
@@ -51,14 +52,15 @@ public sealed class GatewayApplication : IDisposable
                     catalog = ResourceCatalog.Read(resources, "mb");
                 var snapshot = WorldResourceSnapshot.Load(resources, mainCatalog: catalog);
                 service = new ResidentSceneService(snapshot);
-                Gameplay = new GameplayRuntime(service);
+                gameplay = new GameplayRuntime(service);
                 items = new ItemUseRuntime(snapshot, 1);
             }
             scenes = new(opts.SaveDir, (ushort)Math.Clamp(opts.SightRadius, 1, 65535), service);
-            Server = CreateServer(opts, scenes, items, catalog);
-            foreach (string module in opts.Modules ?? []) Server.Handlers.Game.Modules.Stage(module);
-            Server.Handlers.Game.Combat.SkillModule = opts.SkillModule;
-            Server.Handlers.Game.Quests.ModuleId = opts.QuestModule;
+            Game = CreateGame(opts, scenes, items, catalog, gameplay);
+            Server = new NativeGatewayServer(Game);
+            foreach (string module in opts.Modules ?? []) Game.Modules.Stage(module);
+            Game.Combat.SkillModule = opts.SkillModule;
+            Game.Quests.ModuleId = opts.QuestModule;
             if (opts.WorldLinesPath != null)
             {
                 var topology = JsonSerializer.Deserialize<LineConfiguration>(File.ReadAllBytes(opts.WorldLinesPath),
@@ -66,16 +68,16 @@ public sealed class GatewayApplication : IDisposable
                     ?? throw new InvalidDataException("missing world line configuration");
                 if (topology.Lines.Any(line => line.Name != null && !GatewayLobby.IsValidLineName(line.Name)))
                     throw new InvalidDataException("world line name must fit a GBK short string");
-                Server.Handlers.Game.Lines = new WorldLines(topology.Lines, topology.Default, topology.Travel);
+                Game.Lines = new WorldLines(topology.Lines, topology.Default, topology.Travel);
             }
             if (opts.GameplayRulesPath != null)
             {
                 var rules = JsonSerializer.Deserialize<GameplayConfiguration>(File.ReadAllBytes(opts.GameplayRulesPath), ConfigurationJson)
                     ?? throw new InvalidDataException("missing gameplay configuration");
-                Server.Handlers.Game.Quests.Rules = new OnlineQuestRules(rules.Quests ?? []);
-                Server.Handlers.Combat.ConfigureNpcMotion(rules.Npcs ?? []);
-                Server.Handlers.Combat.ConfigureSummons(rules.Summons ?? []);
-                Server.Handlers.Game.Parties.ConfigureExperience(rules.Experience ?? []);
+                Game.Quests.Rules = new OnlineQuestRules(rules.Quests ?? []);
+                Game.Combat.ConfigureNpcMotion(rules.Npcs ?? []);
+                Game.Combat.ConfigureSummons(rules.Summons ?? []);
+                Game.Parties.ConfigureExperience(rules.Experience ?? []);
             }
         }
         catch
@@ -85,8 +87,8 @@ public sealed class GatewayApplication : IDisposable
         }
     }
 
-    private static NativeGatewayServer CreateServer(GatewayOptions opts, OnlineScenes scenes, ItemUseRuntime? itemUseRuntime,
-        ResourceCatalog? dpkCatalog)
+    private static OnlineGame CreateGame(GatewayOptions opts, OnlineScenes scenes,
+        ItemUseRuntime? itemUseRuntime, ResourceCatalog? dpkCatalog, GameplayRuntime? gameplay)
     {
         if (dpkCatalog == null && (opts.SceneRoot != null || opts.SceneNavigationPath != null))
             throw new ArgumentException("scene resources require main tables (--dpk or --world)");
@@ -100,31 +102,29 @@ public sealed class GatewayApplication : IDisposable
             dpkTables = dpkCatalog.OpenTableManager(OnlineTableIds);
             fieldCombat = new FieldCombatEngine(dpkTables);
 
-            var syncTable = dpkTables.Table(GatewayWorldEntry.PlayerAttributeTable);
-            syncAttributeIds = [];
-            foreach (var (key, row) in syncTable.ByKey)
-            {
-                if (row.Cells.Length > 2 && int.TryParse(row.Cells[2], out int syncFlag) && syncFlag != 0)
-                {
-                    syncAttributeIds.Add(key);
-                }
-            }
+            syncAttributeIds = dpkTables.Table(KnownTableIds.PlayerAttribute).ByKey
+                .Where(entry => new PlayerAttributeTableRow(entry.Value).SyncOnEntry)
+                .Select(entry => entry.Key).ToHashSet();
             tableRowLookup = (tableId, rowKey) =>
                 dpkTables.Table(tableId).ByKey.TryGetValue(rowKey, out var r) ? r.Cells : null;
         }
 
         var database = opts.CharacterDatabase == null ? null : new SqliteCharacterStore(opts.CharacterDatabase);
-        var server = new NativeGatewayServer(
-            new OfflineControlPlane(opts.SaveDir, database),
-            sceneResolver: scenes.Resolve,
+        var game = new OnlineGame(new OfflineControlPlane(opts.SaveDir, database),
+            scenes: scenes.Resolve,
             clientSyncAttributeIds: syncAttributeIds,
-            tableRowLookup: tableRowLookup,
-            fieldEngine: fieldCombat,
-            itemUseRuntime: itemUseRuntime);
-
-        if (dpkCatalog != null && dpkTables != null)
+            tables: tableRowLookup,
+            field: fieldCombat,
+            itemUse: itemUseRuntime,
+            gameplay: gameplay)
         {
-            server.Handlers.Combat.ConfigureSkills(new OnlineSkillRules(dpkCatalog, dpkTables));
+            DisconnectRetentionSeconds = opts.ReconnectSeconds
+        };
+
+        try
+        {
+            if (dpkCatalog == null || dpkTables == null) return game;
+            game.Combat.ConfigureSkills(new OnlineSkillRules(dpkCatalog, dpkTables));
             string? root = opts.SceneRoot;
             if (opts.SceneNavigationPath != null)
                 root ??= Directory.GetParent(Path.TrimEndingDirectorySeparator(opts.SceneNavigationPath))?.Parent?.FullName;
@@ -135,27 +135,32 @@ public sealed class GatewayApplication : IDisposable
             if (root != null)
             {
                 var maps = new WorldMaps(dpkCatalog, dpkTables, root);
-                server.Handlers.Combat.World.Maps = maps;
+                game.Combat.World.Maps = maps;
                 if (opts.SceneId is ushort id)
                 {
                     if (opts.SceneNavigationPath != null && !maps.MatchesNavigation(id, opts.SceneNavigationPath))
                         throw new InvalidDataException($"navigation directory does not match scene {id}");
-                    server.Handlers.Combat.World.Enter(id, 1);
+                    game.Combat.World.Enter(id, 1);
                 }
                 if (maps.StartScene(opts.ServerType) is ushort start)
                 {
                     if (maps.Available(start))
-                        server.Handlers.Lobby.CharacterSetup = NewCharacterSetup.FromTables(start, maps.StartPosition(start), dpkTables);
+                        game.Characters.Setup = NewCharacterSetup.FromTables(start, maps.StartPosition(start), dpkTables);
                     else Console.Error.WriteLine($"Missing initial scene {start}, character creation unavailable");
                 }
             }
+            return game;
         }
-        return server;
+        catch
+        {
+            game.Dispose();
+            throw;
+        }
     }
 
     public void Dispose()
     {
-        Server?.Handlers.Game.Dispose();
+        Game?.Dispose();
         scenes?.Dispose();
         service?.Dispose();
         resources?.Dispose();

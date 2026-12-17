@@ -4,6 +4,7 @@ using XunXian.Protocol;
 using XunXian.Persistence;
 using XunXian.Runtime.Combat;
 using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Inventory;
 using XunXian.Scripting.Modules;
 
 namespace XunXian.Runtime.Scenes;
@@ -12,9 +13,12 @@ public sealed record WorldDelivery(OnlinePlayer Target, ServerMessage Message);
 public readonly record struct CastIntent(ushort SkillId, ushort TargetId);
 public readonly record struct MovementIntent(bool StartsMovement, bool StopsMovement, Vec3F Position, ulong AreaId,
     bool Predicted = false);
-public sealed record OnlineEntry(OnlinePlayer Player, byte[] Save, IReadOnlyList<WorldDelivery> Deliveries);
+public sealed record OnlineEntry(OnlinePlayer Player, byte[] Save, IReadOnlyList<WorldDelivery> Deliveries)
+{
+    public PlayerCreate Appearance => OnlineMovement.BuildPlayerCreate(Player);
+}
 
-public sealed class OnlineGame : IDisposable
+public sealed partial class OnlineGame : IDisposable
 {
     private readonly Dictionary<ulong, OnlinePlayer> online = [];
     private readonly Dictionary<OnlinePlayer, double> disconnectDeadlines = [];
@@ -30,6 +34,7 @@ public sealed class OnlineGame : IDisposable
     private long nextSessionEpoch;
 
     public OnlineCombat Combat { get; }
+    public CharacterDirectory Characters { get; }
     public OnlineQuests Quests { get; }
     public OnlineParties Parties { get; }
     public WorldModules Modules { get; } = new([typeof(IOnlineSkillRules).Assembly, typeof(WorldClock).Assembly]);
@@ -42,12 +47,17 @@ public sealed class OnlineGame : IDisposable
 
     public OnlineGame(OfflineControlPlane storage, SceneSightSync? sight = null, FieldCombatEngine? field = null,
         Func<ushort, byte, SavedScene?>? scenes = null, Func<int, int, IReadOnlyList<string>?>? tables = null,
-        Func<double>? now = null, Func<int, int>? draw = null)
+        Func<double>? now = null, Func<int, int>? draw = null, ItemUseRuntime? itemUse = null,
+        IReadOnlySet<int>? clientSyncAttributeIds = null, GameplayRuntime? gameplay = null)
     {
         this.storage = storage;
         Sight = sight ?? new SceneSightSync();
         this.scenes = scenes;
         this.tables = tables;
+        this.itemUse = itemUse;
+        this.clientSyncAttributeIds = clientSyncAttributeIds;
+        this.gameplay = gameplay;
+        Characters = new(storage);
         this.now = now ?? (() => storage.GameTime);
         Combat = new(field, storage, this.now, draw ?? Random.Shared.Next);
         Combat.ModuleCatalog = Modules;
@@ -115,7 +125,7 @@ public sealed class OnlineGame : IDisposable
         return new(player, save, deliveries);
     }
 
-    public OnlineEntry? Resume(ulong account, ulong character, byte[] save, double sight, byte? selectedLine = null)
+    private OnlineEntry? Resume(ulong account, ulong character, byte[] save, double sight, byte? selectedLine)
     {
         if (!online.TryGetValue(character, out var player) || player.AccountId != account ||
             !OfflineCharacters.IsOwnedSave(save, account, character) || (selectedLine != null && selectedLine != player.GzsIndex))
@@ -132,12 +142,10 @@ public sealed class OnlineGame : IDisposable
         return new(player, snapshot, deliveries);
     }
 
-    public bool Hold(OnlinePlayer player, long epoch, double seconds)
+    private void Hold(OnlinePlayer player, double seconds)
     {
-        if (!Registered(player) || player.SessionEpoch != epoch) return false;
         disconnectDeadlines.TryAdd(player, now() + seconds);
         exitDeadlines.Remove(player);
-        return true;
     }
 
     public IReadOnlyList<WorldDelivery> RequestExit(OnlinePlayer player)
@@ -170,7 +178,7 @@ public sealed class OnlineGame : IDisposable
             storage.UpdateCharacter(current, updated, timing: timingChanged ? timing : null);
     }
 
-    public IReadOnlyList<WorldDelivery> ExpireDisconnected(double time)
+    private IReadOnlyList<WorldDelivery> ExpireDisconnected(double time)
     {
         var deliveries = new List<WorldDelivery>();
         foreach (var (player, expiry) in disconnectDeadlines.ToArray())
@@ -214,7 +222,15 @@ public sealed class OnlineGame : IDisposable
         return deliveries;
     }
 
-    public IReadOnlyList<WorldDelivery> Transfer(OnlinePlayer player, ushort scene, Vec3F point,
+    public IReadOnlyList<WorldDelivery> Transfer(OnlinePlayer player, ushort scene, Vec3F point, double sight)
+    {
+        if (!Registered(player)) return [];
+        var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
+            ?? throw new InvalidDataException("missing owned character");
+        return Transfer(player, scene, point, current.Save, blob => storage.UpdateCharacter(current, blob), sight);
+    }
+
+    private IReadOnlyList<WorldDelivery> Transfer(OnlinePlayer player, ushort scene, Vec3F point,
         byte[] currentSave, Action<byte[]> persist, double sight, byte? targetLine = null)
     {
         byte line = targetLine ?? checked((byte)player.GzsIndex);
@@ -292,7 +308,7 @@ public sealed class OnlineGame : IDisposable
         return deliveries;
     }
 
-    public IReadOnlyList<WorldDelivery> Step(double time, double sight, GameplayRuntime? gameplay = null)
+    private IReadOnlyList<WorldDelivery> StepFrame(double time, double sight)
     {
         long frame = checked((long)Math.Floor(time * 1000 / WorldClock.StepMs));
         if (frame <= lastFrame) return [];
@@ -311,6 +327,7 @@ public sealed class OnlineGame : IDisposable
         if (gameplay != null)
         {
             gameplay.Tick(time);
+            // Resident-script announcements are global. Module notices above may target a scene or line.
             foreach (var notice in gameplay.DrainNotices())
                 foreach (var player in Players)
                     deliveries.Add(new(player, new SceneText(notice.EventId)));

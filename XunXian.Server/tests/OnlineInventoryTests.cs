@@ -1,0 +1,79 @@
+using XunXian.Gateway.Handlers;
+using XunXian.Gateway.Session;
+using XunXian.Gateway.Transport;
+using XunXian.Protocol;
+using XunXian.Runtime.ControlPlane;
+using XunXian.Runtime.Scenes;
+
+namespace Server;
+
+static class OnlineInventoryTests
+{
+    [Test]
+    static void equipment_and_stacks_keep_native_replies_and_scene_range()
+    {
+        var plane = new OfflineControlPlane();
+        var cells = Enumerable.Repeat("", 43).ToArray();
+        cells[2] = "200";
+        cells[5] = "53";
+        cells[34] = "8";
+        cells[42] = "1";
+        IReadOnlyList<string>? Row(int table, int _) => table == EquipmentRuntime.ItemTable ? cells : null;
+        var handlers = new GatewayPacketHandlers(new OnlineGame(plane, tables: Row));
+        using var game = handlers.Game;
+        game.Lines = new([new(1, new(1, 1), "一线"), new(2, new(1, 2), "二线")], 1);
+
+        GatewayPeerSession Enter(int id, float x, byte line = 1)
+        {
+            string account = $"inventory{id}";
+            GatewayCharacters.Seed(plane, account, (ulong)id, x);
+            var peer = new GatewayPeerSession(id)
+            {
+                AccountId = OfflineCharacters.AccountId(account), CharacterId = (ulong)id,
+                HandshakeState = PeerHandshakeState.Established
+            };
+            var save = plane.ReadSave(id.ToString())!;
+            if (id == 1)
+            {
+                save = SavedInventory.Seed(save,
+                [
+                    InventoryUnit.Create(1, 1, 200, 4, 1, false, 0),
+                    InventoryUnit.Create(2, 2, 201, 4, 3, false, 0),
+                    InventoryUnit.Create(2, 3, 202, 4, 4, false, 0),
+                ], new Dictionary<int, int> { [1] = 6, [9] = 20 });
+                plane.WriteSave("1", save);
+            }
+            Check.True(game.Enter(peer.Player, save, 5, line) != null);
+            return peer;
+        }
+
+        var actor = Enter(1, 0);
+        var edge = Enter(2, 5);
+        GatewayPeerSession[] peers = [actor, edge, Enter(3, 5.1f), Enter(4, 0, line: 2)];
+        IReadOnlyList<OutboundDelivery> Send(byte[] message) => handlers.DispatchChannel(actor, 0,
+            NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs, message), peers, 5);
+
+        var bag = game.MoveInventory(actor.Player, 201, 202, 5).Single();
+        Check.Equal(new InventoryRelocate(201, 202), bag.Message);
+        var stacks = SavedInventory.Read(plane.ReadSave("1")!).Units;
+        Check.True(!stacks.ContainsKey(2));
+        Check.Equal((ushort)7, stacks[3].Quantity);
+
+        var equip = Send([0x29, 0x0a, 0xc8, 0, 9, 0, 0, 0, 0]);
+        Check.True(equip.Select(x => x.Target).SequenceEqual(new[] { actor, actor, edge }));
+        Check.True(NativeAppCodecs.EncodeForClient(equip[0].Message, 0, false)
+            .SequenceEqual(new byte[] { 0x71, 0xcc, 3, 0xc8, 0, 8, 7 }));
+        Check.Equal(new EquipmentAppearanceChanged((ushort)actor.AutoId, 0, 53), equip[1].Message);
+        Check.True(SavedInventory.Read(plane.ReadSave("1")!).Units[1].Bound);
+
+        var toggle = Send([0x29, 0x2c, 0, 0, 42, 0, 0, 0, 0]);
+        Check.True(toggle.Select(x => x.Target).SequenceEqual(new[] { actor, actor, edge }));
+        Check.Equal(new PlayerBitFlag(42, true), toggle[0].Message);
+        Check.Equal(equip[1].Message, toggle[1].Message);
+
+        var unequip = game.MoveInventory(actor.Player, 1800, 200, 5);
+        Check.Equal(new InventoryRelocate(1800, 200), unequip[0].Message);
+        Check.Equal((ushort)0, actor.Player.VisibleEquipment[0]);
+        Check.Equal((ushort)200, SavedInventory.Read(plane.ReadSave("1")!).Units[1].Position);
+    }
+}

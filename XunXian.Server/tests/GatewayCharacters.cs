@@ -3,6 +3,8 @@ using XunXian.Persistence;
 using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
+using XunXian.Protocol;
+using XunXian.Runtime.Scenes;
 using System.Text;
 
 namespace Server;
@@ -32,7 +34,7 @@ static class GatewayCharacters
         Seed(plane, "roster", 42);
         Seed(plane, "roster", 43);
         Seed(plane, "other", 44);
-        var handlers = new GatewayPacketHandlers(plane);
+        var handlers = new GatewayPacketHandlers(new OnlineGame(plane));
         using var game = handlers.Game;
         var peer = new GatewayPeerSession(1) { OriginalClient = true };
         void Send(byte[] body) => handlers.DispatchChannel(peer, 0,
@@ -63,7 +65,7 @@ static class GatewayCharacters
     {
         var plane = new OfflineControlPlane();
         Seed(plane, "native-exit", 42);
-        var handlers = new GatewayPacketHandlers(plane);
+        var handlers = new GatewayPacketHandlers(new OnlineGame(plane));
         using var game = handlers.Game;
         game.Lines = new([new(1, new(1, 1), "贪狼")], 1);
         var peer = new GatewayPeerSession(1)
@@ -75,7 +77,7 @@ static class GatewayCharacters
             SelectedCharacterId = 42,
             LoggedIn = true
         };
-        var list = handlers.Lobby.HandleGmsMessage(peer, new ListLines(), [peer], 60).Single();
+        var list = handlers.Dispatch(peer, new ListLines(), [peer], 60).Single();
         byte[] line = NativeAppCodecs.EncodeForClient(list.Message, list.Channel, true);
         byte[] name = CodePagesEncodingProvider.Instance.GetEncoding(936)!.GetBytes("贪狼");
         byte[] expectedLine = [0x70, 0x07, 1, 0, 0, 0, 4, .. name, 0xff, 1, 0, 0, 1, 0];
@@ -91,6 +93,51 @@ static class GatewayCharacters
         Check.True(messages[1].AsSpan().SequenceEqual(new byte[] { 0x70, 0x06, 0x01 }));
         Check.True(!peer.InWorld && peer.SelectedCharacterId == null);
         Check.Equal(11f, (float)SaveDocument.Parse(plane.ReadSave("42")!).Scalar(1)!);
+    }
+
+    [Test]
+    static void original_entry_keeps_transaction_and_filtered_attribute_order_on_takeover()
+    {
+        var plane = new OfflineControlPlane();
+        Seed(plane, "entrant", 42);
+        var handlers = new GatewayPacketHandlers(new OnlineGame(plane, clientSyncAttributeIds: new HashSet<int> { 8, 7 }));
+        using var game = handlers.Game;
+        var first = new GatewayPeerSession(1) { OriginalClient = true };
+        var second = new GatewayPeerSession(2) { OriginalClient = true, RoutedLine = 1 };
+        GatewayPeerSession[] peers = [first, second];
+        IReadOnlyList<OutboundDelivery> Send(GatewayPeerSession peer, ILobbyRequest request) =>
+            handlers.Dispatch(peer, request, peers, 60);
+        IReadOnlyList<OutboundDelivery> Enter(GatewayPeerSession peer)
+        {
+            Send(peer, new GmsLoginRequest("entrant", "", "", [], "", "", false));
+            Check.Equal(new GmsSelectCharReply(0, 42),
+                Send(peer, new GmsSelectCharRequest(42, "")).Single().Message);
+            var verify = (GmsStartVerification)Send(peer, new StartGame()).Single().Message;
+            Check.Equal((byte)2, ((GmsStartResult)Send(peer, new ConfirmStart(verify.TransactionId))
+                .Single().Message).ResultCode);
+            Check.True(!peer.InWorld);
+            Check.Equal(new GmsSelectLineResult(true), Send(peer, new SelectLine(1)).Single().Message);
+            var entered = Send(peer, new ConfirmStart(verify.TransactionId));
+            Check.True(entered.Take(7).Select(d => d.Message.GetType()).SequenceEqual(new[]
+            {
+                typeof(WorldLoad), typeof(PlayerAttribute), typeof(PlayerAttribute), typeof(SceneInit),
+                typeof(PlayerCreate), typeof(CharacterCreateFollowup), typeof(GmsStartResult)
+            }));
+            Check.Equal(new PlayerAttribute(7, 1000), entered[1].Message);
+            Check.Equal(new PlayerAttribute(8, 500), entered[2].Message);
+            Check.True(peer.PendingStartTransactionId == 0);
+            return entered;
+        }
+
+        Enter(first);
+        first.Player.MoveTo(new(12, 0, 35), 1);
+        int actor = first.AutoId;
+        var resumed = Enter(second);
+        Check.True(first.Replaced && !first.InWorld && second.InWorld);
+        Check.True(ReferenceEquals(first.Player, second.Player));
+        Check.Equal(actor, second.AutoId);
+        Check.Equal(12f, second.Position.X);
+        Check.Equal(0, resumed.Count(d => d.Target == first));
     }
 
     [Test]

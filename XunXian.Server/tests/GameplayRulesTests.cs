@@ -112,6 +112,6 @@ static class GameplayRulesTests
         foreach (int template in expected.Select(spawn => spawn.Item1).Distinct().Take(5))
             Check.True(old.Roll(template).SequenceEqual(next.Roll(template)));
         using var app = new GatewayApplication(GatewayRunner.ParseOptions(["--world-pack", destination]));
-        Check.True(app.Server.Handlers.Combat.World.Npcs.Count > 0);
+        Check.True(app.Game.Combat.World.Npcs.Count > 0);
     }
 }
