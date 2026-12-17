@@ -28,6 +28,7 @@ public sealed class GatewayApplication : IDisposable
     private WorldResources? resources;
     private ResidentSceneService? service;
     private OnlineScenes? scenes;
+    private readonly OfflineControlPlane? controlPlane;
     public NativeGatewayServer Server { get; }
     public OnlineGame Game { get; }
 
@@ -56,7 +57,8 @@ public sealed class GatewayApplication : IDisposable
                 items = new ItemUseRuntime(snapshot, 1);
             }
             scenes = new(opts.SaveDir, (ushort)Math.Clamp(opts.SightRadius, 1, 65535), service);
-            Game = CreateGame(opts, scenes, items, catalog, gameplay);
+            controlPlane = CreateControlPlane(opts);
+            Game = CreateGame(opts, controlPlane, scenes, items, catalog, gameplay);
             Server = new NativeGatewayServer(Game);
             foreach (string module in opts.Modules ?? []) Game.Modules.Stage(module);
             Game.Combat.SkillModule = opts.SkillModule;
@@ -87,7 +89,18 @@ public sealed class GatewayApplication : IDisposable
         }
     }
 
-    private static OnlineGame CreateGame(GatewayOptions opts, OnlineScenes scenes,
+    private static OfflineControlPlane CreateControlPlane(GatewayOptions opts)
+    {
+        var database = opts.CharacterDatabase == null ? null : new SqliteCharacterStore(opts.CharacterDatabase);
+        try { return new OfflineControlPlane(opts.SaveDir, database); }
+        catch
+        {
+            database?.Dispose();
+            throw;
+        }
+    }
+
+    private static OnlineGame CreateGame(GatewayOptions opts, OfflineControlPlane controlPlane, OnlineScenes scenes,
         ItemUseRuntime? itemUseRuntime, ResourceCatalog? dpkCatalog, GameplayRuntime? gameplay)
     {
         if (dpkCatalog == null && (opts.SceneRoot != null || opts.SceneNavigationPath != null))
@@ -109,8 +122,7 @@ public sealed class GatewayApplication : IDisposable
                 dpkTables.Table(tableId).ByKey.TryGetValue(rowKey, out var r) ? r.Cells : null;
         }
 
-        var database = opts.CharacterDatabase == null ? null : new SqliteCharacterStore(opts.CharacterDatabase);
-        var game = new OnlineGame(new OfflineControlPlane(opts.SaveDir, database),
+        var game = new OnlineGame(controlPlane,
             scenes: scenes.Resolve,
             clientSyncAttributeIds: syncAttributeIds,
             tables: tableRowLookup,
@@ -160,9 +172,16 @@ public sealed class GatewayApplication : IDisposable
 
     public void Dispose()
     {
-        Game?.Dispose();
-        scenes?.Dispose();
-        service?.Dispose();
-        resources?.Dispose();
+        try
+        {
+            try { Game?.Dispose(); }
+            finally { controlPlane?.Dispose(); }
+        }
+        finally
+        {
+            scenes?.Dispose();
+            service?.Dispose();
+            resources?.Dispose();
+        }
     }
 }

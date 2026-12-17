@@ -41,7 +41,8 @@ static class SqliteCharacterTests
         var root = Directory.CreateTempSubdirectory("xx-wal-directory-");
         try
         {
-            var plane = new OfflineControlPlane(database: new SqliteCharacterStore(Path.Combine(root.FullName, "test.sqlite")));
+            using var store = new SqliteCharacterStore(Path.Combine(root.FullName, "test.sqlite"));
+            using var plane = new OfflineControlPlane(database: store);
             GatewayCharacters.Seed(plane, "roster", 93);
             GatewayCharacters.Seed(plane, "other", 94);
             GatewayCharacters.Seed(plane, "roster", 91);
@@ -64,7 +65,7 @@ static class SqliteCharacterTests
         {
             string db = Path.Combine(root.FullName, "source.sqlite");
             string destination = Path.Combine(root.FullName, "backups");
-            var store = new SqliteCharacterStore(db);
+            using var store = new SqliteCharacterStore(db);
             store.Checkpoint(400);
             using var stop = new CancellationTokenSource();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
@@ -79,7 +80,7 @@ static class SqliteCharacterTests
                 try { await scheduled; }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             }
-            var restored = new SqliteCharacterStore(Directory.EnumerateFiles(destination, "*.sqlite").First());
+            using var restored = new SqliteCharacterStore(Directory.EnumerateFiles(destination, "*.sqlite").First());
             Check.Equal(400L, restored.GameTick());
             Check.True(!Directory.EnumerateFiles(destination, "*.tmp").Any());
         }
@@ -94,8 +95,8 @@ static class SqliteCharacterTests
         {
             var path = Path.Combine(root.FullName, "timed.sqlite");
             ulong account = OfflineCharacters.AccountId("timed");
-            var store = new SqliteCharacterStore(path);
-            var saves = new OfflineControlPlane(database: store);
+            using var store = new SqliteCharacterStore(path);
+            using var saves = new OfflineControlPlane(database: store);
             GatewayCharacters.Seed(saves, "timed", 92);
             GatewayCharacters.Learn(saves, 92, 4028);
             OnlinePlayer Enter(OnlineGame game, OfflineControlPlane plane)
@@ -114,7 +115,8 @@ static class SqliteCharacterTests
                 Check.Equal((ushort)6002, store.Read(92)!.Timing!.Buffs.Single().Group);
                 Check.Equal(4028, store.Read(92)!.Timing!.Cooldowns.Single().Group);
             }
-            var reopened = new OfflineControlPlane(database: new SqliteCharacterStore(path));
+            using var reopenedStore = new SqliteCharacterStore(path);
+            using var reopened = new OfflineControlPlane(database: reopenedStore);
             using var restored = new OnlineGame(reopened);
             var resumed = Enter(restored, reopened);
             Check.Equal((ushort)6002, resumed.ActiveStates.Values.Single().Group);
@@ -130,8 +132,8 @@ static class SqliteCharacterTests
         try
         {
             var dbPath = Path.Combine(root.FullName, "test.sqlite");
-            var store = new SqliteCharacterStore(dbPath);
-            var saves = new OfflineControlPlane();
+            using var store = new SqliteCharacterStore(dbPath);
+            using var saves = new OfflineControlPlane();
             GatewayCharacters.Seed(saves, "sqlite", 93);
             byte[] initial = saves.ReadSave("93")!;
             ulong owner = OfflineCharacters.AccountId("sqlite");
@@ -153,7 +155,7 @@ static class SqliteCharacterTests
             Check.Equal(new CharacterReceipt(2, false), store.Commit(operation));
 
             // Simulate a commit whose response was lost before the process restarted.
-            var secondWriter = new SqliteCharacterStore(dbPath);
+            using var secondWriter = new SqliteCharacterStore(dbPath);
             Check.Equal(new CharacterReceipt(2, true), secondWriter.Commit(operation));
             Check.Equal(500, SaveDocument.Parse(secondWriter.Read(93)!.Save).Cells(10)[35]);
             try
@@ -175,13 +177,13 @@ static class SqliteCharacterTests
             var newline = Environment.NewLine;
             Check.Equal((0, $"SQLite backup complete{newline}", ""), RunCharacterStore("backup", dbPath, backup));
             Check.Equal((1, "", $"backup destination already exists{newline}"), RunCharacterStore("backup", dbPath, backup));
-            var restored = new SqliteCharacterStore(backup);
+            using var restored = new SqliteCharacterStore(backup);
             var snapshot = restored.Read(93)!;
             Check.True(snapshot.Save.SequenceEqual(grant));
             Check.Equal(new CharacterResidence(1, 500), snapshot.Residence);
             Check.Equal(80L, restored.GameTick());
             Check.Equal(new CharacterReceipt(2, true), restored.Commit(operation));
-            var recoveredClock = new OfflineControlPlane(database: restored);
+            using var recoveredClock = new OfflineControlPlane(database: restored);
             Check.True(recoveredClock.GameTime >= .080 && recoveredClock.GameTime < 1.080);
 
             string export = Path.Combine(root.FullName, "export.v11.bin");
@@ -197,7 +199,8 @@ static class SqliteCharacterTests
             var importId = Guid.NewGuid().ToString();
             Check.Equal((0, $"character=93 revision=1 replayed=False{newline}", ""), RunCharacterStore("import-v11", imported, export, importId));
             Check.Equal((0, $"character=93 revision=1 replayed=True{newline}", ""), RunCharacterStore("import-v11", imported, export, importId));
-            Check.True(grant.SequenceEqual(new SqliteCharacterStore(imported).Read(93)!.Save));
+            using var importedStore = new SqliteCharacterStore(imported);
+            Check.True(grant.SequenceEqual(importedStore.Read(93)!.Save));
         }
         finally { root.Delete(true); }
     }
@@ -230,7 +233,9 @@ static class SqliteCharacterTests
             var options = GatewayRunner.ParseOptions(["--character-db", path, "--port", "0"]);
             using (var app = new GatewayApplication(options))
             {
-                GatewayCharacters.Seed(new OfflineControlPlane(null, new SqliteCharacterStore(path)), "walplayer", 94);
+                using (var seedStore = new SqliteCharacterStore(path))
+                using (var seedPlane = new OfflineControlPlane(database: seedStore))
+                    GatewayCharacters.Seed(seedPlane, "walplayer", 94);
                 await using var host = new NativeGatewayHost(app.Server);
                 host.Start();
                 await using var client = new NativeGatewayClient("127.0.0.1", host.BoundPort);

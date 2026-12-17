@@ -167,7 +167,7 @@ public static class ControlPlaneCodec
     }
 }
 
-public sealed class OfflineControlPlane
+public sealed class OfflineControlPlane : IDisposable
 {
     public sealed class ClsRouteEntry
     {
@@ -190,6 +190,7 @@ public sealed class OfflineControlPlane
 
     private readonly string? saveDir;
     private readonly SqliteCharacterStore? database;
+    private readonly CharacterWriteQueue? writeQueue;
     private readonly long clockOriginMs = Environment.TickCount64;
     private readonly long checkpointMs;
     private readonly Dictionary<int, ClsRouteEntry> clsRoutes = [];
@@ -198,6 +199,7 @@ public sealed class OfflineControlPlane
     private readonly Dictionary<string, byte[]> memorySaves = new(StringComparer.Ordinal);
     private readonly Dictionary<int, int> sceneToGzs = [];
     private uint nextCorrId = 100;
+    private bool disposed;
 
     public string? SaveDir => saveDir;
     public bool UsesDatabase => database != null;
@@ -220,6 +222,7 @@ public sealed class OfflineControlPlane
         this.saveDir = saveDir;
         this.database = database;
         checkpointMs = database?.GameTick() ?? 0;
+        if (database != null) writeQueue = new CharacterWriteQueue(database);
         if (this.saveDir != null)
         {
             Directory.CreateDirectory(this.saveDir);
@@ -271,6 +274,7 @@ public sealed class OfflineControlPlane
         if (database != null)
         {
             ulong id = ulong.Parse(onlyId);
+            writeQueue?.WaitForIdle(id);
             var snapshot = database.Read(id);
             ulong account = SaveDocument.Parse(blob).Scalar(5) is ulong owner ? owner
                 : throw new InvalidDataException("missing save owner");
@@ -296,7 +300,12 @@ public sealed class OfflineControlPlane
 
     public byte[]? ReadSave(string onlyId)
     {
-        if (database != null) return ulong.TryParse(onlyId, out var id) ? database.Read(id)?.Save : null;
+        if (database != null)
+        {
+            if (!ulong.TryParse(onlyId, out var id)) return null;
+            writeQueue?.WaitForIdle(id);
+            return database.Read(id)?.Save;
+        }
         if (saveDir != null)
         {
             var target = Path.Combine(saveDir, $"{onlyId}.v11.bin");
@@ -308,14 +317,21 @@ public sealed class OfflineControlPlane
     public CharacterSnapshot? ReadCharacter(ulong account, ulong id)
     {
         if (database != null)
+        {
+            writeQueue?.WaitForIdle(id);
             return database.Read(id) is { } snapshot && snapshot.Account == account ? snapshot : null;
+        }
         var blob = new OfflineCharacters(this).Read(account, id);
         return blob == null ? null : new(id, account, 0, blob);
     }
 
     public void CreateCharacter(ulong account, ulong id, byte[] blob)
     {
-        if (database != null) database.Commit(new(id, account, 0, Guid.NewGuid(), blob, GameTick: TimeTick()));
+        if (database != null)
+        {
+            writeQueue?.WaitForIdle(id);
+            database.Commit(new(id, account, 0, Guid.NewGuid(), blob, GameTick: TimeTick()));
+        }
         else WriteSave(id.ToString(), blob);
     }
 
@@ -323,7 +339,10 @@ public sealed class OfflineControlPlane
         CharacterTiming? timing = null)
     {
         if (database != null)
+        {
+            writeQueue?.WaitForIdle(expected.Id);
             database.Commit(new(expected.Id, expected.Account, expected.Revision, Guid.NewGuid(), blob, residence, TimeTick(), timing));
+        }
         else
         {
             var current = ReadSave(expected.Id.ToString());
@@ -335,6 +354,31 @@ public sealed class OfflineControlPlane
 
     private long TimeTick() => (long)(GameTime * 1000);
     public void CheckpointTime() => database?.Checkpoint(TimeTick());
+
+    public void EnqueueCheckpoint(ulong account, ulong id, int scene, int line, float x, float y, float z,
+        CharacterTiming? timing, long? gameTick = null)
+    {
+        writeQueue?.Enqueue(new(id, account, scene, line, x, y, z, timing, gameTick ?? TimeTick()));
+    }
+
+    public void EnqueueClock(long? gameTick = null)
+    {
+        writeQueue?.EnqueueClock(gameTick ?? TimeTick());
+    }
+
+    public void InvalidateCheckpoint(ulong id) => writeQueue?.Invalidate(id);
+
+    public ulong[] DrainFailedCheckpoints() => writeQueue?.DrainFailed() ?? [];
+
+    public void FlushPersistence() => writeQueue?.Flush();
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        writeQueue?.Dispose();
+        database?.Dispose();
+    }
 
     public string DispatchGms(int clientId, ReadOnlySpan<byte> appPacket, long ownerGeneration = 1)
     {

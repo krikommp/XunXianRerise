@@ -12,19 +12,41 @@ public sealed record CharacterSnapshot(ulong Id, ulong Account, long Revision, b
 public sealed record CharacterWrite(ulong Id, ulong Account, long ExpectedRevision, Guid OperationId, byte[] Save,
     CharacterResidence? Residence = null, long? GameTick = null, CharacterTiming? Timing = null);
 public sealed record CharacterReceipt(long Revision, bool Replayed);
+public sealed record CharacterCheckpoint(
+    ulong Id, ulong Account, int Scene, int Line,
+    float X, float Y, float Z,
+    CharacterTiming? Timing, long GameTick);
+public sealed record CheckpointFailure(ulong Id, string Reason);
+public sealed record CheckpointBatchResult(
+    IReadOnlyList<ulong> Committed,
+    IReadOnlyList<CheckpointFailure> Failed);
 public sealed class CharacterConflictException(string message) : IOException(message);
 
-public sealed class SqliteCharacterStore
+public sealed class SqliteCharacterStore : IDisposable
 {
     private readonly string path;
+    private readonly Lock gate = new();
+    private SqliteDatabase? connection;
+    private bool disposed;
 
     public SqliteCharacterStore(string path)
     {
         this.path = Path.GetFullPath(path);
-        using var db = Open();
-        using (var wal = db.Prepare("PRAGMA journal_mode=WAL"))
-            if (!wal.Step() || !wal.Text(0).Equals("wal", StringComparison.OrdinalIgnoreCase))
-                throw new IOException("SQLite did not enable WAL");
+        var db = OpenFresh();
+        try
+        {
+            Initialize(db);
+            connection = db;
+        }
+        catch
+        {
+            db.Dispose();
+            throw;
+        }
+    }
+
+    private static void Initialize(SqliteDatabase db)
+    {
         db.Execute("""
             CREATE TABLE IF NOT EXISTS character_state (
                 id TEXT PRIMARY KEY, account TEXT NOT NULL, slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 4),
@@ -52,11 +74,14 @@ public sealed class SqliteCharacterStore
             """);
     }
 
-    private SqliteDatabase Open()
+    private SqliteDatabase OpenFresh()
     {
         var db = new SqliteDatabase(path);
         try
         {
+            using (var wal = db.Prepare("PRAGMA journal_mode=WAL"))
+                if (!wal.Step() || !wal.Text(0).Equals("wal", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("SQLite did not enable WAL");
             db.Execute("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL");
             return db;
         }
@@ -67,10 +92,27 @@ public sealed class SqliteCharacterStore
         }
     }
 
+    private SqliteDatabase Connection()
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        return connection ??= OpenFresh();
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            disposed = true;
+            try { connection?.Dispose(); }
+            finally { connection = null; }
+        }
+    }
+
     public CharacterSnapshot? Read(ulong id)
     {
-        using var db = Open();
-        return Read(db, id);
+        lock (gate)
+            return Read(Connection(), id);
     }
 
     private static CharacterSnapshot? Read(SqliteDatabase db, ulong id)
@@ -116,13 +158,15 @@ public sealed class SqliteCharacterStore
 
     public ulong[] Characters(ulong? account = null)
     {
-        using var db = Open();
-        using var query = db.Prepare(account == null
-            ? "SELECT id FROM character_state ORDER BY id" : "SELECT id FROM character_state WHERE account=?1 ORDER BY slot");
-        if (account != null) query.Bind(1, account.Value.ToString());
-        List<ulong> ids = [];
-        while (query.Step()) ids.Add(ulong.Parse(query.Text(0)));
-        return ids.ToArray();
+        lock (gate)
+        {
+            using var query = Connection().Prepare(account == null
+                ? "SELECT id FROM character_state ORDER BY id" : "SELECT id FROM character_state WHERE account=?1 ORDER BY slot");
+            if (account != null) query.Bind(1, account.Value.ToString());
+            List<ulong> ids = [];
+            while (query.Step()) ids.Add(ulong.Parse(query.Text(0)));
+            return ids.ToArray();
+        }
     }
 
     public CharacterReceipt Commit(CharacterWrite write) => Commit(write, null);
@@ -137,7 +181,13 @@ public sealed class SqliteCharacterStore
             throw new InvalidDataException("character save identity mismatch");
         var location = SavedLocation.Read(document);
         byte[] digest = Digest(write);
-        using var db = Open();
+        lock (gate)
+            return Commit(Connection(), write, beforeCommit, location, digest);
+    }
+
+    private static CharacterReceipt Commit(SqliteDatabase db, CharacterWrite write, Action? beforeCommit,
+        V11Location location, byte[] digest)
+    {
         db.Execute("BEGIN IMMEDIATE");
         try
         {
@@ -172,6 +222,87 @@ public sealed class SqliteCharacterStore
             try { db.Execute("ROLLBACK"); }
             catch (IOException) { }
             throw;
+        }
+    }
+
+    public CheckpointBatchResult CommitCheckpoints(IReadOnlyList<CharacterCheckpoint> items, long? clockTick) =>
+        CommitCheckpoints(items, clockTick, null);
+
+    internal CheckpointBatchResult CommitCheckpoints(IReadOnlyList<CharacterCheckpoint> items, long? clockTick,
+        Action<ulong>? beforeItem)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        if (items.Count == 0 && clockTick == null) return new([], []);
+
+        lock (gate)
+        {
+            var db = Connection();
+            List<ulong> committed = [];
+            List<CheckpointFailure> failed = [];
+            db.Execute("BEGIN IMMEDIATE");
+            try
+            {
+                foreach (var item in items)
+                {
+                    db.Execute("SAVEPOINT cp");
+                    try
+                    {
+                        if (item.Id == 0 || item.Account == 0 || item.GameTick < 0 ||
+                            item.Scene is < 0 or > ushort.MaxValue || item.Line is < 0 or > byte.MaxValue)
+                            throw new ArgumentException("invalid character checkpoint");
+                        var previous = Read(db, item.Id) ?? throw new InvalidDataException("missing character");
+                        if (previous.Account != item.Account)
+                            throw new CharacterConflictException("character owner changed");
+                        if (item.GameTick < previous.GameTick)
+                        {
+                            db.Execute("RELEASE SAVEPOINT cp");
+                            continue;
+                        }
+
+                        var stored = SavedLocation.Read(SaveDocument.Parse(previous.Save));
+                        bool locationChanged = stored.Scene != item.Scene || stored.Line != item.Line ||
+                            Bits(stored.X) != Bits(item.X) || Bits(stored.Y) != Bits(item.Y) || Bits(stored.Z) != Bits(item.Z);
+                        bool timingChanged = item.Timing != null && (previous.Timing == null ||
+                            !item.Timing.Buffs.SequenceEqual(previous.Timing.Buffs) ||
+                            !item.Timing.Cooldowns.SequenceEqual(previous.Timing.Cooldowns));
+                        if (!locationChanged && !timingChanged)
+                        {
+                            db.Execute("RELEASE SAVEPOINT cp");
+                            continue;
+                        }
+
+                        beforeItem?.Invoke(item.Id);
+                        byte[] blob = locationChanged
+                            ? SavedLocation.RelocatePlayerSave(previous.Save, item.Scene, item.Line, [item.X, item.Y, item.Z])
+                            : previous.Save;
+                        long revision = checked(previous.Revision + 1);
+                        var write = new CharacterWrite(item.Id, item.Account, previous.Revision, Guid.Empty, blob,
+                            previous.Residence, item.GameTick, timingChanged ? item.Timing : null);
+                        var location = new V11Location(checked((ushort)item.Scene), checked((byte)item.Line), item.X, item.Y, item.Z);
+                        WriteState(db, write, previous, revision, 0, location);
+                        if (timingChanged) WriteTiming(db, item.Id, item.Timing!);
+                        WriteClock(db, item.GameTick);
+                        db.Execute("RELEASE SAVEPOINT cp");
+                        committed.Add(item.Id);
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or FormatException)
+                    {
+                        try { db.Execute("ROLLBACK TO SAVEPOINT cp; RELEASE SAVEPOINT cp"); }
+                        catch (IOException) { }
+                        failed.Add(new(item.Id, ex.Message));
+                    }
+                }
+
+                if (clockTick is long tick && tick >= 0) WriteClock(db, tick);
+                db.Execute("COMMIT");
+            }
+            catch
+            {
+                try { db.Execute("ROLLBACK"); }
+                catch (IOException) { }
+                throw;
+            }
+            return new(committed, failed);
         }
     }
 
@@ -284,15 +415,17 @@ public sealed class SqliteCharacterStore
 
     public long GameTick()
     {
-        using var db = Open();
-        using var select = db.Prepare("SELECT tick FROM game_clock WHERE singleton=1");
-        return select.Step() ? select.Integer(0) : 0;
+        lock (gate)
+        {
+            using var select = Connection().Prepare("SELECT tick FROM game_clock WHERE singleton=1");
+            return select.Step() ? select.Integer(0) : 0;
+        }
     }
 
     public void Checkpoint(long tick)
     {
-        using var db = Open();
-        WriteClock(db, tick);
+        lock (gate)
+            WriteClock(Connection(), tick);
     }
 
     private static void WriteClock(SqliteDatabase db, long tick)
@@ -310,7 +443,7 @@ public sealed class SqliteCharacterStore
         try
         {
             using (new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
-            using (var source = Open())
+            using (var source = OpenFresh())
             using (var target = new SqliteDatabase(temporary))
                 source.BackupTo(target);
             File.Move(temporary, destination);

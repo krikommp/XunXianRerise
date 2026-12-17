@@ -89,7 +89,15 @@ public sealed partial class OnlineGame
         lock (SyncRoot)
         {
             ExpireDisconnected(double.PositiveInfinity);
-            storage.CheckpointTime();
+            if (storage.UsesDatabase)
+            {
+                double time = now();
+                EnqueueAllOnlineCheckpoints(time);
+                storage.EnqueueClock(ToTick(time));
+            }
         }
+        // Drain outside SyncRoot to preserve strict lock ordering (SyncRoot -> QueueLock -> StoreLock).
+        storage.FlushPersistence();
+        storage.CheckpointTime();
     }
 }

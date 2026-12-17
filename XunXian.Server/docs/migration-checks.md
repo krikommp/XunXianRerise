@@ -1,5 +1,13 @@
 # Python 服务端迁移验收
 
+## 2026-12-17 持久化与 40ms 主循环解耦（Batch 4）
+
+`SqliteCharacterStore` 实现 `IDisposable`，由内部锁保护复用单条 SQLite 连接（保留 WAL、`foreign_keys=ON` 与 `synchronous=FULL`）；`BackupTo` 继续使用独立源连接，CLI 与定时备份入口补齐 `using` 释放。新增 `CommitCheckpoints` 单事务批量提交，校验场景与线路范围，按角色使用 `SAVEPOINT` 隔离可恢复失败，并基于库内最新已提交行叠加位置与 `Timing`，跳过陈旧和未变更检查点。
+
+`OfflineControlPlane` 实现 `IDisposable` 并新增后台单写者合并队列 `CharacterWriteQueue`（锁顺序单向 `SyncRoot → QueueLock → StoreLock`），在即时读写入口前加 `WaitForIdle` 屏障，并支持通过 `DrainFailedCheckpoints` 将失败角色安全回报主循环标脏重试。`OnlineGame.StepFrame` 改用内存 `SavedCursor` 跳过挂机玩家并错峰异步入队检查点与时钟；进退场、传送与 `SaveSession` 同步失效旧检查点。`Shutdown()` 补齐仍在线玩家的最终检查点并在 `SyncRoot` 锁外排空，`GatewayApplication` 持有并释放其创建的 `OfflineControlPlane`。不改 SQLite 表结构与 v11 字节格式，也不改即时业务方法的同步签名。
+
+Release 构建 0 警告、0 错误；按 SHA-256 清单核验本地离线资源包后，全量回归 369 项通过、0 失败、0 跳过（含 `SqliteCharacterTests` 句柄释放改造及新增 7 项 `AsyncPersistenceTests`）。此批无需 Python，未重跑原版客户端，也未做多人高并发压测；原版客户端联调沿用下列待办。
+
 ## 2026-12-17 整理协议目录与编解码边界（Batch 3B）
 
 Protocol 按请求和出站消息分目录，再按业务域组织；仅引用 Core。通知编码迁回 Gateway，应用层请求解码及出站编码仍在 Gateway，原契约声明、编解码方法及 140 字节物品格式均未改动。传输层帧类型留在 Gateway。

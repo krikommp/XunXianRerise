@@ -21,7 +21,11 @@ public sealed record OnlineEntry(OnlinePlayer Player, byte[] Save, IReadOnlyList
 
 public sealed partial class OnlineGame : IDisposable
 {
+    private sealed record SavedCursor(int SceneId, int Line, int XBits, int YBits, int ZBits,
+        CharacterTiming? Timing, double NextDueTime);
+
     private readonly Dictionary<ulong, OnlinePlayer> online = [];
+    private readonly Dictionary<ulong, SavedCursor> savedCursors = [];
     private readonly Dictionary<OnlinePlayer, double> disconnectDeadlines = [];
     private readonly Dictionary<OnlinePlayer, double> exitDeadlines = [];
     private readonly Dictionary<ulong, (byte HomeLine, ulong? Guild)> residence = [];
@@ -45,6 +49,10 @@ public sealed partial class OnlineGame : IDisposable
     public IReadOnlyCollection<OnlinePlayer> Players => online.Values;
     public double Time => now();
     public double CombatExitSeconds { get; set; } = 60;
+    public double CheckpointIntervalSeconds { get; set; } = 1.0;
+    public int MaxCheckpointsPerTick { get; set; } = 32;
+
+    public void FlushPersistence() => storage.FlushPersistence();
 
     public OnlineGame(OfflineControlPlane storage, SceneSightSync? sight = null, FieldCombatEngine? field = null,
         Func<ushort, byte, SavedScene?>? scenes = null, Func<int, int, IReadOnlyList<string>?>? tables = null,
@@ -77,6 +85,7 @@ public sealed partial class OnlineGame : IDisposable
         if (online.ContainsKey(player.CharacterId) || Players.Any(onlinePlayer => onlinePlayer.AccountId == player.AccountId) ||
             !OfflineCharacters.IsOwnedSave(save, player.AccountId, player.CharacterId))
             return null;
+        storage.InvalidateCheckpoint(player.CharacterId);
         var expected = storage.ReadCharacter(player.AccountId, player.CharacterId);
         if (expected == null || !expected.Save.SequenceEqual(save)) return null;
         player.Restore(save, tables);
@@ -84,6 +93,7 @@ public sealed partial class OnlineGame : IDisposable
         byte line = selectedLine ?? storedLine;
         if (!MaySelect(line, checked((ushort)player.SceneId), storedLine)) return null;
         player.GzsIndex = line;
+        var storedPosition = player.Position;
         if (line != storedLine) save = player.LocatedSave(save);
         var world = Combat.World;
         if (world.Maps is { } maps && !maps.Available(player.SceneId)) return null;
@@ -117,7 +127,18 @@ public sealed partial class OnlineGame : IDisposable
         player.SessionEpoch = checked(++nextSessionEpoch);
         player.InWorld = true;
         online.Add(player.CharacterId, player);
-        if (expected.Timing != null) Combat.RestoreTiming(player, expected.Timing, now());
+        double time = now();
+        if (expected.Timing != null) Combat.RestoreTiming(player, expected.Timing, time);
+        if (storage.UsesDatabase)
+        {
+            var cursor = CreateCursor(player, expected.Timing, InitialCheckpointDue(player.CharacterId, time));
+            savedCursors[player.CharacterId] = line != storedLine ? cursor : cursor with
+            {
+                XBits = FloatBits(storedPosition.X),
+                YBits = FloatBits(storedPosition.Y),
+                ZBits = FloatBits(storedPosition.Z)
+            };
+        }
         residence.TryAdd(player.CharacterId, (expected.Residence?.HomeLine ?? storedLine, expected.Residence?.Guild));
 
         var deliveries = new List<WorldDelivery>();
@@ -169,14 +190,16 @@ public sealed partial class OnlineGame : IDisposable
     public void SaveSession(OnlinePlayer player)
     {
         if (!Registered(player)) return;
+        InvalidateCursor(player);
         var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
             ?? throw new InvalidDataException("missing owned character on leave");
         var updated = player.LocatedSave(current.Save);
-        var timing = storage.UsesDatabase ? Combat.TimingFor(player, now()) : null;
-        bool timingChanged = timing != null && (current.Timing == null ||
-            !timing.Buffs.SequenceEqual(current.Timing.Buffs) || !timing.Cooldowns.SequenceEqual(current.Timing.Cooldowns));
+        double time = now();
+        var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
+        bool timingChanged = timing != null && !SameTiming(current.Timing, timing);
         if (timingChanged || !updated.SequenceEqual(current.Save))
             storage.UpdateCharacter(current, updated, timing: timingChanged ? timing : null);
+        if (storage.UsesDatabase) SyncCursor(player, timing, time);
     }
 
     private IReadOnlyList<WorldDelivery> ExpireDisconnected(double time)
@@ -200,6 +223,7 @@ public sealed partial class OnlineGame : IDisposable
     public IReadOnlyList<WorldDelivery> Leave(OnlinePlayer player)
     {
         if (!Registered(player)) return [];
+        InvalidateCursor(player);
         var deliveries = new List<WorldDelivery>();
         movement.RemoveFromSight(player, Players, deliveries);
         Combat.World.ClearSummons(player);
@@ -226,13 +250,18 @@ public sealed partial class OnlineGame : IDisposable
     public IReadOnlyList<WorldDelivery> Transfer(OnlinePlayer player, ushort scene, Vec3F point, double sight)
     {
         if (!Registered(player)) return [];
+        InvalidateCursor(player);
         var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
             ?? throw new InvalidDataException("missing owned character");
-        return Transfer(player, scene, point, current.Save, blob => storage.UpdateCharacter(current, blob), sight);
+        double time = now();
+        var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
+        return Transfer(player, scene, point, current.Save,
+            blob => storage.UpdateCharacter(current, blob, timing: timing), sight, timing, time);
     }
 
     private IReadOnlyList<WorldDelivery> Transfer(OnlinePlayer player, ushort scene, Vec3F point,
-        byte[] currentSave, Action<byte[]> persist, double sight, byte? targetLine = null)
+        byte[] currentSave, Action<byte[]> persist, double sight, CharacterTiming? timing, double time,
+        byte? targetLine = null)
     {
         byte line = targetLine ?? checked((byte)player.GzsIndex);
         if (!Registered(player) || !MaySelect(line, scene, checked((byte)player.GzsIndex)) ||
@@ -255,6 +284,7 @@ public sealed partial class OnlineGame : IDisposable
             Combat.World.Release(actor);
             throw;
         }
+        if (storage.UsesDatabase) SyncCursor(player, timing, time);
         var deliveries = new List<WorldDelivery>();
         movement.RemoveFromSight(player, Players, deliveries);
         Combat.World.ClearSummons(player);
@@ -285,9 +315,13 @@ public sealed partial class OnlineGame : IDisposable
             (guild != null && (guild == 0 || line == null || Home(player) != line))) return false;
         if (storage.UsesDatabase)
         {
+            InvalidateCursor(player);
             var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
                 ?? throw new InvalidDataException("missing owned character");
-            storage.UpdateCharacter(current, player.LocatedSave(current.Save), new(binding.HomeLine, guild));
+            double time = now();
+            var timing = Combat.TimingFor(player, time);
+            storage.UpdateCharacter(current, player.LocatedSave(current.Save), new(binding.HomeLine, guild), timing: timing);
+            SyncCursor(player, timing, time);
         }
         residence[player.CharacterId] = (binding.HomeLine, guild);
         return true;
@@ -300,13 +334,68 @@ public sealed partial class OnlineGame : IDisposable
             Vec3F.DistanceXZ(player.Position, rule.Entrance) > rule.Radius ||
             !residence.TryGetValue(player.CharacterId, out var binding) || (changeHome && binding.Guild != null))
             return [];
+        InvalidateCursor(player);
         var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
             ?? throw new InvalidDataException("missing owned character");
+        double time = now();
+        var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
         var deliveries = Transfer(player, rule.TargetMap, rule.Landing, current.Save,
-            updated => storage.UpdateCharacter(current, updated, changeHome ? new(rule.TargetLine, null) : new(binding.HomeLine, binding.Guild)),
-            sight, rule.TargetLine);
+            updated => storage.UpdateCharacter(current, updated,
+                changeHome ? new(rule.TargetLine, null) : new(binding.HomeLine, binding.Guild), timing: timing),
+            sight, timing, time, rule.TargetLine);
         if (changeHome && deliveries.Count != 0) residence[player.CharacterId] = (rule.TargetLine, null);
         return deliveries;
+    }
+
+    private static int FloatBits(float value) => BitConverter.SingleToInt32Bits(value);
+
+    private static long ToTick(double time) => (long)(time * 1000);
+
+    private static bool SameTiming(CharacterTiming? a, CharacterTiming? b) =>
+        a == null ? b == null : b != null && a.Buffs.SequenceEqual(b.Buffs) && a.Cooldowns.SequenceEqual(b.Cooldowns);
+
+    private SavedCursor CreateCursor(OnlinePlayer player, CharacterTiming? timing, double nextDue) =>
+        new(player.SceneId, player.GzsIndex, FloatBits(player.Position.X), FloatBits(player.Position.Y),
+            FloatBits(player.Position.Z), timing, nextDue);
+
+    private double InitialCheckpointDue(ulong characterId, double time) =>
+        time + (characterId % 100UL / 100.0) * Math.Max(0.04, CheckpointIntervalSeconds);
+
+    private bool EnqueueIfDirty(OnlinePlayer player, double time, bool force = false)
+    {
+        var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
+        savedCursors.TryGetValue(player.CharacterId, out var cursor);
+        bool dirty = force || cursor == null || cursor.SceneId != player.SceneId || cursor.Line != player.GzsIndex ||
+            cursor.XBits != FloatBits(player.Position.X) || cursor.YBits != FloatBits(player.Position.Y) ||
+            cursor.ZBits != FloatBits(player.Position.Z) || !SameTiming(cursor.Timing, timing);
+        double nextDue = time + Math.Max(0.04, CheckpointIntervalSeconds);
+        if (!dirty)
+        {
+            savedCursors[player.CharacterId] = cursor! with { NextDueTime = nextDue };
+            return false;
+        }
+
+        storage.EnqueueCheckpoint(player.AccountId, player.CharacterId, player.SceneId, player.GzsIndex,
+            player.Position.X, player.Position.Y, player.Position.Z, timing, ToTick(time));
+        savedCursors[player.CharacterId] = CreateCursor(player, timing, nextDue);
+        return true;
+    }
+
+    private void SyncCursor(OnlinePlayer player, CharacterTiming? timing, double time) =>
+        savedCursors[player.CharacterId] = CreateCursor(player, timing, time + Math.Max(0.04, CheckpointIntervalSeconds));
+
+    private void InvalidateCursor(OnlinePlayer player)
+    {
+        storage.InvalidateCheckpoint(player.CharacterId);
+        savedCursors.Remove(player.CharacterId);
+    }
+
+    internal void EnqueueAllOnlineCheckpoints(double time)
+    {
+        foreach (ulong failedId in storage.DrainFailedCheckpoints())
+            if (savedCursors.TryGetValue(failedId, out var failedCursor))
+                savedCursors[failedId] = failedCursor with { SceneId = -1 };
+        foreach (var player in Players) EnqueueIfDirty(player, time);
     }
 
     private IReadOnlyList<WorldDelivery> StepFrame(double time, double sight)
@@ -344,17 +433,25 @@ public sealed partial class OnlineGame : IDisposable
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
             { Console.Error.WriteLine($"Exit failed for character {player.CharacterId}: {error.Message}"); }
         }
-        if (storage.UsesDatabase && time >= nextCheckpoint)
+        if (storage.UsesDatabase)
         {
-            nextCheckpoint = time + 1;
+            foreach (ulong failedId in storage.DrainFailedCheckpoints())
+                if (savedCursors.TryGetValue(failedId, out var failedCursor))
+                    savedCursors[failedId] = failedCursor with { SceneId = -1 };
+            int enqueued = 0;
+            int limit = Math.Max(1, MaxCheckpointsPerTick);
             foreach (var player in Players)
             {
-                try { SaveSession(player); }
-                catch (Exception error) when (error is IOException or InvalidDataException)
-                { Console.Error.WriteLine($"Position checkpoint failed for character {player.CharacterId}: {error.Message}"); }
+                if (enqueued >= limit) break;
+                if (savedCursors.TryGetValue(player.CharacterId, out var cursor) && time < cursor.NextDueTime)
+                    continue;
+                if (EnqueueIfDirty(player, time)) enqueued++;
             }
-            try { storage.CheckpointTime(); }
-            catch (IOException error) { Console.Error.WriteLine($"Clock checkpoint failed: {error.Message}"); }
+            if (time >= nextCheckpoint)
+            {
+                nextCheckpoint = time + Math.Max(0.04, CheckpointIntervalSeconds);
+                storage.EnqueueClock(ToTick(time));
+            }
         }
         return deliveries;
     }

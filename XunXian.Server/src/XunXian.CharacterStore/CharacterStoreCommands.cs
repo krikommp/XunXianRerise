@@ -13,13 +13,15 @@ internal static class CharacterStoreCommands
             var document = SaveDocument.Parse(save);
             if (document.Scalar(4) is not ulong id || document.Scalar(5) is not ulong account)
                 throw new InvalidDataException("missing v11 identity");
-            var commit = new SqliteCharacterStore(target).Commit(new(id, account, 0, operation, save));
+            using var store = new SqliteCharacterStore(target);
+            var commit = store.Commit(new(id, account, 0, operation, save));
             Console.WriteLine($"character={id} revision={commit.Revision} replayed={commit.Replayed}");
             return 0;
         }
         if (args is ["export-v11", var source, var character, var destination] && ulong.TryParse(character, out var key))
         {
-            var snapshot = OpenExisting(source).Read(key) ?? throw new InvalidDataException("character does not exist");
+            using var store = OpenExisting(source);
+            var snapshot = store.Read(key) ?? throw new InvalidDataException("character does not exist");
             using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             output.Write(snapshot.Save);
             output.Flush(flushToDisk: true);
@@ -28,7 +30,8 @@ internal static class CharacterStoreCommands
         }
         if (args is ["backup", var db, var backup])
         {
-            OpenExisting(db).BackupTo(backup);
+            using var store = OpenExisting(db);
+            store.BackupTo(backup);
             Console.WriteLine("SQLite backup complete");
             return 0;
         }

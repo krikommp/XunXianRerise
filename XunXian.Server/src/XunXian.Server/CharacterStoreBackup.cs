@@ -7,7 +7,7 @@ internal static class CharacterStoreBackup
     public static async Task BackupPeriodically(string database, string destination, TimeSpan interval, CancellationToken stop)
     {
         if (!File.Exists(database)) throw new FileNotFoundException("character database does not exist", database);
-        var store = new SqliteCharacterStore(database);
+        using var store = new SqliteCharacterStore(database);
         var output = Directory.CreateDirectory(destination);
         using var timer = new PeriodicTimer(interval);
         while (await timer.WaitForNextTickAsync(stop))
