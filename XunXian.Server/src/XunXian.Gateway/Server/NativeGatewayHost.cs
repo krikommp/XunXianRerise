@@ -75,6 +75,11 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             {
                 break;
             }
+            catch (SocketException error) when (OperatingSystem.IsWindows() && error.SocketErrorCode == SocketError.ConnectionReset)
+            {
+                // Windows reports an unreachable UDP peer on the next receive.
+                continue;
+            }
             catch (Exception error) when (error is WireException or InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
             {
                 Console.Error.WriteLine($"GATEWAY rejected packet: {error.Message}");
