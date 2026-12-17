@@ -101,7 +101,7 @@
 | 世界 `29 02` | 9 | 第一个 u16 为领取任务 ID | ClientRequestTests、本机 UDP |
 | 世界 `29 06` | 9 | 第一个 u16 为完成任务 ID | ClientRequestTests、本机 UDP |
 | 世界 `29 0A` | 9 | 源槽、目标槽、数量各 u16，最后一字节保留。背包拖动和拖到外衣槽样本的数量为 0，表示整组。当前线上运行时按整组移动 | ClientRequestTests、2026-12-17 原版客户端 |
-| 世界 `29 0B` | 9 | 物品位置 u16、目标 u16、两个保留字节和参数 u8。原版客户端对礼包、温馨小提示和仙藤服装右键均发此包，目标和参数均为零。仙藤服装样本只收到解锁 | Python native_gateway_server.py、ClientRequestTests、2026-12-17 原版客户端 |
+| 世界 `29 0B` | 9 | 物品位置 u16、目标 u16、两个保留字节和参数 u8。原版客户端对礼包、温馨小提示和普通外衣右键均发此包，目标和参数均为零。可右键穿戴的装备由服务端自动选择装备槽 | Python native_gateway_server.py、ClientRequestTests、2026-12-17 原版客户端 |
 | 世界 `29 0E` | 9 | 全取已打开尸体，两个 u16 当前未用 | ClientRequestTests、M6EndToEndGatewayTests |
 | 世界 `29 1B` | 9 | 传送阵复活，两个 u16 当前未用 | ClientRequestTests、本机 UDP 复活 |
 | 世界 `29 23` | 9 | 第一个 u16 为取消的状态序号 | ClientRequestTests、M6EndToEndGatewayTests |

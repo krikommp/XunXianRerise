@@ -75,6 +75,11 @@ static class OnlineInventoryTests
         Check.Equal(new InventoryRelocate(1800, 200), unequip[0].Message);
         Check.Equal((ushort)0, actor.Player.VisibleEquipment[0]);
         Check.Equal((ushort)200, SavedInventory.Read(plane.ReadSave("1")!).Units[1].Position);
+
+        var rightClick = Send([0x29, 0x0b, 0xc8, 0, 0, 0, 0, 0, 0]);
+        Check.Equal(new InventoryUnlock(200), rightClick[0].Message);
+        Check.Equal(new InventoryRelocate(200, 1800), rightClick[1].Message);
+        Check.Equal((ushort)1800, SavedInventory.Read(plane.ReadSave("1")!).Units[1].Position);
     }
 
     [Test(RequiresEnvironment = "XX_MAIN_ROOT")]

@@ -1,4 +1,5 @@
 using Server;
+using XunXian.Persistence;
 using XunXian.Protocol;
 using XunXian.Runtime.Inventory;
 
@@ -13,14 +14,19 @@ public sealed partial class OnlineGame
         if (tables == null || !Registered(player) ||
             storage.ReadCharacter(player.AccountId, player.CharacterId) is not { } snapshot) return [];
 
-        var save = storage.Materialize(snapshot);
+        return MoveInventory(player, source, destination, sight, snapshot, storage.Materialize(snapshot));
+    }
+
+    private IReadOnlyList<WorldDelivery> MoveInventory(OnlinePlayer player, ushort source, ushort destination, double sight,
+        CharacterSnapshot snapshot, byte[] save)
+    {
         const int equipmentStart = EquipmentRuntime.EquipBox * InventoryRuntime.PositionStride;
         bool equipment = source >= equipmentStart || destination >= equipmentStart ||
             destination < InventoryRuntime.PositionStride;
         var moved = equipment
-            ? EquipmentRuntime.MoveSavedEquipment(tables, save, source, destination)
+            ? EquipmentRuntime.MoveSavedEquipment(tables!, save, source, destination)
             : SavedInventory.Move(save, source, destination, 0,
-                template => InventoryRuntime.StackLimit(tables(EquipmentRuntime.ItemTable, template)));
+                template => InventoryRuntime.StackLimit(tables!(EquipmentRuntime.ItemTable, template)));
         if (moved == null) return [];
 
         var appearance = equipment ? ReadEquipmentAppearance(player, moved.Blob) : null;
@@ -47,21 +53,27 @@ public sealed partial class OnlineGame
     }
 
     public IReadOnlyList<WorldDelivery> UseInventoryItem(OnlinePlayer player, ushort position,
-        ushort target = 0, byte argument = 0)
+        ushort target = 0, byte argument = 0, double sight = 60)
     {
         if (!Registered(player)) return [];
 
         var unlock = new WorldDelivery(player, new InventoryUnlock(position));
-        if (itemUse == null || target != 0 || argument != 0 || player.ItemUse != null ||
+        if (target != 0 || argument != 0 || player.ItemUse != null ||
             player.CombatHealth <= 0 || player.Walk != null || player.OnlineCast != null || player.SkillApproach != null)
             return [unlock];
 
         try
         {
-            if (storage.ReadCharacter(player.AccountId, player.CharacterId) is not { } snapshot ||
-                itemUse.Begin(storage.Materialize(snapshot), position, player.SceneId) is not { } pending)
+            if (storage.ReadCharacter(player.AccountId, player.CharacterId) is not { } snapshot)
                 return [unlock];
+            var save = storage.Materialize(snapshot);
+            var inventory = SavedInventory.Read(save);
+            if (tables != null && InventoryRuntime.BagCellExists(position, inventory.Capacities) &&
+                inventory.Units.Values.FirstOrDefault(unit => unit.Position == position) is { } unit &&
+                tables(EquipmentRuntime.ItemTable, unit.Template) is { } cells && EquipmentRuntime.CanEquipFromBag(cells))
+                return [unlock, .. MoveInventory(player, position, EquipmentRuntime.EquipBox, sight, snapshot, save)];
 
+            if (itemUse?.Begin(save, position, player.SceneId) is not { } pending) return [unlock];
             player.ItemUse = (pending, now() + pending.Steps * ItemUseRuntime.LogicStepMs / 1000.0);
             return [new(player, new InventoryUseAnimation(pending.Animation, pending.Steps)), unlock];
         }

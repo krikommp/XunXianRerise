@@ -23,6 +23,9 @@ public static class EquipmentRuntime
         204 => 1804, 205 => 1805, 206 => 1806, 207 => 1807, _ => 0
     };
 
+    internal static bool CanEquipFromBag(IReadOnlyList<string> cells) =>
+        cells.Count > 30 && Slot(cells) != 0 && Optional(cells[30]) == 0;
+
     internal static bool Eligible(IReadOnlyList<string> cells, IReadOnlyDictionary<int, int> attributes)
     {
         bool Allows(int column, int index) => string.IsNullOrWhiteSpace(cells[column]) ||
