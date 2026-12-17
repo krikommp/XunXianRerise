@@ -44,7 +44,6 @@ public sealed class GatewayApplication : IDisposable
                     SceneId = pack.Scene };
             }
             ResourceCatalog? catalog = string.IsNullOrWhiteSpace(opts.DpkPath) ? null : ResourceCatalog.Read(opts.DpkPath);
-            ItemUseRuntime? items = null;
             GameplayRuntime? gameplay = null;
             if (!string.IsNullOrWhiteSpace(opts.WorldRoot))
             {
@@ -54,11 +53,10 @@ public sealed class GatewayApplication : IDisposable
                 var snapshot = WorldResourceSnapshot.Load(resources, mainCatalog: catalog);
                 service = new ResidentSceneService(snapshot);
                 gameplay = new GameplayRuntime(service);
-                items = new ItemUseRuntime(snapshot, 1);
             }
             scenes = new(opts.SaveDir, (ushort)Math.Clamp(opts.SightRadius, 1, 65535), service);
             controlPlane = CreateControlPlane(opts);
-            Game = CreateGame(opts, controlPlane, scenes, items, catalog, gameplay);
+            Game = CreateGame(opts, controlPlane, scenes, catalog, gameplay);
             Server = new NativeGatewayServer(Game);
             foreach (string module in opts.Modules ?? []) Game.Modules.Stage(module);
             Game.Combat.SkillModule = opts.SkillModule;
@@ -101,12 +99,13 @@ public sealed class GatewayApplication : IDisposable
     }
 
     private static OnlineGame CreateGame(GatewayOptions opts, OfflineControlPlane controlPlane, OnlineScenes scenes,
-        ItemUseRuntime? itemUseRuntime, ResourceCatalog? dpkCatalog, GameplayRuntime? gameplay)
+        ResourceCatalog? dpkCatalog, GameplayRuntime? gameplay)
     {
         if (dpkCatalog == null && (opts.SceneRoot != null || opts.SceneNavigationPath != null))
             throw new ArgumentException("scene resources require main tables (--dpk or --world)");
         TableManager? dpkTables = null;
         FieldCombatEngine? fieldCombat = null;
+        ItemUseRuntime? itemUseRuntime = null;
         HashSet<int>? syncAttributeIds = null;
         Func<int, int, IReadOnlyList<string>?>? tableRowLookup = null;
 
@@ -114,6 +113,8 @@ public sealed class GatewayApplication : IDisposable
         {
             dpkTables = dpkCatalog.OpenTableManager(OnlineTableIds);
             fieldCombat = new FieldCombatEngine(dpkTables);
+            var itemTables = TableSet.Load(dpkCatalog.ReadBlob, [KnownTableIds.Item, .. ItemUseRuntime.TableIds]);
+            itemUseRuntime = new ItemUseRuntime(dpkCatalog, itemTables.Manager);
 
             syncAttributeIds = dpkTables.Table(KnownTableIds.PlayerAttribute).ByKey
                 .Where(entry => new PlayerAttributeTableRow(entry.Value).SyncOnEntry)

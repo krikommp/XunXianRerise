@@ -9,7 +9,11 @@ public sealed record CancelState(ushort Serial) : IClientRequest;
 public sealed record ReturnToSelection(int Ping) : IClientRequest;
 public sealed record MoveItem(ushort Source, ushort Destination) : IClientRequest;
 public sealed record ToggleAvatar(ushort FlagIndex) : IClientRequest;
-public sealed record UseItem(ushort Position) : IClientRequest;
+public sealed record UseItem(ushort Position) : IClientRequest
+{
+    public ushort Target { get; init; }
+    public byte Argument { get; init; }
+}
 public sealed record AcceptQuest(ushort QuestId) : IClientRequest;
 public sealed record CompleteQuest(ushort QuestId) : IClientRequest;
 

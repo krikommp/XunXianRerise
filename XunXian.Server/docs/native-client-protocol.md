@@ -12,6 +12,7 @@
 | `71 09` | 10 | 属性 i32、值 i32。经验道具兼容消息 | 原 C# ItemUseRuntime 与 Python test_inventory_runtime.py；待原版同屏验证 |
 | `71 85 旗标` | 19 | 对象 u16、比例旗标 u8、百分比 u16、尾部 12 字节零。恢复使用 8、9、42，怒气使用 10 | RecoveryParityTests、RageTests、SceneRageTests |
 | `71 BF` | 13 | 活跃 u8、组 u16、持续和剩余时间各 u32，清除两时间均为零 | FuryArchiveTests、SkillCooldownTests、本机 UDP 战斗 |
+| `71 CB 03` | 7 | 动画编号和逻辑步数各 u16。C# 使用 1／2 结束或取消动作 | Python native_gateway_server.py；真实主表礼盒编码测试，待原版实机验证 |
 | `71 CC 00` | 127 | InventoryUnit 投影。保留保存项的字节段 [1,4)、[12,21)、[24,136)，这些段同时包含已知属性及未解释的原样字段 | Python starter_inventory.encode_item_add，Phase2aGameplayTests、SceneLootTests |
 | `71 CC 01` | 5 | 清空位置 u16 | Python inventory_runtime，InventoryMoveTests |
 | `71 CC 02` | 7 | 位置和数量各 u16 | Python inventory_runtime，SavedInventoryTests |
@@ -100,7 +101,7 @@
 | 世界 `29 02` | 9 | 第一个 u16 为领取任务 ID | ClientRequestTests、本机 UDP |
 | 世界 `29 06` | 9 | 第一个 u16 为完成任务 ID | ClientRequestTests、本机 UDP |
 | 世界 `29 0A` | 9 | 两个 u16 为源、目标槽 | ClientRequestTests、装备流程 |
-| 世界 `29 0B` | 9 | 第一个 u16 为物品位置 | ClientRequestTests、道具流程 |
+| 世界 `29 0B` | 9 | 物品位置 u16、目标 u16、两个保留字节和参数 u8。已接入的自用道具要求目标和参数为零 | Python native_gateway_server.py、ClientRequestTests、OnlineInventoryTests |
 | 世界 `29 0E` | 9 | 全取已打开尸体，两个 u16 当前未用 | ClientRequestTests、M6EndToEndGatewayTests |
 | 世界 `29 1B` | 9 | 传送阵复活，两个 u16 当前未用 | ClientRequestTests、本机 UDP 复活 |
 | 世界 `29 23` | 9 | 第一个 u16 为取消的状态序号 | ClientRequestTests、M6EndToEndGatewayTests |

@@ -101,7 +101,7 @@ public sealed class GatewayPacketHandlers
                 CancelState cancel => Deliver(Game.CancelState(session.Player, cancel.Serial), allPeers),
                 MoveItem item => Deliver(Game.MoveInventory(session.Player, item.Source, item.Destination, sightRadius), allPeers),
                 ToggleAvatar avatar => Deliver(Game.ToggleAvatar(session.Player, avatar.FlagIndex, sightRadius), allPeers),
-                UseItem item => DeliverItemUse(session, item.Position, Game.UseInventoryItem(session.Player, item.Position)),
+                UseItem item => Deliver(Game.UseInventoryItem(session.Player, item.Position, item.Target, item.Argument), allPeers),
                 AcceptQuest quest => Deliver(Game.AcceptQuest(session.Player, quest.QuestId), allPeers),
                 CompleteQuest quest => Deliver(Game.CompleteQuest(session.Player, quest.QuestId), allPeers),
                 ReturnToSelection => ReturnToLobby(session, allPeers),
@@ -121,10 +121,6 @@ public sealed class GatewayPacketHandlers
         ApplyExitTransitions(deliveries);
         return deliveries;
     }
-
-    private static OutboundDelivery[] DeliverItemUse(GatewayPeerSession session, ushort position,
-        IReadOnlyList<ServerMessage>? messages) => messages == null ? [] :
-        [new(session, 0, new InventoryUnlock(position)), .. messages.Select(message => new OutboundDelivery(session, 0, message))];
 
     private OutboundDelivery[] DeliverPrivateChat(GatewayPeerSession session, PrivateChatMessage chat,
         IReadOnlyCollection<GatewayPeerSession> peers)

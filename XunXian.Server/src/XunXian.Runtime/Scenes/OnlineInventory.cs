@@ -44,18 +44,65 @@ public sealed partial class OnlineGame
         return deliveries;
     }
 
-    // A null result means the owned save is absent. An empty result still needs the client's slot unlocked.
-    public IReadOnlyList<ServerMessage>? UseInventoryItem(OnlinePlayer player, ushort position)
+    public IReadOnlyList<WorldDelivery> UseInventoryItem(OnlinePlayer player, ushort position,
+        ushort target = 0, byte argument = 0)
     {
-        if (!Registered(player) || storage.ReadCharacter(player.AccountId, player.CharacterId) is not { } snapshot)
-            return null;
+        if (!Registered(player)) return [];
 
-        if (itemUse?.Begin(snapshot.Save, position, player.SceneId) is not { } pending ||
-            itemUse.Finish(snapshot.Save, pending, (int)player.CharacterId, player.SceneId,
-                DateTimeOffset.UtcNow.ToUnixTimeSeconds()) is not { } finished) return [];
+        var unlock = new WorldDelivery(player, new InventoryUnlock(position));
+        if (itemUse == null || target != 0 || argument != 0 || player.ItemUse != null ||
+            player.CombatHealth <= 0 || player.Walk != null || player.OnlineCast != null || player.SkillApproach != null)
+            return [unlock];
 
-        storage.UpdateCharacter(snapshot, finished.SaveBlob);
-        return finished.Messages;
+        try
+        {
+            if (storage.ReadCharacter(player.AccountId, player.CharacterId) is not { } snapshot ||
+                itemUse.Begin(snapshot.Save, position, player.SceneId) is not { } pending) return [unlock];
+
+            player.ItemUse = (pending, now() + pending.Steps * ItemUseRuntime.LogicStepMs / 1000.0);
+            return [new(player, new InventoryUseAnimation(pending.Animation, pending.Steps)), unlock];
+        }
+        catch (Exception error) when (IsItemUseError(error))
+        {
+            Console.Error.WriteLine($"Item use could not start for character {player.CharacterId}: {error.Message}");
+            return [unlock];
+        }
+    }
+
+    private static bool IsItemUseError(Exception error) =>
+        error is IOException or UnauthorizedAccessException or InvalidDataException or KeyNotFoundException
+            or FormatException or OverflowException or IndexOutOfRangeException;
+
+    private void CompleteInventoryUse(OnlinePlayer player, double time, List<WorldDelivery> deliveries)
+    {
+        if (itemUse == null || player.ItemUse is not { } pending || time < pending.Due) return;
+        player.ItemUse = null;
+        bool completed = false;
+        try
+        {
+            if (player.CombatHealth > 0 &&
+                storage.ReadCharacter(player.AccountId, player.CharacterId) is { } snapshot &&
+                itemUse.Finish(snapshot.Save, pending.Item, player.SceneId,
+                    DateTimeOffset.UtcNow.ToUnixTimeSeconds()) is { } finished)
+            {
+                storage.UpdateCharacter(snapshot, finished.SaveBlob);
+                foreach (var message in finished.Messages)
+                    deliveries.Add(new(player, message));
+                completed = true;
+            }
+        }
+        catch (Exception error) when (IsItemUseError(error))
+        {
+            Console.Error.WriteLine($"Item use could not finish for character {player.CharacterId}: {error.Message}");
+        }
+        deliveries.Add(new(player, new InventoryUseAnimation(pending.Item.Animation, completed ? (ushort)1 : (ushort)2)));
+    }
+
+    private static void InterruptInventoryUse(OnlinePlayer player, List<WorldDelivery> deliveries)
+    {
+        if (player.ItemUse is not { } pending) return;
+        player.ItemUse = null;
+        deliveries.Add(new(player, new InventoryUseAnimation(pending.Item.Animation, 2)));
     }
 
     private ushort[] ReadEquipmentAppearance(OnlinePlayer player, byte[] save) =>

@@ -76,4 +76,67 @@ static class OnlineInventoryTests
         Check.Equal((ushort)0, actor.Player.VisibleEquipment[0]);
         Check.Equal((ushort)200, SavedInventory.Read(plane.ReadSave("1")!).Units[1].Position);
     }
+
+    [Test(RequiresEnvironment = "XX_MAIN_ROOT")]
+    static void gateway_dpk_opens_starter_gift_and_rolls_back_if_rewards_do_not_fit()
+    {
+        var dir = Directory.CreateTempSubdirectory("xx-online-gift-");
+        try
+        {
+            var options = new GatewayOptions("127.0.0.1", 0, dir.FullName, null,
+                Environment.GetEnvironmentVariable("XX_MAIN_ROOT"), null, 60, false);
+            using var plane = new OfflineControlPlane(dir.FullName);
+            var save = SaveWriter.EncodePlayerSave(onlyId: 1, accountId: 1, sceneId: 1, gzsIndex: 1,
+                positionXyz: [0, 0, 0]);
+            save = SaveDelta.Append(save, SaveWriter.Array(10, new Dictionary<int, int> { [1] = 2, [7] = 100 }));
+            var gift = InventoryUnit.Create(11855, id: 1, position: 200, durability: 0,
+                quantity: 1, bound: true, created: 0);
+            save = SavedInventory.Seed(save, [gift], new Dictionary<int, int> { [1] = 2 });
+            plane.WriteSave("1", save);
+
+            byte[] committed;
+            using (var app = new GatewayApplication(options))
+            {
+                var peer = new GatewayPeerSession(1) { AccountId = 1, CharacterId = 1 };
+                Check.True(app.Game.Enter(peer.Player, save, 60) != null);
+                var handlers = new GatewayPacketHandlers(app.Game);
+                IReadOnlyList<OutboundDelivery> Send(byte target = 0, byte argument = 0) =>
+                    handlers.DispatchChannel(peer, 0, NativeAppCodecs.WrapClientRoute(NativeAppCodecs.RouteCurrentGzs,
+                        [0x29, 0x0b, 0xc8, 0, target, 0, 0, 0, argument]), [peer]);
+
+                Check.Equal(new InventoryUnlock(200), Send().Single().Message);
+                save = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [1] = 3 });
+                plane.WriteSave("1", save);
+                Check.Equal(new InventoryUnlock(200), Send(target: 1).Single().Message);
+                Check.Equal(new InventoryUnlock(200), Send(argument: 1).Single().Message);
+                var start = Send();
+                Check.True(NativeAppCodecs.EncodeForClient(start[0].Message, 0, true)
+                    .SequenceEqual(new byte[] { 0x70, 0xCB, 3, 33, 0, 50, 0 }));
+                Check.Equal(new InventoryUnlock(200), start[1].Message);
+                double tick = app.Game.Time + 2.04;
+                var full = app.Game.Step(tick, 60);
+                Check.True(!full.Any(reply => reply.Message is InventoryAdd or InventoryConsumed));
+                Check.True(save.SequenceEqual(plane.ReadSave("1")!));
+
+                save = SaveDelta.Append(save, SaveWriter.Array(17, new Dictionary<int, int> { [1] = 6 }, 'B'));
+                plane.WriteSave("1", save);
+                Check.Equal(new InventoryUseAnimation(33, 50), Send()[0].Message);
+                var opened = app.Game.Step(tick + 2.04, 60);
+                Check.True(opened.Select(reply => reply.Message).OfType<InventoryAdd>()
+                    .Select(message => (message.Unit.Template, message.Unit.Quantity))
+                    .SequenceEqual(new (ushort, ushort)[] { (11830, 1), (11854, 1), (47837, 2), (12076, 1), (12217, 1) }));
+                Check.Equal(new InventoryConsumed(11855, 1, 7),
+                    opened.Select(reply => reply.Message).OfType<InventoryConsumed>().Single());
+                committed = plane.ReadSave("1")!;
+                Check.True(!SavedInventory.Read(committed).Units.ContainsKey(gift.Id));
+                Check.Equal(new InventoryUnlock(200), Send().Single().Message);
+            }
+
+            using var reopened = new GatewayApplication(options);
+            var restored = plane.ReadSave("1")!;
+            Check.True(reopened.Game.Enter(new OnlinePlayer { AccountId = 1, CharacterId = 1 }, restored, 60) != null);
+            Check.True(committed.SequenceEqual(plane.ReadSave("1")!));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
 }

@@ -142,9 +142,8 @@ public sealed partial class World
                 int current = I(w[1]), grant = I(w[2]), limit = I(w[3]), threshold = I(w[4]);
                 ushort count = U(w[5]);
                 bool retain = Flag(w[6]);
-                long total = (long)current + grant;
-                if (current < 0 || grant <= 0 || grant >= limit || count == 0 || total >= threshold) return "none";
-                return $"{total} {count - (retain ? 0 : 1)}";
+                return XunXian.Runtime.Inventory.ItemUseRuntime.PrepareExperienceItem(current, grant, limit, threshold, count, retain)
+                    is { } result ? $"{result.Experience} {result.Remaining}" : "none";
             }
             case "quest" when w.Length == 4 && a != null:
             {

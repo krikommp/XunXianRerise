@@ -50,7 +50,7 @@ public static partial class NativeAppCodecs
         _ => null
     };
 
-    // Only the two little-endian words have known uses. The three trailing bytes are opaque.
+    // Item use also reads the final byte as an argument. Bytes 6 and 7 are unused here.
     private static IClientRequest? DecodeCommand(ReadOnlySpan<byte> body)
     {
         ushort first = BinaryPrimitives.ReadUInt16LittleEndian(body[2..]);
@@ -60,7 +60,7 @@ public static partial class NativeAppCodecs
             0x02 => new AcceptQuest(first),
             0x06 => new CompleteQuest(first),
             0x0A => new MoveItem(first, second),
-            0x0B => new UseItem(first),
+            0x0B => new UseItem(first) { Target = second, Argument = body[8] },
             0x0E => new TakeAllLoot(),
             0x1B => new ReviveAtPortal(),
             0x23 => new CancelState(first),

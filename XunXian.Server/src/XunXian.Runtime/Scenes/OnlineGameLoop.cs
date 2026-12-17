@@ -68,6 +68,7 @@ public sealed partial class OnlineGame
         lock (SyncRoot)
         {
             if (!Registered(player) || player.SessionEpoch != epoch) return [];
+            player.ItemUse = null;
             if (interrupted || player.InFight)
             {
                 Hold(player, DisconnectRetentionSeconds);

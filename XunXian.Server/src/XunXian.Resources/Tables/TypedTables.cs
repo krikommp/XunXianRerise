@@ -76,6 +76,23 @@ public readonly record struct ItemUseTableRow(LoadedTableRow Row)
     private static string OrZero(string raw) => string.IsNullOrWhiteSpace(raw) ? "0" : raw;
 }
 
+public readonly record struct GiftPackageTableRow(LoadedTableRow Row)
+{
+    public (int Template, int Count)[]? ReadFixedRewards()
+    {
+        if (Row.Cells.Length < 5 || !string.IsNullOrWhiteSpace(Row.Cells[4]))
+            return null;
+
+        int[] values = TableReader.ParseIntArray(Row.Cells[2]);
+        if (values.Length == 0 || values.Length % 2 != 0 ||
+            TableReader.ParseInt(Row.Cells[3]) != values.Length / 2 ||
+            values.Any(value => value is < 1 or > ushort.MaxValue))
+            return null;
+
+        return values.Chunk(2).Select(pair => (pair[0], pair[1])).ToArray();
+    }
+}
+
 public readonly record struct SkillGroupRow(LoadedTableRow Row)
 {
     public int[] MethodIds => TableReader.ParseIntArray(Row.Cells[2]);

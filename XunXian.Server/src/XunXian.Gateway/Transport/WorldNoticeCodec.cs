@@ -18,6 +18,8 @@ public static class WorldNoticeCodec
         InventoryConsumed(var template, var count, var reason) => [.. InventoryWords(5, template, count), reason],
         InventoryBound(var position) => [.. InventoryWord(6, position), 5, 1, 0, 0, 0],
         InventoryUnlock(var position, var code) => [.. InventoryWord(11, position), code],
+        InventoryUseAnimation(var animation, var steps) =>
+            [0x71, 0xCB, 3, (byte)animation, (byte)(animation >> 8), (byte)steps, (byte)(steps >> 8)],
         SkillCooldown cooldown => EncodeCooldown(cooldown),
         LootSlot slot => EncodeLootSlot(slot),
         LootReceived loot => EncodeLootReceived(loot),

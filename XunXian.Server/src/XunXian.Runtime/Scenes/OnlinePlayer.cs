@@ -2,6 +2,7 @@ using XunXian.Core;
 using System.Text;
 using XunXian.Persistence;
 using XunXian.Gameplay.Skills;
+using XunXian.Runtime.Inventory;
 using XunXian.Runtime.Scenes;
 
 namespace Server;
@@ -26,6 +27,7 @@ public class OnlinePlayer
         set { skillApproach?.Selection.Dispose(); skillApproach = value; }
     }
     internal List<OnlineCombat.ProjectileImpact> SkillProjectiles { get; } = [];
+    internal (PendingItemUse Item, double Due)? ItemUse { get; set; }
     internal Dictionary<ushort, OnlineCombat.PeriodicRage> SkillRageStates { get; } = [];
     internal void ClearSkillProjectiles()
     {
@@ -214,6 +216,7 @@ public class OnlinePlayer
         Yaw = 0;
         OnlineCast = null;
         SkillApproach = null;
+        ItemUse = null;
         ClearSkillProjectiles();
     }
 

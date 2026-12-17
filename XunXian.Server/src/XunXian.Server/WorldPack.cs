@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using XunXian.Resources.Tables;
+using XunXian.Runtime.Inventory;
 
 namespace Server;
 
@@ -21,6 +22,11 @@ internal static class WorldPack
         foreach (int table in GatewayApplication.OnlineTableIds.Concat([23, 49, 56, 57, 137]).Distinct())
             foreach (string member in registrations.Registrations[table].Paths)
                 required.Add(member);
+        var availableMembers = catalog.Names().ToHashSet(StringComparer.Ordinal);
+        foreach (int table in ItemUseRuntime.TableIds)
+            if (registrations.Registrations.TryGetValue(table, out var registration))
+                foreach (string member in registration.Paths)
+                    if (availableMembers.Contains(member)) required.Add(member);
         var missing = new List<string>();
         foreach (int area in map.Areas.Distinct())
         foreach (bool still in new[] { false, true })

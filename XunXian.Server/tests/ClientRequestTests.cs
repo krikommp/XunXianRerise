@@ -44,7 +44,7 @@ static class ClientRequestTests
         Check.True(Command(2) is AcceptQuest(0x1234));
         Check.True(Command(6) is CompleteQuest(0x1234));
         Check.True(Command(10) is MoveItem(0x1234, 0x5678));
-        Check.True(Command(11) is UseItem(0x1234));
+        Check.True(Command(11) is UseItem(0x1234) { Target: 0x5678, Argument: 3 });
         Check.True(Command(14) is TakeAllLoot);
         Check.True(Command(27) is ReviveAtPortal);
         Check.True(Command(35) is CancelState(0x1234));

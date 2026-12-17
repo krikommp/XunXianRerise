@@ -117,10 +117,9 @@ static class Phase2bCombatCoreTests
                 "lvl\t32\tlvl\t0\t1\t0\t0*3*4\n" +
                 "item\t41\titem\t0\t1\t0\t0*3*4\n" +
                 "use\t43\tuse\t0\t1\t0\t0*3*4\n" +
-                "anim\t63\tanim\t0\t1\t0\t0*3*4\n" +
-                "scr\t149\tscr\t0\t0\t0\t0*0*3\n"));
+                "anim\t63\tanim\t0\t1\t0\t0*3*4\n"));
 
-            File.WriteAllBytes(Path.Combine(mb.FullName, "lvl.txt"), Gb18030.GetBytes("h\n1\t10\t0\t1000\n"));
+            File.WriteAllBytes(Path.Combine(mb.FullName, "lvl.txt"), Gb18030.GetBytes("h\n1\t800\t0\t1000\n"));
             var itemCols = new string[43];
             Array.Fill(itemCols, "");
             itemCols[0] = "5001";
@@ -140,36 +139,8 @@ static class Phase2bCombatCoreTests
             File.WriteAllBytes(Path.Combine(mb.FullName, "use.txt"), Gb18030.GetBytes("h\n" + string.Join("\t", useCols) + "\n"));
 
             File.WriteAllBytes(Path.Combine(mb.FullName, "anim.txt"), Gb18030.GetBytes("h\n33\t0\t0\t0\t0\t0\t77\n"));
-            var scrHdr = new string[17];
-            Array.Fill(scrHdr, "void Dummy()");
-            scrHdr[0] = "**id"; scrHdr[1] = "perm"; scrHdr[2] = "key";
-            scrHdr[16] = "int Item_Use(int s, int p, int t, int a, int b)";
-            var scrArg = new string[17];
-            Array.Fill(scrArg, "0");
-            scrArg[2] = "iPlayerID位置";
-            scrArg[16] = "2";
-            var scrRow = new string[17];
-            Array.Fill(scrRow, "0");
-            scrRow[0] = "1311"; scrRow[1] = "0"; scrRow[2] = "item_gift";
-            scrRow[16] = "1";
-            File.WriteAllBytes(Path.Combine(mb.FullName, "scr.txt"), Gb18030.GetBytes(
-                string.Join("\t", scrHdr) + "\n" +
-                string.Join("\t", scrArg) + "\n" +
-                string.Join("\t", scrRow) + "\n"));
-
-            var scrDir = Directory.CreateDirectory(Path.Combine(dir.FullName, "script"));
-            File.WriteAllBytes(Path.Combine(scrDir.FullName, "item_gift.c"), Gb18030.GetBytes(
-                "int Item_Use(int s, int p, int t, int a, int b) { return 1; }\n"));
-
-            var dyn = Directory.CreateDirectory(Path.Combine(dir.FullName, "dynamicmb"));
-            File.WriteAllBytes(Path.Combine(dyn.FullName, "index_list.txt"), Gb18030.GetBytes("hdr\n"));
-
-            using var res = new WorldResources(dir.FullName, ["mb", "dynamicmb", "script"]);
-            var world = WorldResourceSnapshot.Load(res);
-            var runtime = new ItemUseRuntime(world, instance: 1)
-            {
-                PrepareExperienceItem = (curExp, grant, cap, maxLv, count, keep) => (curExp + grant, count - 1)
-            };
+            var catalog = ResourceCatalog.Read(mb.FullName);
+            var runtime = new ItemUseRuntime(catalog, catalog.OpenTableManager([32, 41, 43, 63]));
 
             // Build a minimal v11 save with capacity[1]=10, level[1]=1, exp[41]=100, and item 5001 at pos 200
             var unit = InventoryUnit.Create(5001, id: 12345UL, position: 200, durability: 0, quantity: 2, bound: false, created: 0);
@@ -184,7 +155,7 @@ static class Phase2bCombatCoreTests
             Check.Equal(500, pending.ExperienceGrant);
             Check.Equal(77, pending.ActingSkill);
 
-            var finished = runtime.Finish(blob, pending, playerId: 1, sceneId: 1, now: 1000);
+            var finished = runtime.Finish(blob, pending, sceneId: 1, now: 1000);
             Check.True(finished != null);
             var attrsAfter = SaveDocument.Parse(finished!.SaveBlob).Cells(10);
             Check.Equal(600, attrsAfter[41]);
@@ -192,8 +163,9 @@ static class Phase2bCombatCoreTests
             Check.Equal((ushort)1, unitsAfter[12345UL].Quantity);
 
             var saves = dir.CreateSubdirectory("saves");
-            var plane = new OfflineControlPlane(saves.FullName);
-            var handlers = new GatewayPacketHandlers(new OnlineGame(plane, itemUse: runtime));
+            using var plane = new OfflineControlPlane(saves.FullName);
+            double time = 0;
+            var handlers = new GatewayPacketHandlers(new OnlineGame(plane, now: () => time, itemUse: runtime));
             using var game = handlers.Game;
             var peer = new GatewayPeerSession(1) { AccountId = 1, CharacterId = 1 };
             plane.WriteSave("1", blob);
@@ -204,17 +176,24 @@ static class Phase2bCombatCoreTests
 
             var blocked = saves.CreateSubdirectory("1.tmp");
             byte[] unlock = [0x71, 0xcc, 0x0b, 0xc8, 0, 0xff];
+            var started = Send();
+            Check.Equal(new InventoryUseAnimation(33, 25), started[0].Message);
+            Check.True(NativeAppCodecs.EncodeForClient(started[1].Message, 0, false).SequenceEqual(unlock));
             Check.True(NativeAppCodecs.EncodeForClient(Send().Single().Message, 0, false).SequenceEqual(unlock));
+            Check.True(!game.Step(time = 0.96, 60).Any(reply => reply.Message is InventoryConsumed));
+            Check.Equal(new InventoryUseAnimation(33, 2), game.Step(time = 1, 60).Last().Message);
             Check.True(blob.SequenceEqual(plane.ReadSave("1")!));
             blocked.Delete();
 
-            var replies = Send();
+            Check.Equal(new InventoryUseAnimation(33, 25), Send()[0].Message);
+            var replies = game.Step(time = 2, 60);
             Check.True(replies.Select(reply => reply.Message.GetType()).SequenceEqual(new[]
             {
-                typeof(InventoryUnlock), typeof(LegacyPlayerAttribute), typeof(InventoryQuantity), typeof(InventoryConsumed)
+                typeof(LegacyPlayerAttribute), typeof(InventoryQuantity), typeof(InventoryConsumed), typeof(InventoryUseAnimation)
             }));
             Check.True(plane.ReadSave("1")!.SequenceEqual(finished.SaveBlob));
-            Check.True(game.UseInventoryItem(peer.Player, 201)!.Count == 0);
+            Check.Equal(new InventoryUnlock(201), game.UseInventoryItem(peer.Player, 201).Single().Message);
+            Check.True(!game.Step(time = 3, 60).Any(reply => reply.Message is InventoryConsumed));
             Check.True(plane.ReadSave("1")!.SequenceEqual(finished.SaveBlob));
         }
         finally

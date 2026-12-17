@@ -447,6 +447,9 @@ public sealed partial class OnlineGame : IDisposable
         foreach (var player in Players)
             if (player.SkillApproach != null) (approaches ??= []).Add(player);
         deliveries.AddRange(Combat.TickWorldCombat(Players, time, sight));
+        if (itemUse != null)
+            foreach (var player in Players)
+                CompleteInventoryUse(player, time, deliveries);
         if (approaches != null)
             foreach (var player in approaches) movement.SyncSightForMove(player, Peers(player), sight, deliveries);
         foreach (var (player, due) in exitDeadlines.ToArray())
@@ -482,13 +485,16 @@ public sealed partial class OnlineGame : IDisposable
     public IReadOnlyList<WorldDelivery> Move(OnlinePlayer player, MovementIntent intent, double sight)
     {
         if (!Registered(player)) return [];
+        var previous = player.Position;
         var deliveries = movement.HandleMove(player, intent, Peers(player), sight, now()).ToList();
+        if (intent.StartsMovement && (player.Walk != null || player.Position != previous))
+            InterruptInventoryUse(player, deliveries);
         Combat.SyncNpcSight(player, sight, deliveries);
         return deliveries;
     }
 
     public IReadOnlyList<WorldDelivery> Cast(OnlinePlayer player, CastIntent intent, double sight) =>
-        Registered(player) ? Combat.HandleSkillCast(player, intent, Peers(player), sight) : [];
+        Registered(player) && player.ItemUse == null ? Combat.HandleSkillCast(player, intent, Peers(player), sight) : [];
 
     public IReadOnlyList<WorldDelivery> SelectTarget(OnlinePlayer player, ushort target, double sight) =>
         Registered(player) ? Combat.HandleTargetSelection(player, target, Peers(player), sight) : [];

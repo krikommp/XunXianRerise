@@ -3,18 +3,15 @@ using Server;
 using XunXian.Gameplay.Inventory;
 using XunXian.Persistence;
 using XunXian.Resources.Tables;
-using XunXian.Resources.World;
-using XunXian.Scripting.Compiler;
-using XunXian.Scripting.Registration;
-using XunXian.Scripting.Vm;
 
 namespace XunXian.Runtime.Inventory;
 
 public sealed record PendingItemUse(
     ulong ItemId,
     ushort Template,
-    int Animation,
-    int Steps,
+    ushort Position,
+    ushort Animation,
+    ushort Steps,
     bool KeepItem,
     int ExperienceGrant = 0,
     int ActingSkill = 0);
@@ -24,33 +21,32 @@ public sealed record ItemUseFinishResult(byte[] SaveBlob, IReadOnlyList<ServerMe
 public sealed class ItemUseRuntime
 {
     public const int GiftScriptId = 1311;
-    public const int SuccessTemp = 48;
     public const int MainBag = 1;
     public const int LogicStepMs = 40;
 
+    public static IReadOnlyList<int> TableIds { get; } =
+        [KnownTableIds.Level, KnownTableIds.ItemUse, KnownTableIds.Animation, KnownTableIds.GiftPackage];
+
+    private readonly ResourceCatalog catalog;
     private readonly TableManager manager;
-    private readonly int instance;
-    private readonly string scriptKey;
-    private readonly PixelProgram program;
 
-    public Func<int, int, int, int, int, bool, (int Experience, int Remaining)?>? PrepareExperienceItem { get; set; }
-
-    public ItemUseRuntime(WorldResourceSnapshot world, int instance)
+    public ItemUseRuntime(ResourceCatalog catalog, TableManager manager)
     {
-        manager = world.Main.Manager;
-        this.instance = instance;
-
-        var registry = manager.Table(KnownTableIds.ScriptRegistry);
-        scriptKey = ScriptRegistryRow.Read(manager, GiftScriptId).ScriptKey;
-        var reg = new ScriptRegistration(registry, world.Scripts);
-        var binding = reg.QueryBinding(scriptKey, 13);
-        if (binding == null || binding.SourcePaths.Length == 0)
-        {
-            throw new InvalidOperationException("unable to bind the configured gift Item_Use callback");
-        }
-        var prep = PixelScriptPreprocessor.Preprocess(p => world.Scripts[p].Text, binding.SourcePaths[0]);
-        program = PixelScriptParser.Parse(prep.Source);
+        this.catalog = catalog;
+        this.manager = manager;
     }
+
+    internal static (int Experience, int Remaining)? PrepareExperienceItem(
+        int current, int grant, int limit, int threshold, int count, bool retain)
+    {
+        long total = (long)current + grant;
+        if (current < 0 || grant <= 0 || grant >= limit || count <= 0 || total >= threshold)
+            return null;
+        return ((int)total, count - (retain ? 0 : 1));
+    }
+
+    private (int Template, int Count)[]? GiftRewards(int template) =>
+        new GiftPackageTableRow(manager.Table(KnownTableIds.GiftPackage).Row(template)).ReadFixedRewards();
 
     public PendingItemUse? Begin(byte[] save, ushort position, int sceneId)
     {
@@ -84,9 +80,9 @@ public sealed class ItemUseRuntime
         int experienceGrant = 0;
         if (useType == 3 && parameter == GiftScriptId)
         {
-            manager.Table(KnownTableIds.GiftPackage).Row(unit.Template);
+            if (GiftRewards(unit.Template) == null) return null;
         }
-        else if (useType == 27 && parameter > 0 && PrepareExperienceItem != null
+        else if (useType == 27 && parameter > 0
                  && item.BindingKind is 0 or 2)
         {
             experienceGrant = parameter;
@@ -113,30 +109,30 @@ public sealed class ItemUseRuntime
 
         int animation = use.Animation;
         int actingSkill = AnimationTableRow.Read(manager, animation).ActingSkill;
-        int steps = Math.Max(3, use.CastSeconds * (1000 / LogicStepMs));
-        if (steps > 65535)
+        long steps = Math.Max(3L, (long)use.CastSeconds * (1000 / LogicStepMs));
+        if (animation is < 0 or > ushort.MaxValue || steps > ushort.MaxValue)
             return null;
 
         bool keepItem = use.KeepItem;
-        return new PendingItemUse(unit.Id, unit.Template, animation, steps, keepItem, experienceGrant, actingSkill);
+        return new PendingItemUse(unit.Id, unit.Template, position, (ushort)animation, (ushort)steps,
+            keepItem, experienceGrant, actingSkill);
     }
 
-    public ItemUseFinishResult? Finish(byte[] save, PendingItemUse pending, int playerId, int sceneId, long now)
+    public ItemUseFinishResult? Finish(byte[] save, PendingItemUse pending, int sceneId, long now)
     {
-        var (units, capacities) = SavedInventory.Read(save);
+        var (units, _) = SavedInventory.Read(save);
         if (!units.TryGetValue(pending.ItemId, out var unit))
             return null;
 
-        if (Begin(save, unit.Position, sceneId) != pending)
+        if (Begin(save, pending.Position, sceneId) != pending)
             return null;
 
         var messages = new List<ServerMessage>();
         int count = unit.Quantity;
-        int remaining;
+        int remaining = count - (pending.KeepItem ? 0 : 1);
 
         if (pending.ExperienceGrant > 0)
         {
-            if (PrepareExperienceItem == null) return null;
             var atbs = PlayerAttributes.Read(save);
             var levelRow = LevelTableRow.Read(manager, atbs[PlayerAttributeIds.Level]);
             var result = PrepareExperienceItem(
@@ -155,15 +151,15 @@ public sealed class ItemUseRuntime
         }
         else
         {
-            var host = new WorldScriptHost(
-                tables: manager,
-                currentScriptKey: scriptKey,
-                currentScriptId: GiftScriptId);
-            host.EnsureScene(instance);
-            var player = host.EnsurePlayer(playerId);
-            PixelScriptVm.Execute(program, "Item_Use", [instance, playerId, unit.Template, 0L, 0L], host);
-            if (player.DwordTemp.GetValueOrDefault(SuccessTemp, 0) != 1)
-                return null;
+            var inventory = new GiftInventory(catalog, save, now);
+            foreach (var reward in GiftRewards(unit.Template)!)
+                if (!inventory.Add(reward.Template, reward.Count, MainBag, notice: 1))
+                    return null;
+            save = inventory.Save(save);
+            messages.AddRange(inventory.Messages);
+            // Rewards can stack onto the item being opened.
+            unit = SavedInventory.Read(save).Units[unit.Id];
+            count = unit.Quantity;
             remaining = count - (pending.KeepItem ? 0 : 1);
         }
 
