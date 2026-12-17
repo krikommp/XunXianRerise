@@ -133,8 +133,9 @@ public sealed class OnlineParties(OfflineControlPlane storage)
             {
                 long amount = shared / eligible.Length + (index < shared % eligible.Length ? 1 : 0);
                 if (amount == 0 || storage.ReadCharacter(player.AccountId, player.CharacterId) is not { } snapshot) continue;
-                int total = checked((int)(PlayerAttributes.Read(snapshot.Save).GetValueOrDefault(PlayerAttributeIds.Experience) + amount));
-                var updated = SavedPlayerState.UpdateAttributes(snapshot.Save, new Dictionary<int, int> { [PlayerAttributeIds.Experience] = total });
+                var save = storage.Materialize(snapshot);
+                int total = checked((int)(PlayerAttributes.Read(save).GetValueOrDefault(PlayerAttributeIds.Experience) + amount));
+                var updated = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [PlayerAttributeIds.Experience] = total });
                 storage.UpdateCharacter(snapshot, updated);
                 deliveries.Add(new(player, new PlayerAttribute(PlayerAttributeIds.Experience, total)));
             }

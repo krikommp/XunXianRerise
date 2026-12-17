@@ -75,8 +75,9 @@ public sealed class OnlineQuests(OfflineControlPlane storage, WorldModules modul
         {
             var quests = CurrentQuests(player, snapshot);
             if (!rules.CanComplete(rule, quests, player.SceneId)) return [];
-            var (updated, updatedQuests, rewards) = OnlineQuestRules.Complete(rule, snapshot.Save, quests);
-            storage.UpdateCharacter(snapshot, updated, quests: updatedQuests);
+            var materialized = storage.Materialize(snapshot);
+            var (updatedSave, updatedQuests, rewards) = OnlineQuestRules.Complete(rule, materialized, quests);
+            storage.UpdateCharacter(snapshot, updatedSave, quests: updatedQuests);
             player.LoadQuests(updatedQuests);
             attributes = rewards;
         }

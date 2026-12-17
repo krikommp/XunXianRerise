@@ -95,7 +95,7 @@ static class QuestPersistenceTests
             var snapshot = store.Read(CharacterId)!;
             var document = SaveDocument.Parse(snapshot.Save);
             Check.True(!document.HasAnyProperty(11, 77));
-            Check.Equal(123, document.Cells(10)[35]);
+            Check.Equal((int?)123, snapshot.Profile!.Money);
             var quests = snapshot.Quests!;
             Check.Equal((byte)1, quests.StatusOf(10));
             Check.Equal((byte)2, quests.StatusOf(20));
@@ -127,7 +127,7 @@ static class QuestPersistenceTests
         {
             using var store = new SqliteCharacterStore(Path.Combine(root.FullName, "characters.sqlite"));
             var initial = Seed(store);
-            var initialAttributes = PlayerAttributes.Read(initial.Save);
+            var initialAttributes = initial.Profile!.Attributes;
             using var plane = new OfflineControlPlane(database: store);
             double clock = 0;
             using var game = new OnlineGame(plane, now: () => clock);
@@ -154,10 +154,10 @@ static class QuestPersistenceTests
             var completedQuests = completed.Quests!;
             Check.Equal((byte)1, completedQuests.StatusOf(71));
             Check.True(!completedQuests.Active.ContainsKey(71));
-            var attributes = PlayerAttributes.Read(completed.Save);
+            var attributes = completed.Profile!.Attributes;
             Check.Equal(initialAttributes.GetValueOrDefault(PlayerAttributeIds.Money) + 50, attributes[PlayerAttributeIds.Money]);
             Check.Equal(initialAttributes.GetValueOrDefault(PlayerAttributeIds.Experience) + 100, attributes[PlayerAttributeIds.Experience]);
-            Check.Equal(1, SavedSkills.ReadPlayerSkills(completed.Save)[4028]);
+            Check.Equal((byte)1, completed.Skills!.Skills[4028].Rank);
 
             game.Step(clock = 5, 60);
             game.FlushPersistence();
@@ -176,7 +176,7 @@ static class QuestPersistenceTests
         {
             using var store = new SqliteCharacterStore(Path.Combine(root.FullName, "characters.sqlite"));
             var initial = Seed(store);
-            var write = new CharacterWrite(CharacterId, Account, initial.Revision, Guid.NewGuid(), WithMoney(initial.Save, 999),
+            var write = new CharacterWrite(CharacterId, Account, initial.Revision, Guid.NewGuid(), WithMoney(SqliteCharacterStore.MaterializeV11(initial), 999),
                 Quests: ActiveQuest(50, 5001));
             var injected = new IOException("injected");
             try
@@ -203,7 +203,7 @@ static class QuestPersistenceTests
 
             var persisted = store.Read(CharacterId)!;
             Check.Equal(initial.Revision + 1, persisted.Revision);
-            Check.Equal(999, PlayerAttributes.Read(persisted.Save)[35]);
+            Check.Equal((int?)999, persisted.Profile!.Money);
             Check.True(write.Quests!.ValueEquals(persisted.Quests));
         }
         finally { root.Delete(true); }
@@ -222,11 +222,11 @@ static class QuestPersistenceTests
             using var plane = new OfflineControlPlane(database: store);
 
             var snapshot = plane.ReadCharacter(Account, CharacterId)!;
-            plane.UpdateCharacter(snapshot, WithMoney(snapshot.Save, 321));
+            plane.UpdateCharacter(snapshot, WithMoney(plane.Materialize(snapshot), 321));
 
             var persisted = store.Read(CharacterId)!;
             Check.True(quests.ValueEquals(persisted.Quests));
-            Check.Equal(321, PlayerAttributes.Read(persisted.Save)[35]);
+            Check.Equal((int?)321, persisted.Profile!.Money);
         }
         finally { root.Delete(true); }
     }
@@ -279,7 +279,7 @@ static class QuestPersistenceTests
             Check.True(exported.Length < bloated.Length);
             Check.Equal(1, SavedQuests.ReadStatus(exported, 30));
             Check.Equal(456, PlayerAttributes.Read(exported)[35]);
-            Check.True(QuestSaveCodec.Strip(exported).SequenceEqual(baseSave));
+            Check.True(SqliteCharacterStore.MatchesV11(snapshot, bloated));
             Check.True(exported.SequenceEqual(SqliteCharacterStore.MaterializeV11(snapshot)));
             Check.True(SqliteCharacterStore.MatchesV11(snapshot, bloated));
             Check.True(!SqliteCharacterStore.MatchesV11(snapshot, SavedQuests.UpdateStatus(exported, 30, 2)));

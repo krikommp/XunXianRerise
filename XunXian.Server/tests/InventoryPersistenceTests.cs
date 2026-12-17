@@ -111,7 +111,7 @@ static class InventoryPersistenceTests
             using var store = new SqliteCharacterStore(path);
             var snapshot = store.Read(CharacterId)!;
             Check.True(!SaveDocument.Parse(snapshot.Save).HasAnyProperty(74, 17));
-            Check.Equal(42, PlayerAttributes.Read(snapshot.Save)[35]);
+            Check.Equal((int?)42, snapshot.Profile!.Money);
             var inventory = snapshot.Inventory!;
             Check.Equal(2, inventory.Items.Count);
             Check.True(inventory.Items[ItemA].Raw.AsSpan(28).SequenceEqual(first.AsSpan(28)));
@@ -131,7 +131,7 @@ static class InventoryPersistenceTests
             using var migrated = new SqliteDatabase(path);
             using var version = migrated.Prepare("PRAGMA user_version");
             Check.True(version.Step());
-            Check.Equal(2L, version.Integer(0));
+            Check.Equal(4L, version.Integer(0));
             using var payload = migrated.Prepare("SELECT payload FROM character_state WHERE id = ?1");
             payload.Bind(1, CharacterId.ToString());
             Check.True(payload.Step());
@@ -231,7 +231,7 @@ static class InventoryPersistenceTests
                 Items = new Dictionary<ulong, SavedItemRow> { [ItemA] = inventory.Items[ItemA] with { Position = 258 } },
             };
             var write = new CharacterWrite(CharacterId, Account, initial.Revision, Operation(2),
-                WithMoney(initial.Save, 555), Inventory: moved);
+                WithMoney(SqliteCharacterStore.MaterializeV11(initial), 555), Inventory: moved);
 
             try
             {
@@ -243,7 +243,7 @@ static class InventoryPersistenceTests
             var rolledBack = store.Read(CharacterId)!;
             Check.Equal(initial.Revision, rolledBack.Revision);
             Check.Equal((ushort)256, rolledBack.Inventory!.Items[ItemA].Position);
-            Check.Equal(42, PlayerAttributes.Read(rolledBack.Save)[35]);
+            Check.Equal((int?)42, rolledBack.Profile!.Money);
 
             Check.Equal(new CharacterReceipt(initial.Revision + 1, false), store.Commit(write));
             Check.Equal(new CharacterReceipt(initial.Revision + 1, true), store.Commit(write));
@@ -257,7 +257,7 @@ static class InventoryPersistenceTests
             var persisted = store.Read(CharacterId)!;
             Check.Equal(initial.Revision + 1, persisted.Revision);
             Check.Equal((ushort)258, persisted.Inventory!.Items[ItemA].Position);
-            Check.Equal(555, PlayerAttributes.Read(persisted.Save)[35]);
+            Check.Equal((int?)555, persisted.Profile!.Money);
         }
         finally { root.Delete(true); }
     }
@@ -273,11 +273,11 @@ static class InventoryPersistenceTests
             using var plane = new OfflineControlPlane(database: store);
 
             var snapshot = plane.ReadCharacter(Account, CharacterId)!;
-            plane.UpdateCharacter(snapshot, WithMoney(snapshot.Save, 888));
+            plane.UpdateCharacter(snapshot, WithMoney(plane.Materialize(snapshot), 888));
 
             var persisted = store.Read(CharacterId)!;
             Check.Equal((ushort)256, persisted.Inventory!.Items[ItemA].Position);
-            Check.Equal(888, PlayerAttributes.Read(persisted.Save)[35]);
+            Check.Equal((int?)888, persisted.Profile!.Money);
         }
         finally { root.Delete(true); }
     }

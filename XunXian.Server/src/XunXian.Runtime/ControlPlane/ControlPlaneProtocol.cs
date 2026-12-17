@@ -349,13 +349,15 @@ public sealed class OfflineControlPlane : IDisposable
     }
 
     public void UpdateCharacter(CharacterSnapshot expected, byte[] blob, CharacterResidence? residence = null,
-        CharacterTiming? timing = null, CharacterQuests? quests = null, CharacterInventory? inventory = null)
+        CharacterTiming? timing = null, CharacterQuests? quests = null, CharacterInventory? inventory = null,
+        CharacterProfile? profile = null, CharacterSkills? skills = null)
     {
         if (database != null)
         {
             writeQueue?.WaitForIdle(expected.Id);
             long tick = Math.Max(TimeTick(), expected.GameTick);
-            database.Commit(new(expected.Id, expected.Account, expected.Revision, Guid.NewGuid(), blob, residence, tick, timing, quests, inventory));
+            database.Commit(new(expected.Id, expected.Account, expected.Revision, Guid.NewGuid(), blob, residence, tick,
+                timing, quests, inventory, profile, skills));
         }
         else
         {

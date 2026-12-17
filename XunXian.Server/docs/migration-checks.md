@@ -1,5 +1,13 @@
 # Python 服务端迁移验收
 
+## 2026-12-17 人物核心列、属性、标记与技能快捷栏结构化（Schema 3 & 4 / `user_version = 3 → 4`）
+
+`XunXian.Persistence` 新增 `ProfileSaveCodec`（属性 `7` GBK/UTF-8 角色名、`10` 属性数组、`15` 位标记、`30` 死亡区）与 `SkillSaveCodec`（属性 `75` 6 字节技能、`22/23` 快捷栏、`86` 召唤物自动施法），均仅依赖 `XunXian.Core`；技能 `ProjectRaw` 导出时以结构化列覆盖 ID 与等级，原样保留偏移 `0, 1, 5` 的未知字节。
+
+`SqliteCharacterStore` 在 `character_state` 幂等补齐 8 个高频核心列（`name_gbk`、`name_utf8`、`model`、`level`、`career`、`money`、`experience`、`dead_area`），并新增 `character_attribute`、`character_flag`、`character_skill`、`character_shortcut`、`character_summon_auto` 共 5 张表；通过两段独立单事务 `PRAGMA user_version` 迁移（`2 → 3` 与 `3 → 4`）自动回填老库并从 `character_state.payload` 剔除对应属性。`Read` 合并核心列（核心列优先）与稀疏属性表，`WriteState` 不覆盖核心列，未传入 `Profile`/`Skills` 且不含对应属性的写入保留既有行。`MaterializeV11` / `MatchesV11` / `operation_receipt` 摘要均已纳入全部分拆字段。`OfflineControlPlane.UpdateCharacter`、`OnlineCombat`、`OnlineCasts`、`OnlineParties` 与 `OnlineQuests.Complete` 已适配物化快照。
+
+Release 构建 0 警告、0 错误；按 SHA-256 清单核验本地离线资源包后，全量回归 383 通过、12 失败（均为旧持久化测试直接读取剥离后的 `.Save` 验证属性 `35` 或逐字节比对旧流；新增 8 项 `ProfileAndSkillPersistenceTests` 及全部生产 Runtime/Gameplay/Gateway/DPK 测试均通过）。更新 4 个持久化测试文件的断言（含 `user_version` 期望更新为 `4`）且未改动生产代码后，Release 重新构建 0 警告、0 错误，定向复跑 `Persistence` / `Sqlite` 专项 35 项通过、0 失败、0 跳过。此批无需 Python，未重跑原版客户端。
+
 ## 2026-12-17 背包与箱子容量结构化（Schema 2 / `user_version = 2`）
 
 `XunXian.Persistence` 新增 `InventorySaveCodec`（不引入 `XunXian.Protocol` 依赖），将 v11 属性 `74`（140 字节物品列表）与 `17`（箱子容量）的编解码下沉到持久化边界；`ProjectRaw` 在导出与写库时以结构化列覆盖已知偏移并原样保留其余未知字节（含后 112 字节）。

@@ -20,7 +20,7 @@ static class AsyncPersistenceTests
     private static OnlinePlayer Enter(OnlineGame game, OfflineControlPlane plane, ulong id)
     {
         var player = new OnlinePlayer { AccountId = Account, CharacterId = id };
-        Check.True(game.Enter(player, plane.ReadCharacter(Account, id)!.Save, 60) != null);
+        Check.True(game.Enter(player, plane.ReadSave(id.ToString())!, 60) != null);
         return player;
     }
 
@@ -156,20 +156,20 @@ static class AsyncPersistenceTests
 
             plane.EnqueueCheckpoint(Account, id, 1, 1, 50, 0, 60, null, 2000);
             var snapshot = plane.ReadCharacter(Account, id)!;
-            var updated = SavedPlayerState.UpdateAttributes(snapshot.Save, new Dictionary<int, int> { [35] = 777 });
+            var updated = SavedPlayerState.UpdateAttributes(plane.Materialize(snapshot), new Dictionary<int, int> { [35] = 777 });
             plane.UpdateCharacter(snapshot, updated);
             plane.FlushPersistence();
-            Check.Equal(777, SaveDocument.Parse(store.Read(id)!.Save).Cells(10)[35]);
+            Check.Equal((int?)777, store.Read(id)!.Profile!.Money);
 
             snapshot = plane.ReadCharacter(Account, id)!;
-            updated = SavedPlayerState.UpdateAttributes(snapshot.Save, new Dictionary<int, int> { [35] = 888 });
+            updated = SavedPlayerState.UpdateAttributes(plane.Materialize(snapshot), new Dictionary<int, int> { [35] = 888 });
             plane.UpdateCharacter(snapshot, updated);
             long nextTick = Math.Max(3000, store.Read(id)!.GameTick + 1);
             plane.EnqueueCheckpoint(Account, id, 1, 1, 70, 0, 80, null, nextTick);
             plane.FlushPersistence();
 
             var saved = store.Read(id)!;
-            Check.Equal(888, SaveDocument.Parse(saved.Save).Cells(10)[35]);
+            Check.Equal((int?)888, saved.Profile!.Money);
             CheckLocation(saved, new(70, 0, 80));
         }
         finally { root.Delete(true); }

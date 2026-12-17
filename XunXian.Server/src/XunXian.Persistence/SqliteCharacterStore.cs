@@ -9,10 +9,12 @@ public sealed record SavedCooldown(int Group, long Ready);
 public sealed record CharacterTiming(SavedBuff[] Buffs, SavedCooldown[] Cooldowns);
 public sealed record CharacterSnapshot(ulong Id, ulong Account, long Revision, byte[] Save,
     CharacterResidence? Residence = null, long GameTick = 0, CharacterTiming? Timing = null,
-    CharacterQuests? Quests = null, CharacterInventory? Inventory = null);
+    CharacterQuests? Quests = null, CharacterInventory? Inventory = null,
+    CharacterProfile? Profile = null, CharacterSkills? Skills = null);
 public sealed record CharacterWrite(ulong Id, ulong Account, long ExpectedRevision, Guid OperationId, byte[] Save,
     CharacterResidence? Residence = null, long? GameTick = null, CharacterTiming? Timing = null,
-    CharacterQuests? Quests = null, CharacterInventory? Inventory = null);
+    CharacterQuests? Quests = null, CharacterInventory? Inventory = null,
+    CharacterProfile? Profile = null, CharacterSkills? Skills = null);
 public sealed record CharacterReceipt(long Revision, bool Replayed);
 public sealed record CharacterCheckpoint(
     ulong Id, ulong Account, int Scene, int Line,
@@ -55,6 +57,8 @@ public sealed class SqliteCharacterStore : IDisposable
                 revision INTEGER NOT NULL CHECK(revision > 0), scene INTEGER, line INTEGER,
                 x INTEGER, y INTEGER, z INTEGER, home INTEGER, guild TEXT, tick INTEGER NOT NULL,
                 format INTEGER NOT NULL CHECK(format = 11), payload BLOB NOT NULL,
+                name_gbk BLOB, name_utf8 TEXT, model INTEGER, level INTEGER, career INTEGER,
+                money INTEGER, experience INTEGER, dead_area INTEGER,
                 UNIQUE(account, slot)
             );
             CREATE TABLE IF NOT EXISTS operation_receipt (
@@ -113,6 +117,37 @@ public sealed class SqliteCharacterStore : IDisposable
                 capacity INTEGER NOT NULL CHECK(capacity BETWEEN 0 AND 255),
                 PRIMARY KEY(id, box)
             );
+            CREATE TABLE IF NOT EXISTS character_attribute (
+                id TEXT NOT NULL REFERENCES character_state(id),
+                attr_id INTEGER NOT NULL CHECK(attr_id >= 0),
+                value INTEGER NOT NULL,
+                PRIMARY KEY(id, attr_id)
+            );
+            CREATE TABLE IF NOT EXISTS character_flag (
+                id TEXT NOT NULL REFERENCES character_state(id),
+                flag_id INTEGER NOT NULL CHECK(flag_id >= 0),
+                PRIMARY KEY(id, flag_id)
+            );
+            CREATE TABLE IF NOT EXISTS character_skill (
+                id TEXT NOT NULL REFERENCES character_state(id),
+                skill_id INTEGER NOT NULL CHECK(skill_id BETWEEN 1 AND 65535),
+                rank INTEGER NOT NULL CHECK(rank BETWEEN 0 AND 255),
+                raw BLOB NOT NULL CHECK(length(raw) = 6),
+                PRIMARY KEY(id, skill_id)
+            );
+            CREATE TABLE IF NOT EXISTS character_shortcut (
+                id TEXT NOT NULL REFERENCES character_state(id),
+                slot INTEGER NOT NULL CHECK(slot >= 0),
+                kind INTEGER NOT NULL,
+                action INTEGER NOT NULL,
+                PRIMARY KEY(id, slot)
+            );
+            CREATE TABLE IF NOT EXISTS character_summon_auto (
+                id TEXT NOT NULL REFERENCES character_state(id),
+                slot INTEGER NOT NULL CHECK(slot >= 0),
+                skill_id INTEGER NOT NULL CHECK(skill_id BETWEEN 0 AND 65535),
+                PRIMARY KEY(id, slot)
+            );
             """);
 
         Migrate(db, 1, static (database, id, payload) =>
@@ -132,10 +167,43 @@ public sealed class SqliteCharacterStore : IDisposable
             WriteInventory(database, ulong.Parse(id), null, inventory);
             return InventorySaveCodec.Strip(document);
         });
+        Migrate(db, 3, static (database, id, payload) =>
+        {
+            var document = SaveDocument.Parse(payload);
+            if (!ProfileSaveCodec.HasProfileProperties(document)) return null;
+            var profile = ProfileSaveCodec.Read(document);
+            ProfileSaveCodec.Validate(profile);
+            WriteProfile(database, ulong.Parse(id), null, profile);
+            return ProfileSaveCodec.Strip(document);
+        }, EnsureCharacterStateColumns);
+        Migrate(db, 4, static (database, id, payload) =>
+        {
+            var document = SaveDocument.Parse(payload);
+            if (!SkillSaveCodec.HasSkillProperties(document)) return null;
+            var skills = SkillSaveCodec.Read(document);
+            SkillSaveCodec.Validate(skills);
+            WriteSkills(database, ulong.Parse(id), null, skills);
+            return SkillSaveCodec.Strip(document);
+        });
+    }
+
+    private static void EnsureCharacterStateColumns(SqliteDatabase db)
+    {
+        HashSet<string> existing = new(StringComparer.OrdinalIgnoreCase);
+        using (var columns = db.Prepare("PRAGMA table_info(character_state)"))
+            while (columns.Step()) existing.Add(columns.Text(1));
+
+        (string Name, string Type)[] required =
+        [
+            ("name_gbk", "BLOB"), ("name_utf8", "TEXT"), ("model", "INTEGER"), ("level", "INTEGER"),
+            ("career", "INTEGER"), ("money", "INTEGER"), ("experience", "INTEGER"), ("dead_area", "INTEGER")
+        ];
+        foreach (var (name, type) in required)
+            if (!existing.Contains(name)) db.Execute($"ALTER TABLE character_state ADD COLUMN {name} {type}");
     }
 
     private static void Migrate(SqliteDatabase db, int targetVersion,
-        Func<SqliteDatabase, string, byte[], byte[]?> migratePayload)
+        Func<SqliteDatabase, string, byte[], byte[]?> migratePayload, Action<SqliteDatabase>? prepare = null)
     {
         if (SchemaVersion(db) >= targetVersion) return;
         db.Execute("BEGIN IMMEDIATE");
@@ -143,6 +211,7 @@ public sealed class SqliteCharacterStore : IDisposable
         {
             if (SchemaVersion(db) < targetVersion)
             {
+                prepare?.Invoke(db);
                 List<(string Id, byte[] Payload)> characters = [];
                 using (var rows = db.Prepare("SELECT id, payload FROM character_state"))
                     while (rows.Step()) characters.Add((rows.Text(0), rows.Blob(1)));
@@ -226,8 +295,12 @@ public sealed class SqliteCharacterStore : IDisposable
 
     public static byte[] MaterializeV11(CharacterSnapshot snapshot)
     {
-        var blob = snapshot.Quests == null ? snapshot.Save : QuestSaveCodec.AppendTo(snapshot.Save, snapshot.Quests);
-        return snapshot.Inventory == null ? blob : InventorySaveCodec.AppendTo(blob, snapshot.Inventory);
+        var blob = snapshot.Save;
+        if (snapshot.Profile != null) blob = ProfileSaveCodec.AppendTo(blob, snapshot.Profile);
+        if (snapshot.Quests != null) blob = QuestSaveCodec.AppendTo(blob, snapshot.Quests);
+        if (snapshot.Inventory != null) blob = InventorySaveCodec.AppendTo(blob, snapshot.Inventory);
+        if (snapshot.Skills != null) blob = SkillSaveCodec.AppendTo(blob, snapshot.Skills);
+        return blob;
     }
 
     public static bool MatchesV11(CharacterSnapshot snapshot, byte[] candidateV11)
@@ -237,18 +310,26 @@ public sealed class SqliteCharacterStore : IDisposable
         var candidateInventory = InventorySaveCodec.Read(document);
         var candidateBase = StripStructuredProperties(document);
         return snapshot.Save.SequenceEqual(candidateBase) &&
+            (snapshot.Profile ?? CharacterProfile.Empty).ValueEquals(ProfileSaveCodec.Read(document)) &&
             (snapshot.Quests ?? CharacterQuests.Empty).ValueEquals(candidateQuests) &&
-            (snapshot.Inventory ?? CharacterInventory.Empty).ValueEquals(candidateInventory);
+            (snapshot.Inventory ?? CharacterInventory.Empty).ValueEquals(candidateInventory) &&
+            (snapshot.Skills ?? CharacterSkills.Empty).ValueEquals(SkillSaveCodec.Read(document));
     }
 
     private static byte[] StripStructuredProperties(SaveDocument document) =>
-        document.WithoutProperties(QuestSaveCodec.FlagProperty, QuestSaveCodec.ListProperty,
-            InventorySaveCodec.ItemsProperty, InventorySaveCodec.CapacitiesProperty);
+        document.WithoutProperties(ProfileSaveCodec.NameProperty, ProfileSaveCodec.AttributesProperty,
+            ProfileSaveCodec.FlagsProperty, ProfileSaveCodec.DeadAreaProperty,
+            QuestSaveCodec.FlagProperty, QuestSaveCodec.ListProperty,
+            InventorySaveCodec.ItemsProperty, InventorySaveCodec.CapacitiesProperty,
+            SkillSaveCodec.SkillsProperty, SkillSaveCodec.ShortcutKindsProperty, SkillSaveCodec.ShortcutActionsProperty,
+            SkillSaveCodec.SummonAutoProperty);
 
     private static CharacterSnapshot? Read(SqliteDatabase db, ulong id)
     {
         using var select = db.Prepare("""
-            SELECT account, revision, payload, scene, line, x, y, z, home, guild, tick FROM character_state WHERE id=?1
+            SELECT account, revision, payload, scene, line, x, y, z, home, guild, tick,
+                name_gbk, name_utf8, model, level, career, money, experience, dead_area
+            FROM character_state WHERE id=?1
             """);
         select.Bind(1, id.ToString());
         if (!select.Step()) return null;
@@ -264,8 +345,200 @@ public sealed class SqliteCharacterStore : IDisposable
         }
         CharacterResidence? residence = select.IsNull(8) ? null :
             new(checked((byte)select.Integer(8)), select.IsNull(9) ? null : ulong.Parse(select.Text(9)));
+        int? Core(int column) => select.IsNull(column) ? null : checked((int)select.Integer(column));
+        var profile = ReadProfile(db, id, select.IsNull(11) ? null : select.Blob(11),
+            select.IsNull(12) ? null : select.Text(12), Core(13), Core(14), Core(15), Core(16), Core(17),
+            select.IsNull(18) ? null : checked((ushort)select.Integer(18)));
         return new(id, ulong.Parse(select.Text(0)), select.Integer(1), blob, residence, select.Integer(10),
-            ReadTiming(db, id), ReadQuests(db, id.ToString()), ReadInventory(db, id));
+            ReadTiming(db, id), ReadQuests(db, id.ToString()), ReadInventory(db, id), profile, ReadSkills(db, id));
+    }
+
+    private static CharacterProfile ReadProfile(SqliteDatabase db, ulong id, byte[]? nameGbk, string? nameUtf8,
+        int? model, int? level, int? career, int? money, int? experience, ushort? deadArea)
+    {
+        string key = id.ToString();
+        Dictionary<int, int> attributes = [];
+        using (var rows = db.Prepare("SELECT attr_id, value FROM character_attribute WHERE id=?1"))
+        {
+            rows.Bind(1, key);
+            while (rows.Step()) attributes.Add(checked((int)rows.Integer(0)), checked((int)rows.Integer(1)));
+        }
+        if (model is int modelValue) attributes[PlayerAttributeIds.Model] = modelValue;
+        if (level is int levelValue) attributes[PlayerAttributeIds.Level] = levelValue;
+        if (career is int careerValue) attributes[PlayerAttributeIds.Career] = careerValue;
+        if (money is int moneyValue) attributes[PlayerAttributeIds.Money] = moneyValue;
+        if (experience is int experienceValue) attributes[PlayerAttributeIds.Experience] = experienceValue;
+
+        HashSet<int> flags = [];
+        using (var rows = db.Prepare("SELECT flag_id FROM character_flag WHERE id=?1"))
+        {
+            rows.Bind(1, key);
+            while (rows.Step()) flags.Add(checked((int)rows.Integer(0)));
+        }
+        return new(nameGbk, nameUtf8, deadArea, attributes, flags);
+    }
+
+    private static CharacterSkills ReadSkills(SqliteDatabase db, ulong id)
+    {
+        string key = id.ToString();
+        Dictionary<ushort, SavedSkillRow> skills = [];
+        using (var rows = db.Prepare("SELECT skill_id, rank, raw FROM character_skill WHERE id=?1"))
+        {
+            rows.Bind(1, key);
+            while (rows.Step())
+            {
+                ushort skillId = checked((ushort)rows.Integer(0));
+                skills.Add(skillId, new(skillId, checked((byte)rows.Integer(1)), rows.Blob(2)));
+            }
+        }
+
+        Dictionary<int, SavedShortcutRow> shortcuts = [];
+        using (var rows = db.Prepare("SELECT slot, kind, action FROM character_shortcut WHERE id=?1"))
+        {
+            rows.Bind(1, key);
+            while (rows.Step())
+            {
+                int slot = checked((int)rows.Integer(0));
+                shortcuts.Add(slot, new(slot, checked((int)rows.Integer(1)), checked((int)rows.Integer(2))));
+            }
+        }
+
+        Dictionary<int, ushort> summonAuto = [];
+        using (var rows = db.Prepare("SELECT slot, skill_id FROM character_summon_auto WHERE id=?1"))
+        {
+            rows.Bind(1, key);
+            while (rows.Step()) summonAuto.Add(checked((int)rows.Integer(0)), checked((ushort)rows.Integer(1)));
+        }
+        return new(skills, shortcuts, summonAuto);
+    }
+
+    private static void WriteProfile(SqliteDatabase db, ulong id, CharacterProfile? previous, CharacterProfile next)
+    {
+        string key = id.ToString();
+        using (var update = db.Prepare("""
+            UPDATE character_state SET name_gbk=?2, name_utf8=?3, model=?4, level=?5, career=?6,
+                money=?7, experience=?8, dead_area=?9 WHERE id=?1
+            """))
+        {
+            void Optional(int index, long? value)
+            {
+                if (value is long number) update.Bind(index, number);
+                else update.Null(index);
+            }
+            update.Bind(1, key);
+            if (next.NameGbk is byte[] nameGbk) update.Bind(2, nameGbk); else update.Null(2);
+            var nameUtf8 = next.NameUtf8 ?? (next.NameGbk != null ? ProfileSaveCodec.DecodeNameUtf8(next.NameGbk) : null);
+            if (nameUtf8 != null) update.Bind(3, nameUtf8); else update.Null(3);
+            Optional(4, next.Model);
+            Optional(5, next.Level);
+            Optional(6, next.Career);
+            Optional(7, next.Money);
+            Optional(8, next.Experience);
+            Optional(9, next.DeadArea);
+            update.Step();
+        }
+
+        var old = previous ?? CharacterProfile.Empty;
+        foreach (int attrId in old.Attributes.Keys)
+        {
+            if (ProfileSaveCodec.IsCoreAttribute(attrId) || next.Attributes.ContainsKey(attrId)) continue;
+            DeleteStructuredRow(db, "DELETE FROM character_attribute WHERE id=?1 AND attr_id=?2", key, attrId);
+        }
+        foreach (var (attrId, value) in next.Attributes)
+        {
+            if (ProfileSaveCodec.IsCoreAttribute(attrId) ||
+                old.Attributes.TryGetValue(attrId, out int oldValue) && oldValue == value) continue;
+            using var upsert = db.Prepare("""
+                INSERT INTO character_attribute(id, attr_id, value) VALUES(?1, ?2, ?3)
+                ON CONFLICT(id, attr_id) DO UPDATE SET value=excluded.value
+                """);
+            upsert.Bind(1, key);
+            upsert.Bind(2, attrId);
+            upsert.Bind(3, value);
+            upsert.Step();
+        }
+        foreach (int flagId in old.Flags)
+        {
+            if (next.Flags.Contains(flagId)) continue;
+            DeleteStructuredRow(db, "DELETE FROM character_flag WHERE id=?1 AND flag_id=?2", key, flagId);
+        }
+        foreach (int flagId in next.Flags)
+        {
+            if (old.Flags.Contains(flagId)) continue;
+            using var insert = db.Prepare("INSERT OR IGNORE INTO character_flag(id, flag_id) VALUES(?1, ?2)");
+            insert.Bind(1, key);
+            insert.Bind(2, flagId);
+            insert.Step();
+        }
+    }
+
+    private static void WriteSkills(SqliteDatabase db, ulong id, CharacterSkills? previous, CharacterSkills next)
+    {
+        string key = id.ToString();
+        var old = previous ?? CharacterSkills.Empty;
+        foreach (ushort skillId in old.Skills.Keys)
+        {
+            if (next.Skills.ContainsKey(skillId)) continue;
+            DeleteStructuredRow(db, "DELETE FROM character_skill WHERE id=?1 AND skill_id=?2", key, skillId);
+        }
+        foreach (var (skillId, row) in next.Skills)
+        {
+            if (old.Skills.TryGetValue(skillId, out var oldRow) && SkillSaveCodec.SameSkill(oldRow, row)) continue;
+            using var upsert = db.Prepare("""
+                INSERT INTO character_skill(id, skill_id, rank, raw) VALUES(?1, ?2, ?3, ?4)
+                ON CONFLICT(id, skill_id) DO UPDATE SET rank=excluded.rank, raw=excluded.raw
+                """);
+            upsert.Bind(1, key);
+            upsert.Bind(2, skillId);
+            upsert.Bind(3, row.Rank);
+            upsert.Bind(4, SkillSaveCodec.ProjectRaw(row));
+            upsert.Step();
+        }
+
+        foreach (int slot in old.Shortcuts.Keys)
+        {
+            if (next.Shortcuts.ContainsKey(slot)) continue;
+            DeleteStructuredRow(db, "DELETE FROM character_shortcut WHERE id=?1 AND slot=?2", key, slot);
+        }
+        foreach (var (slot, row) in next.Shortcuts)
+        {
+            if (old.Shortcuts.TryGetValue(slot, out var oldRow) && oldRow == row) continue;
+            using var upsert = db.Prepare("""
+                INSERT INTO character_shortcut(id, slot, kind, action) VALUES(?1, ?2, ?3, ?4)
+                ON CONFLICT(id, slot) DO UPDATE SET kind=excluded.kind, action=excluded.action
+                """);
+            upsert.Bind(1, key);
+            upsert.Bind(2, slot);
+            upsert.Bind(3, row.Kind);
+            upsert.Bind(4, row.Action);
+            upsert.Step();
+        }
+
+        foreach (int slot in old.SummonAuto.Keys)
+        {
+            if (next.SummonAuto.ContainsKey(slot)) continue;
+            DeleteStructuredRow(db, "DELETE FROM character_summon_auto WHERE id=?1 AND slot=?2", key, slot);
+        }
+        foreach (var (slot, skillId) in next.SummonAuto)
+        {
+            if (old.SummonAuto.TryGetValue(slot, out ushort oldSkillId) && oldSkillId == skillId) continue;
+            using var upsert = db.Prepare("""
+                INSERT INTO character_summon_auto(id, slot, skill_id) VALUES(?1, ?2, ?3)
+                ON CONFLICT(id, slot) DO UPDATE SET skill_id=excluded.skill_id
+                """);
+            upsert.Bind(1, key);
+            upsert.Bind(2, slot);
+            upsert.Bind(3, skillId);
+            upsert.Step();
+        }
+    }
+
+    private static void DeleteStructuredRow(SqliteDatabase db, string sql, string key, int rowId)
+    {
+        using var delete = db.Prepare(sql);
+        delete.Bind(1, key);
+        delete.Bind(2, rowId);
+        delete.Step();
     }
 
     private static CharacterTiming ReadTiming(SqliteDatabase db, ulong id)
@@ -528,20 +801,41 @@ public sealed class SqliteCharacterStore : IDisposable
         var location = SavedLocation.Read(document);
         bool saveHasQuests = QuestSaveCodec.HasQuestProperties(document);
         bool saveHasInventory = InventorySaveCodec.HasInventoryProperties(document);
+        bool saveHasProfile = ProfileSaveCodec.HasProfileProperties(document);
+        bool saveHasSkills = SkillSaveCodec.HasSkillProperties(document);
         var effectiveQuests = write.Quests ?? (saveHasQuests ? QuestSaveCodec.Read(document) : null);
         var effectiveInventory = write.Inventory ?? (saveHasInventory ? InventorySaveCodec.Read(document) : null);
-        byte[] baseSave = saveHasQuests || saveHasInventory ? StripStructuredProperties(document) : write.Save;
+        var effectiveProfile = write.Profile ?? (saveHasProfile ? ProfileSaveCodec.Read(document) : null);
+        var effectiveSkills = write.Skills ?? (saveHasSkills ? SkillSaveCodec.Read(document) : null);
+        byte[] baseSave = saveHasQuests || saveHasInventory || saveHasProfile || saveHasSkills
+            ? StripStructuredProperties(document) : write.Save;
         if (effectiveQuests != null) QuestSaveCodec.Validate(effectiveQuests);
         if (effectiveInventory != null) InventorySaveCodec.Validate(effectiveInventory);
-        byte[] digest = Digest(write, baseSave, effectiveQuests, effectiveInventory);
+        if (effectiveProfile != null) ProfileSaveCodec.Validate(effectiveProfile);
+        if (effectiveSkills != null) SkillSaveCodec.Validate(effectiveSkills);
+        byte[] digest = Digest(write, baseSave, effectiveQuests, effectiveInventory, effectiveProfile, effectiveSkills);
         List<byte[]> legacyDigests = [];
-        if (saveHasInventory && write.Inventory == null)
-            legacyDigests.Add(Digest(write, saveHasQuests ? QuestSaveCodec.Strip(document) : write.Save, effectiveQuests, null));
-        if (saveHasQuests && write.Quests == null && write.Inventory == null)
-            legacyDigests.Add(Digest(write, write.Save, null, null));
+        if (write.Profile == null && write.Skills == null)
+        {
+            if (saveHasProfile || saveHasSkills)
+            {
+                var schema2Save = saveHasQuests || saveHasInventory
+                    ? document.WithoutProperties(QuestSaveCodec.FlagProperty, QuestSaveCodec.ListProperty,
+                        InventorySaveCodec.ItemsProperty, InventorySaveCodec.CapacitiesProperty)
+                    : write.Save;
+                legacyDigests.Add(Digest(write, schema2Save, effectiveQuests, effectiveInventory));
+            }
+            if (saveHasInventory && write.Inventory == null)
+                legacyDigests.Add(Digest(write, saveHasQuests ? QuestSaveCodec.Strip(document) : write.Save, effectiveQuests, null));
+            if (saveHasQuests && write.Quests == null && write.Inventory == null)
+                legacyDigests.Add(Digest(write, write.Save, null, null));
+        }
         lock (gate)
-            return Commit(Connection(), write with { Save = baseSave, Quests = effectiveQuests, Inventory = effectiveInventory },
-                beforeCommit, location, digest, legacyDigests);
+            return Commit(Connection(), write with
+            {
+                Save = baseSave, Quests = effectiveQuests, Inventory = effectiveInventory,
+                Profile = effectiveProfile, Skills = effectiveSkills
+            }, beforeCommit, location, digest, legacyDigests);
     }
 
     private static CharacterReceipt Commit(SqliteDatabase db, CharacterWrite write, Action? beforeCommit,
@@ -562,8 +856,10 @@ public sealed class SqliteCharacterStore : IDisposable
             long revision = checked(write.ExpectedRevision + 1);
             var slot = previous == null ? FindSlot(db, write.Account) : 0;
             WriteState(db, write, previous, revision, slot, location);
+            if (write.Profile != null) WriteProfile(db, write.Id, previous?.Profile, write.Profile);
             if (write.Quests != null) WriteQuests(db, write.Id.ToString(), previous?.Quests, write.Quests);
             if (write.Inventory != null) WriteInventory(db, write.Id, previous?.Inventory, write.Inventory);
+            if (write.Skills != null) WriteSkills(db, write.Id, previous?.Skills, write.Skills);
             if (write.Timing != null) WriteTiming(db, write.Id, write.Timing);
             using (var receipt = db.Prepare("INSERT INTO operation_receipt(id, operation, revision, digest) VALUES(?1, ?2, ?3, ?4)"))
             {
@@ -766,10 +1062,13 @@ public sealed class SqliteCharacterStore : IDisposable
         if (db.Changes != 1) throw new CharacterConflictException("character revision changed");
     }
 
-    private static byte[] Digest(CharacterWrite write, byte[] baseSave, CharacterQuests? quests, CharacterInventory? inventory)
+    private static byte[] Digest(CharacterWrite write, byte[] baseSave, CharacterQuests? quests, CharacterInventory? inventory,
+        CharacterProfile? profile = null, CharacterSkills? skills = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         if (inventory != null) hash.AppendData([0xff]);
+        if (profile != null) hash.AppendData([0xfe]);
+        if (skills != null) hash.AppendData([0xfd]);
         var metadata = FormattableString.Invariant($"{write.Account}/{write.ExpectedRevision}/{write.Residence?.HomeLine}/{write.Residence?.Guild}/{write.GameTick}");
         hash.AppendData(System.Text.Encoding.ASCII.GetBytes(metadata));
         hash.AppendData([0]);
@@ -778,6 +1077,8 @@ public sealed class SqliteCharacterStore : IDisposable
             hash.AppendData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(write.Timing));
         if (quests != null) QuestSaveCodec.AppendCanonicalDigest(hash, quests);
         if (inventory != null) InventorySaveCodec.AppendCanonicalDigest(hash, inventory);
+        if (profile != null) ProfileSaveCodec.AppendCanonicalDigest(hash, profile);
+        if (skills != null) SkillSaveCodec.AppendCanonicalDigest(hash, skills);
         return hash.GetHashAndReset();
     }
 
