@@ -72,11 +72,20 @@ static class EquipmentTests
         Check.True(Move(SavedPlayerState.UpdateAttributes(eligible, new Dictionary<int, int> { [7] = -1 })) == null);
         cells[33] = "0";
         Check.True(Move(eligible) == null);
-        cells = Item("101");
+        cells = Item("999");
         Check.True(Move(blob) == null);
         cells = Item();
         Check.True(Move(Save(Unit(1, 200, flags: 16))) == null);
         Check.True(Move(Save(Unit(1, 200).WithQuantity(2))) == null);
+    }
+
+    [Test]
+    static void sword_box_uses_fabao_slot_1811()
+    {
+        var cells = Item("101");
+        var save = Save(Unit(1, 200));
+        var moved = EquipmentRuntime.MoveSavedEquipment((_, _) => cells, save, 200, 9);
+        Check.Equal((ushort)1811, moved!.Destination);
     }
 
     [Test]

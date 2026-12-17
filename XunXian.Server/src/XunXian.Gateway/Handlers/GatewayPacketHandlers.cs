@@ -92,7 +92,7 @@ public sealed class GatewayPacketHandlers
                 PrivateChatMessage chat => DeliverPrivateChat(session, chat, allPeers),
                 SelectTarget target => Deliver(Game.SelectTarget(session.Player, target.TargetId, sightRadius), allPeers),
                 ChangeMoveMethod move => Deliver(Game.ChangeMoveMethod(session.Player, move.Method, sightRadius), allPeers),
-                WorldSkillTaskCommand skill => Deliver(Game.Cast(session.Player, new(skill.SkillId, skill.TargetId), sightRadius), allPeers),
+                WorldSkillTaskCommand skill => Deliver(Game.UseInventorySkill(session.Player, skill, sightRadius), allPeers),
                 WorldTaskCommand task => Deliver(Game.Move(session.Player, new(task.StartsMovement, task.StopsMovement,
                     new(task.X, task.Y, task.Z), task.AreaId, task.Predicted), sightRadius), allPeers),
                 OpenLoot loot => Deliver(Game.OpenLoot(session.Player, loot.TargetId), allPeers),

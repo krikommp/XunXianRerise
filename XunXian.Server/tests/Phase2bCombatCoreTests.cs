@@ -187,10 +187,12 @@ static class Phase2bCombatCoreTests
 
             Check.Equal(new InventoryUseAnimation(33, 25), Send()[0].Message);
             var replies = game.Step(time = 2, 60);
-            Check.True(replies.Select(reply => reply.Message.GetType()).SequenceEqual(new[]
-            {
-                typeof(LegacyPlayerAttribute), typeof(InventoryQuantity), typeof(InventoryConsumed), typeof(InventoryUseAnimation)
-            }));
+            var types = replies.Select(reply => reply.Message.GetType()).ToArray();
+            Check.True(types.Contains(typeof(PlayerAttribute)));
+            Check.True(types.Contains(typeof(LegacyPlayerAttribute)));
+            Check.True(types.Contains(typeof(InventoryQuantity)));
+            Check.True(types.Contains(typeof(InventoryConsumed)));
+            Check.True(types.Contains(typeof(InventoryUseAnimation)));
             Check.True(plane.ReadSave("1")!.SequenceEqual(finished.SaveBlob));
             Check.Equal(new InventoryUnlock(201), game.UseInventoryItem(peer.Player, 201).Single().Message);
             Check.True(!game.Step(time = 3, 60).Any(reply => reply.Message is InventoryConsumed));

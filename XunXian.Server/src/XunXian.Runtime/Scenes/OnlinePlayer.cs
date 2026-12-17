@@ -28,6 +28,7 @@ public class OnlinePlayer
     }
     internal List<OnlineCombat.ProjectileImpact> SkillProjectiles { get; } = [];
     internal (PendingItemUse Item, double Due)? ItemUse { get; set; }
+    internal uint ItemUseSeed { get; set; }
     internal Dictionary<ushort, OnlineCombat.PeriodicRage> SkillRageStates { get; } = [];
     internal void ClearSkillProjectiles()
     {
@@ -239,6 +240,7 @@ public class OnlinePlayer
         OnlineCast = null;
         SkillApproach = null;
         ItemUse = null;
+        ItemUseSeed = 0;
         ClearSkillProjectiles();
     }
 

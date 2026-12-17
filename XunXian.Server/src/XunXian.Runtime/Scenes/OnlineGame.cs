@@ -533,6 +533,11 @@ public sealed partial class OnlineGame : IDisposable
     public IReadOnlyList<WorldDelivery> Cast(OnlinePlayer player, CastIntent intent, double sight) =>
         Registered(player) && player.ItemUse == null ? Combat.HandleSkillCast(player, intent, Peers(player), sight) : [];
 
+    public IReadOnlyList<WorldDelivery> UseInventorySkill(OnlinePlayer player, WorldSkillTaskCommand request, double sight) =>
+        request.SkillId == ItemUseRuntime.PotionSkillId
+            ? UseInventoryItem(player, request.Argument, request.TargetId, 0, sight)
+            : Cast(player, new(request.SkillId, request.TargetId), sight);
+
     public IReadOnlyList<WorldDelivery> SelectTarget(OnlinePlayer player, ushort target, double sight) =>
         Registered(player) ? Combat.HandleTargetSelection(player, target, Peers(player), sight) : [];
 

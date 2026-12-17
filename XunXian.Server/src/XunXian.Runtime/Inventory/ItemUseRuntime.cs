@@ -14,7 +14,9 @@ public sealed record PendingItemUse(
     ushort Steps,
     bool KeepItem,
     int ExperienceGrant = 0,
-    int ActingSkill = 0);
+    int ActingSkill = 0,
+    int HealthRestore = 0,
+    int ManaRestore = 0);
 
 public sealed record ItemUseFinishResult(byte[] SaveBlob, IReadOnlyList<ServerMessage> Messages);
 
@@ -23,6 +25,8 @@ public sealed class ItemUseRuntime
     public const int GiftScriptId = 1311;
     public const int MainBag = 1;
     public const int LogicStepMs = 40;
+    public const int PotionUseType = 5;
+    public const int PotionSkillId = 17;
 
     public static IReadOnlyList<int> TableIds { get; } =
         [KnownTableIds.Level, KnownTableIds.ItemUse, KnownTableIds.Animation, KnownTableIds.GiftPackage];
@@ -72,7 +76,7 @@ public sealed class ItemUseRuntime
             return null;
 
         var use = ItemUseTableRow.Read(manager, useId);
-        if (use.HasUnsupportedExtraColumns())
+        if (use.UseType != PotionUseType && use.HasUnsupportedExtraColumns())
             return null;
 
         int useType = use.UseType;
@@ -86,6 +90,13 @@ public sealed class ItemUseRuntime
                  && item.BindingKind is 0 or 2)
         {
             experienceGrant = parameter;
+        }
+        else if (useType == PotionUseType && use.Row.Cells.Length > 4)
+        {
+            int health = TableReader.ParseInt(string.IsNullOrWhiteSpace(use.Row.Cells[3]) ? "0" : use.Row.Cells[3]);
+            int mana = TableReader.ParseInt(string.IsNullOrWhiteSpace(use.Row.Cells[4]) ? "0" : use.Row.Cells[4]);
+            if (health <= 0 && mana <= 0) return null;
+            experienceGrant = 0;
         }
         else
         {
@@ -108,17 +119,20 @@ public sealed class ItemUseRuntime
         }
 
         int animation = use.Animation;
-        int actingSkill = AnimationTableRow.Read(manager, animation).ActingSkill;
+        int actingSkill = useType == PotionUseType ? parameter : AnimationTableRow.Read(manager, animation).ActingSkill;
+        int healthRestore = useType == PotionUseType ? TableReader.ParseInt(string.IsNullOrWhiteSpace(use.Row.Cells[3]) ? "0" : use.Row.Cells[3]) : 0;
+        int manaRestore = useType == PotionUseType ? TableReader.ParseInt(string.IsNullOrWhiteSpace(use.Row.Cells[4]) ? "0" : use.Row.Cells[4]) : 0;
         long steps = Math.Max(3L, (long)use.CastSeconds * (1000 / LogicStepMs));
         if (animation is < 0 or > ushort.MaxValue || steps > ushort.MaxValue)
             return null;
 
         bool keepItem = use.KeepItem;
         return new PendingItemUse(unit.Id, unit.Template, position, (ushort)animation, (ushort)steps,
-            keepItem, experienceGrant, actingSkill);
+            keepItem, experienceGrant, actingSkill, healthRestore, manaRestore);
     }
 
-    public ItemUseFinishResult? Finish(byte[] save, PendingItemUse pending, int sceneId, long now)
+    public ItemUseFinishResult? Finish(byte[] save, PendingItemUse pending, int sceneId, long now,
+        int maxHealth = int.MaxValue, int maxMana = int.MaxValue)
     {
         var (units, _) = SavedInventory.Read(save);
         if (!units.TryGetValue(pending.ItemId, out var unit))
@@ -147,7 +161,20 @@ public sealed class ItemUseRuntime
 
             (int experience, remaining) = result.Value;
             save = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int> { [PlayerAttributeIds.Experience] = experience });
+            messages.Add(new PlayerAttribute(PlayerAttributeIds.Experience, experience));
             messages.Add(new LegacyPlayerAttribute(PlayerAttributeIds.Experience, experience));
+        }
+        else if (pending.HealthRestore > 0 || pending.ManaRestore > 0)
+        {
+            var atbs = PlayerAttributes.Read(save);
+            int health = Math.Min(maxHealth, atbs.GetValueOrDefault(PlayerAttributeIds.Health, 0) + pending.HealthRestore);
+            int mana = Math.Min(maxMana, atbs.GetValueOrDefault(PlayerAttributeIds.Mana, 0) + pending.ManaRestore);
+            var attrs = new Dictionary<int, int>();
+            if (pending.HealthRestore > 0) attrs[PlayerAttributeIds.Health] = health;
+            if (pending.ManaRestore > 0) attrs[PlayerAttributeIds.Mana] = mana;
+            save = SavedPlayerState.UpdateAttributes(save, attrs);
+            if (pending.HealthRestore > 0) messages.Add(new PlayerAttribute(PlayerAttributeIds.Health, health));
+            if (pending.ManaRestore > 0) messages.Add(new PlayerAttribute(PlayerAttributeIds.Mana, mana));
         }
         else
         {

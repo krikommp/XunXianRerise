@@ -1,4 +1,5 @@
 using Server;
+using XunXian.Core;
 using XunXian.Persistence;
 using XunXian.Protocol;
 using XunXian.Runtime.Inventory;
@@ -83,7 +84,19 @@ public sealed partial class OnlineGame
 
             if (itemUse?.Begin(save, position, player.SceneId) is not { } pending) return [unlock];
             player.ItemUse = (pending, now() + pending.Steps * ItemUseRuntime.LogicStepMs / 1000.0);
-            return [new(player, new InventoryUseAnimation(pending.Animation, pending.Steps)), unlock];
+            player.ItemUseSeed = pending.ActingSkill == 0
+                ? 0
+                : unchecked((uint)Random.Shared.NextInt64(1, long.MaxValue));
+            var deliveries = new List<WorldDelivery> { new(player, new InventoryUseAnimation(pending.Animation, pending.Steps)), unlock };
+            if (player.ItemUseSeed != 0)
+            {
+                var start = new SkillStart((ushort)player.AutoId, (ushort)pending.ActingSkill, 0, 0,
+                    player.ItemUseSeed, player.Yaw, player.Position.X, player.Position.Z, player.AreaId);
+                foreach (var peer in Peers(player).Where(peer => peer.InWorld &&
+                    Vec3F.DistanceXZ(peer.Position, player.Position) <= sight))
+                    deliveries.Add(new(peer, start));
+            }
+            return deliveries;
         }
         catch (Exception error) when (IsItemUseError(error))
         {
@@ -106,7 +119,7 @@ public sealed partial class OnlineGame
             if (player.CombatHealth > 0 &&
                 storage.ReadCharacter(player.AccountId, player.CharacterId) is { } snapshot &&
                 itemUse.Finish(storage.Materialize(snapshot), pending.Item, player.SceneId,
-                    DateTimeOffset.UtcNow.ToUnixTimeSeconds()) is { } finished)
+                    DateTimeOffset.UtcNow.ToUnixTimeSeconds(), player.MaxHealth, player.MaxMana) is { } finished)
             {
                 storage.UpdateCharacter(snapshot, finished.SaveBlob);
                 foreach (var message in finished.Messages)
@@ -118,6 +131,14 @@ public sealed partial class OnlineGame
         {
             Console.Error.WriteLine($"Item use could not finish for character {player.CharacterId}: {error.Message}");
         }
+        if (player.ItemUseSeed != 0)
+        {
+            var stop = new SkillStop((ushort)player.AutoId, player.Yaw, player.ItemUseSeed);
+            foreach (var peer in Peers(player).Where(peer => peer.InWorld &&
+                Vec3F.DistanceXZ(peer.Position, player.Position) <= 60))
+                deliveries.Add(new(peer, stop));
+            player.ItemUseSeed = 0;
+        }
         deliveries.Add(new(player, new InventoryUseAnimation(pending.Item.Animation, completed ? (ushort)1 : (ushort)2)));
     }
 
@@ -125,6 +146,7 @@ public sealed partial class OnlineGame
     {
         if (player.ItemUse is not { } pending) return;
         player.ItemUse = null;
+        player.ItemUseSeed = 0;
         deliveries.Add(new(player, new InventoryUseAnimation(pending.Item.Animation, 2)));
     }
 
