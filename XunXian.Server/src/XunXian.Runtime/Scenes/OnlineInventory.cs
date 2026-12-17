@@ -66,7 +66,7 @@ public sealed partial class OnlineGame
     {
         var previous = player.VisibleEquipment;
         player.VisibleEquipment = appearance;
-        var scene = Players.Where(peer => peer.SharesScene(player)).ToDictionary(peer => peer.AutoId);
+        var scene = Peers(player).ToDictionary(peer => peer.AutoId);
         var nearby = SceneSight.Nearby(
             scene.Values.Select(peer => new SightSnapshotPeer(peer.CharacterId, peer.AutoId, peer.Position)),
             [], sight, new(player.CharacterId, player.AutoId, player.Position)).Single().NearbyPlayers;

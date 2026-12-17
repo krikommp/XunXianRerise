@@ -1,6 +1,6 @@
 # 寻仙服务端架构评审与演进方向
 
-基线：2026-12-17 · `fb2eeae`（含当前未提交的 Gateway → Runtime 清理改动）· C# 14 / .NET 10
+基线：2026-12-17 · `c71c4f4` + Batch 5（初始评审基线 `fb2eeae`）· C# 14 / .NET 10
 
 > **评审范围说明**：本文基于对 `XunXian.Server` 源码、`.csproj` 依赖图、命名空间与并发原语的静态检查，以及与 [目标架构设计](server-design.md) 和 [模块与 Python 映射](architecture-map.md) 的对照整理；未执行本轮编译、自动化测试或真实负载压测。
 
@@ -8,7 +8,7 @@
 
 ## 1. 当前架构概览与正向进展
 
-`XunXian.Server` 采用 **9 个源码类库/可执行工程 + 1 个测试工程** 的模块化单体结构，源码共约 **3.13 万行**：
+`XunXian.Server` 初始评审时为 9+1 结构；经 Batch 2A（拆分 `XunXian.CharacterStore`）与 Batch 3（抽离 `XunXian.Protocol`）后，现为 **11 个源码类库/可执行工程 + 1 个测试工程**（下表为 `fb2eeae` 初始基线规模统计）：
 
 | 工程 | 文件数 | 代码行数 | 当前核心职责 |
 |---|---|---|---|
@@ -26,14 +26,16 @@
 
 ```text
 XunXian.Core
+ ├── XunXian.Protocol (仅依赖 Core，纯请求/响应契约)
  ├── XunXian.Persistence
+ │    └── XunXian.CharacterStore (独立 CLI 宿主)
  ├── XunXian.Resources
  │    ├── XunXian.Events
  │    └── XunXian.Scripting
- ├── XunXian.Gameplay (依赖 Core, Resources, Persistence)
- └── XunXian.Runtime  (依赖 Core, Resources, Persistence, Events, Scripting, Gameplay)
-      └── XunXian.Gateway (依赖 Core, Gameplay, Runtime)
-           └── XunXian.Server (依赖全部 8 个类库)
+ ├── XunXian.Gameplay (依赖 Core, Protocol, Resources, Persistence)
+ └── XunXian.Runtime  (依赖 Core, Protocol, Resources, Persistence, Events, Scripting, Gameplay)
+      └── XunXian.Gateway (依赖 Core, Protocol, Runtime；无直接 Gameplay 引用)
+           └── XunXian.Server (薄 CLI 宿主 exe)
 ```
 
 **正向基础**：
@@ -84,16 +86,16 @@ flowchart LR
     P2 --> P3["远期：单轨真相源与历史清理"]
 ```
 
-### 近期（高性价比、不改线格式、不阻断原版客户端联调）
-1. **缩小 `OnlineGame.SyncRoot` 临界区**：将 `NativeGatewayHost.ProcessDatagram` 中的 `FrameHello` 解码、票据校验与 DH 密钥计算移到锁外；为 `OnlineGame.RunAsync` 增加“锁内 `prepare` 生成出站列表、锁外 `send` 执行 UDP 发送”的两阶段接口。
-2. **消除 `Owned(account)` 全库扫描**：在 `OfflineControlPlane` 暴露按账号查询接口，SQLite 模式下直接走 `SqliteCharacterStore.Characters(account)`。
-3. **清理 Gateway 热路径分配与隐式副作用**：去掉每包 `ToArray()` 与空交付时的 `GroupBy().ToDictionary()`；由 `NativeGatewayServer` 维护 `OnlinePlayer -> GatewayPeerSession` 索引，并将退场清理从 `Deliver` 投影中显式抽离。
-4. **收口独立工具入口**：按 [迁移检查](migration-checks.md) 待办，将 `character-store` 的 v11 导入/导出/手工备份拆为独立命令行入口，网关保留定时备份调度。
+### 近期（高性价比、不改线格式、不阻断原版客户端联调）— 已全部落地
+1. **\[已完成 · `9ddd83c`\] 缩小 `OnlineGame.SyncRoot` 临界区**：`FrameHello` 解码、票据校验与 DH 密钥计算已移出锁外；`OnlineGame.RunAsync` 已新增两阶段重载（锁内 `prepare` 入队，锁外 `send` 发 UDP）。
+2. **\[已完成 · `9ddd83c`\] 消除 `Owned(account)` 全库扫描**：`OfflineControlPlane` 已透出按账号查询接口，SQLite 模式直接走 `SqliteCharacterStore.Characters(account)`。
+3. **\[已完成 · `9ddd83c` / `195a282`\] 清理 Gateway 热路径分配与隐式副作用**：已去掉每包 `ToArray()` 与 `GroupBy().ToDictionary()`；`NativeGatewayHost` 维护 `sessionsByPlayer` $O(1)$ 索引；`Deliver` 改为纯投影，退场清理通过 `ApplyExitTransitions` / `ClearWorldSelection` 显式执行。
+4. **\[已完成 · `f71a5f3`\] 收口独立工具入口**：`character-store` 的 `import-v11` / `export-v11` / `backup` 已拆为独立 CLI 工程 `XunXian.CharacterStore`，网关保留 `CharacterStoreBackup.BackupPeriodically`。
 
-### 中期（完成双开双线路、战斗、背包原版实机联调闭环后）
-1. **持久化与 40ms 世界循环解耦**：`SqliteCharacterStore` 改为受管长连接或单写者异步落盘队列（脏标记批量提交），避免秒级全服同步提交引发帧抖动；逐步将背包、任务数据表结构化。
-2. **按 `(SceneId, Line)` 引入场景分区**：对齐 [目标架构设计](server-design.md)，从 `OnlineGame` 拆出 `WorldLine` 与 `SceneInstance`，将玩家索引、视野同步、NPC/掉落与广播收敛到场景实例边界。
-3. **抽离协议契约与统一命名空间**：将 `XunXian.Protocol` 独立为轻量契约程序集，移除 `XunXian.Gateway -> XunXian.Gameplay` 引用；新代码与重构模块逐步迁出跨工程共享的 `namespace Server`。
+### 中期（核心重构）— 主体已落地，剩余项见标注
+1. **\[已完成 · `c71c4f4`\] 持久化与 40ms 世界循环解耦**：`SqliteCharacterStore` 复用受管单连接并支持 `SAVEPOINT` 批量提交；`OfflineControlPlane` 引入后台单写者合并队列 `CharacterWriteQueue` 与错峰异步检查点（后续待推进：背包、任务数据表结构化）。
+2. **\[已完成主体 · Batch 5\] 按 `(SceneId, Line)` 引入场景分区**：`OnlineGame` 扶正 `World` 所有权，新增 `onlineByAccount` 与 `playersByScene` 分桶；`OnlineWorld` 按 `(Scene, Line)` 维护 NPC 字典与独立 16 位 `AutoId` 池，消除 `SyncSight` 全服 NPC 遍历（后续待推进：`OnlineGameOptions` 构造收拢与进一步拆出 `WorldLine` / `SceneInstance`）。
+3. **\[已完成契约抽离 · `737850d` / `a954611`\] 抽离协议契约与统一命名空间**：已独立 `XunXian.Protocol`（按 `Requests/` 与 `Messages/` 业务域组织，零编解码逻辑），移除 `XunXian.Gateway -> XunXian.Gameplay` 直接引用，编解码器归位 `Gateway/Transport/`（后续待推进：新代码禁入 `namespace Server`，老代码随改随迁）。
 
 ### 远期（离线 Worker 与历史路径退场后）
 1. **消除在线双轨状态**：将在线路径中 `OnlinePlayer` 挂载的 `SavedScene`（`.v11` seed + `world.log`）剥离，确立 SQLite / 内存权威态为单一真相源。

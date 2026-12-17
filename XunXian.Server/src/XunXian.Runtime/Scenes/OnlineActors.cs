@@ -87,15 +87,17 @@ public sealed partial class OnlineCombat
 
     private void AddSummonThreat(OnlinePlayer owner, OnlineNpc target)
     {
-        foreach (var summon in npcs.Where(n => n.Summoner == owner && n.Actor.IsAlive && n != target))
+        foreach (var summon in World.NpcsInScene(owner.SceneId, owner.GzsIndex)
+            .Where(npc => npc.Summoner == owner && npc.Actor.IsAlive && npc != target))
             summon.Actor.ThreatTargets[target.ObjectId] = Math.Max(1, summon.Actor.ThreatTargets.GetValueOrDefault(target.ObjectId));
     }
 
     internal bool ForceSummonTarget(OnlinePlayer owner, ushort summonId, ushort targetId, double sight)
     {
-        var summon = npcs.FirstOrDefault(npc => npc.ObjectId == summonId && npc.Summoner == owner && npc.Actor.IsAlive);
+        var summon = World.FindNpc(owner.SceneId, owner.GzsIndex, summonId);
         var target = FindVisibleNpc(owner, targetId, sight);
-        if (summon == null || target == null || !target.Attackable || target.Summoner == owner) return false;
+        if (summon is not { Actor.IsAlive: true } || summon.Summoner != owner || target == null ||
+            !target.Attackable || target.Summoner == owner) return false;
         AddSummonThreat(owner, target);
         summon.ForcedTarget = target.ObjectId;
         return true;
@@ -111,8 +113,8 @@ public sealed partial class OnlineCombat
             return;
         }
         var rule = npc.Summon!;
-        var target = npcs.Where(other => other != npc && other.Actor.IsAlive && other.Summoner != owner &&
-                other.Line == npc.Line && other.SceneId == npc.SceneId && npc.Actor.ThreatTargets.ContainsKey(other.ObjectId))
+        var target = World.NpcsInScene(npc.SceneId, npc.Line).Where(other => other != npc && other.Actor.IsAlive &&
+                other.Summoner != owner && npc.Actor.ThreatTargets.ContainsKey(other.ObjectId))
             .OrderByDescending(other => other.ObjectId == npc.ForcedTarget)
             .ThenByDescending(other => npc.Actor.ThreatTargets[other.ObjectId]).FirstOrDefault();
         if (target != null)

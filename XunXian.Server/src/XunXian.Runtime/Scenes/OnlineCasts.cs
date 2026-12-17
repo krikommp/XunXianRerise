@@ -70,8 +70,8 @@ public sealed partial class OnlineCombat
     }
 
     private OnlineNpc? FindVisibleNpc(OnlinePlayer peer, ushort targetId, double sight) =>
-        npcs.FirstOrDefault(npc => npc.ObjectId == targetId && npc.SceneId == peer.SceneId && npc.Line == peer.GzsIndex && npc.Alive &&
-            peer.VisibleNpcs.Contains(targetId) && Vec3F.DistanceXZ(peer.Position, npc.Position) <= sight);
+        World.FindNpc(peer.SceneId, peer.GzsIndex, targetId) is { Alive: true } npc &&
+            peer.VisibleNpcs.Contains(targetId) && Vec3F.DistanceXZ(peer.Position, npc.Position) <= sight ? npc : null;
 
     private IReadOnlyList<WorldDelivery> BeginOnlineCast(OnlinePlayer peer, CastIntent request,
         IReadOnlyCollection<OnlinePlayer> peers, double sight, double? at = null, SkillSelection? pinned = null)

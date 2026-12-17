@@ -311,7 +311,8 @@ static class OnlineWorldTests
         world.Enter(300, 1);
         Check.Equal(actors.Length, world.Npcs.Count);
         world.Enter(300, 2);
-        Check.Equal(world.Npcs.Count, world.Npcs.Select(n => n.ObjectId).Distinct().Count());
+        Check.Equal(world.Npcs.Count, world.Npcs.Select(n => (n.SceneId, n.Line, n.ObjectId)).Distinct().Count());
+        Check.Equal(actors.Length, world.NpcsInScene(300, 2).Count);
         var target = actors.First(n => n.Attackable && n.RespawnSeconds > 0 &&
             world.Maps!.Load(300).Navigation.ResolveEntry(new RefreshMarker("entry", n.Position.X, n.Position.Y, n.Position.Z, "0")) != null);
         var clients = new[] { 1, 2 }.Select(slot => new GatewayPeerSession(slot)

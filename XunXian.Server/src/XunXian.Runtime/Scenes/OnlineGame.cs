@@ -25,6 +25,8 @@ public sealed partial class OnlineGame : IDisposable
         CharacterTiming? Timing, double NextDueTime);
 
     private readonly Dictionary<ulong, OnlinePlayer> online = [];
+    private readonly Dictionary<ulong, OnlinePlayer> onlineByAccount = [];
+    private readonly Dictionary<(int Scene, int Line), HashSet<OnlinePlayer>> playersByScene = [];
     private readonly Dictionary<ulong, SavedCursor> savedCursors = [];
     private readonly Dictionary<OnlinePlayer, double> disconnectDeadlines = [];
     private readonly Dictionary<OnlinePlayer, double> exitDeadlines = [];
@@ -38,6 +40,7 @@ public sealed partial class OnlineGame : IDisposable
     private double nextCheckpoint;
     private long nextSessionEpoch;
 
+    public OnlineWorld World { get; } = new();
     public OnlineCombat Combat { get; }
     public CharacterDirectory Characters { get; }
     public OnlineQuests Quests { get; }
@@ -47,6 +50,24 @@ public sealed partial class OnlineGame : IDisposable
     public SceneSightSync Sight { get; }
     public WorldLines? Lines { get; set; }
     public IReadOnlyCollection<OnlinePlayer> Players => online.Values;
+    internal IReadOnlyCollection<OnlinePlayer> PlayersInScene(int sceneId, int line) =>
+        playersByScene.TryGetValue((sceneId, line), out var players) ? players : [];
+
+    private IReadOnlyCollection<OnlinePlayer> Peers(OnlinePlayer player) => PlayersInScene(player.SceneId, player.GzsIndex);
+
+    private void AddToScene(OnlinePlayer player)
+    {
+        var key = (player.SceneId, player.GzsIndex);
+        if (!playersByScene.TryGetValue(key, out var players)) playersByScene.Add(key, players = []);
+        players.Add(player);
+    }
+
+    private void RemoveFromScene(OnlinePlayer player, (int Scene, int Line) key)
+    {
+        var players = playersByScene[key];
+        players.Remove(player);
+        if (players.Count == 0) playersByScene.Remove(key);
+    }
     public double Time => now();
     public double CombatExitSeconds { get; set; } = 60;
     public double CheckpointIntervalSeconds { get; set; } = 1.0;
@@ -68,7 +89,7 @@ public sealed partial class OnlineGame : IDisposable
         this.gameplay = gameplay;
         Characters = new(storage);
         this.now = now ?? (() => storage.GameTime);
-        Combat = new(field, storage, this.now, draw ?? Random.Shared.Next);
+        Combat = new(field, storage, this.now, draw ?? Random.Shared.Next, World);
         Combat.ModuleCatalog = Modules;
         Quests = new(storage, Modules);
         Parties = new(storage);
@@ -82,7 +103,7 @@ public sealed partial class OnlineGame : IDisposable
 
     public OnlineEntry? Enter(OnlinePlayer player, byte[] save, double sight, byte? selectedLine = null)
     {
-        if (online.ContainsKey(player.CharacterId) || Players.Any(onlinePlayer => onlinePlayer.AccountId == player.AccountId) ||
+        if (online.ContainsKey(player.CharacterId) || onlineByAccount.ContainsKey(player.AccountId) ||
             !OfflineCharacters.IsOwnedSave(save, player.AccountId, player.CharacterId))
             return null;
         storage.InvalidateCheckpoint(player.CharacterId);
@@ -95,9 +116,8 @@ public sealed partial class OnlineGame : IDisposable
         player.GzsIndex = line;
         var storedPosition = player.Position;
         if (line != storedLine) save = player.LocatedSave(save);
-        var world = Combat.World;
-        if (world.Maps is { } maps && !maps.Available(player.SceneId)) return null;
-        var navigation = world.Enter(player.SceneId, player.GzsIndex);
+        if (World.Maps is { } maps && !maps.Available(player.SceneId)) return null;
+        var navigation = World.Enter(player.SceneId, player.GzsIndex);
         player.Navigation = navigation;
         player.MoveMethod = 1;
         if (navigation != null)
@@ -111,7 +131,7 @@ public sealed partial class OnlineGame : IDisposable
         }
 
         var scene = scenes?.Invoke(checked((ushort)player.SceneId), checked((byte)player.GzsIndex));
-        int actor = world.Allocate();
+        int actor = World.Allocate(player.SceneId, player.GzsIndex);
         try
         {
             player.Join(scene, save);
@@ -120,13 +140,15 @@ public sealed partial class OnlineGame : IDisposable
         catch
         {
             player.Detach();
-            world.Release(actor);
+            World.Release(player.SceneId, player.GzsIndex, actor);
             throw;
         }
         player.AutoId = actor;
         player.SessionEpoch = checked(++nextSessionEpoch);
         player.InWorld = true;
         online.Add(player.CharacterId, player);
+        onlineByAccount.Add(player.AccountId, player);
+        AddToScene(player);
         double time = now();
         if (expected.Timing != null) Combat.RestoreTiming(player, expected.Timing, time);
         if (storage.UsesDatabase)
@@ -139,7 +161,9 @@ public sealed partial class OnlineGame : IDisposable
                 ZBits = FloatBits(storedPosition.Z)
             };
         }
-        residence.TryAdd(player.CharacterId, (expected.Residence?.HomeLine ?? storedLine, expected.Residence?.Guild));
+        var binding = (expected.Residence?.HomeLine ?? storedLine, expected.Residence?.Guild);
+        if (storage.UsesDatabase || expected.Residence != null) residence[player.CharacterId] = binding;
+        else residence.TryAdd(player.CharacterId, binding);
 
         var deliveries = new List<WorldDelivery>();
         UpdateSight(player, sight, deliveries);
@@ -157,7 +181,7 @@ public sealed partial class OnlineGame : IDisposable
         disconnectDeadlines.Remove(player);
         exitDeadlines.Remove(player);
         Sight.RemoveObserver(character);
-        Combat.World.ResetObserver(player);
+        World.ResetObserver(player);
         var deliveries = new List<WorldDelivery>();
         UpdateSight(player, sight, deliveries);
         Combat.SyncTiming(player, now(), deliveries);
@@ -225,25 +249,16 @@ public sealed partial class OnlineGame : IDisposable
         if (!Registered(player)) return [];
         InvalidateCursor(player);
         var deliveries = new List<WorldDelivery>();
-        movement.RemoveFromSight(player, Players, deliveries);
-        Combat.World.ClearSummons(player);
-        Combat.World.Leave(player);
+        movement.RemoveFromSight(player, Peers(player), deliveries);
+        World.ClearSummons(player, player.SceneId, player.GzsIndex);
+        World.Leave(player);
+        RemoveFromScene(player, (player.SceneId, player.GzsIndex));
         disconnectDeadlines.Remove(player);
         exitDeadlines.Remove(player);
         online.Remove(player.CharacterId);
-        player.Detach();
-        player.AutoId = 0;
-        player.InWorld = false;
-        player.Navigation = null;
-        player.RageClock = new();
-        player.InFight = false;
-        player.RecoverySecond = null;
-        player.Yaw = 0;
-        player.OnlineCast = null;
-        player.SkillApproach = null;
-        player.ClearSkillProjectiles();
-        player.SkillRageStates.Clear();
-        player.ActiveStates.Clear();
+        onlineByAccount.Remove(player.AccountId);
+        if (storage.UsesDatabase) residence.Remove(player.CharacterId);
+        player.ResetWorldState();
         return deliveries;
     }
 
@@ -266,8 +281,8 @@ public sealed partial class OnlineGame : IDisposable
         byte line = targetLine ?? checked((byte)player.GzsIndex);
         if (!Registered(player) || !MaySelect(line, scene, checked((byte)player.GzsIndex)) ||
             !float.IsFinite(point.X) || !float.IsFinite(point.Y) || !float.IsFinite(point.Z) ||
-            (Combat.World.Maps is { } maps && !maps.Available(scene))) return [];
-        var navigation = Combat.World.Enter(scene, line);
+            (World.Maps is { } maps && !maps.Available(scene))) return [];
+        var navigation = World.Enter(scene, line);
         ulong area = 0;
         if (navigation != null)
         {
@@ -277,25 +292,28 @@ public sealed partial class OnlineGame : IDisposable
             area = placement.NavigationId;
         }
         var destination = scenes?.Invoke(scene, line);
-        int actor = Combat.World.Allocate();
+        var source = (Scene: player.SceneId, Line: player.GzsIndex);
+        int actor = World.Allocate(scene, line);
         try { player.Transfer(destination, scene, point, currentSave, persist, line); }
         catch
         {
-            Combat.World.Release(actor);
+            World.Release(scene, line, actor);
             throw;
         }
         if (storage.UsesDatabase) SyncCursor(player, timing, time);
         var deliveries = new List<WorldDelivery>();
-        movement.RemoveFromSight(player, Players, deliveries);
-        Combat.World.ClearSummons(player);
-        Combat.World.Leave(player);
+        movement.RemoveFromSight(player, PlayersInScene(source.Scene, source.Line), deliveries);
+        World.ClearSummons(player, source.Scene, source.Line);
+        World.Leave(player, source.Scene, source.Line);
         player.AutoId = actor;
-        player.Yaw = 0;
-        player.OnlineCast = null;
-        player.SkillApproach = null;
-        player.ClearSkillProjectiles();
+        player.ResetTransientCombatState();
         player.Navigation = navigation;
         player.AreaId = area;
+        if (source != (player.SceneId, player.GzsIndex))
+        {
+            RemoveFromScene(player, source);
+            AddToScene(player);
+        }
         deliveries.Add(new(player, new SceneInit(scene, 1, (ushort)actor, point.X, point.Z, 0)));
         deliveries.Add(new(player, OnlineMovement.BuildPlayerCreate(player)));
         if (player.UsesNativeWorldFeatures) deliveries.Add(new(player, new CharacterCreateFollowup((ushort)actor)));
@@ -409,8 +427,10 @@ public sealed partial class OnlineGame : IDisposable
         foreach (var output in ModuleRuns.Advance(frame))
         {
             if (output.Result.NoticeId is not int notice) continue;
-            foreach (var player in Players.Where(player => (output.Scene == 0 || player.SceneId == output.Scene) &&
-                (output.Line == null || player.GzsIndex == output.Line)))
+            var recipients = output.Scene != 0 && output.Line is byte line ? PlayersInScene(output.Scene, line) :
+                Players.Where(player => (output.Scene == 0 || player.SceneId == output.Scene) &&
+                    (output.Line == null || player.GzsIndex == output.Line));
+            foreach (var player in recipients)
                 deliveries.Add(new(player, new SceneText(notice)));
         }
         deliveries.AddRange(ExpireDisconnected(time));
@@ -422,10 +442,13 @@ public sealed partial class OnlineGame : IDisposable
                 foreach (var player in Players)
                     deliveries.Add(new(player, new SceneText(notice.EventId)));
         }
-        movement.Advance(Players, time, sight, deliveries);
-        var approaches = Players.Where(p => p.SkillApproach != null).ToArray();
+        foreach (var players in playersByScene.Values) movement.Advance(players, time, sight, deliveries);
+        List<OnlinePlayer>? approaches = null;
+        foreach (var player in Players)
+            if (player.SkillApproach != null) (approaches ??= []).Add(player);
         deliveries.AddRange(Combat.TickWorldCombat(Players, time, sight));
-        foreach (var player in approaches) movement.SyncSightForMove(player, Players, sight, deliveries);
+        if (approaches != null)
+            foreach (var player in approaches) movement.SyncSightForMove(player, Peers(player), sight, deliveries);
         foreach (var (player, due) in exitDeadlines.ToArray())
         {
             if (player.InFight && time < due) continue;
@@ -459,19 +482,19 @@ public sealed partial class OnlineGame : IDisposable
     public IReadOnlyList<WorldDelivery> Move(OnlinePlayer player, MovementIntent intent, double sight)
     {
         if (!Registered(player)) return [];
-        var deliveries = movement.HandleMove(player, intent, Players, sight, now()).ToList();
+        var deliveries = movement.HandleMove(player, intent, Peers(player), sight, now()).ToList();
         Combat.SyncNpcSight(player, sight, deliveries);
         return deliveries;
     }
 
     public IReadOnlyList<WorldDelivery> Cast(OnlinePlayer player, CastIntent intent, double sight) =>
-        Registered(player) ? Combat.HandleSkillCast(player, intent, Players, sight) : [];
+        Registered(player) ? Combat.HandleSkillCast(player, intent, Peers(player), sight) : [];
 
     public IReadOnlyList<WorldDelivery> SelectTarget(OnlinePlayer player, ushort target, double sight) =>
-        Registered(player) ? Combat.HandleTargetSelection(player, target, Players, sight) : [];
+        Registered(player) ? Combat.HandleTargetSelection(player, target, Peers(player), sight) : [];
 
     public IReadOnlyList<WorldDelivery> ChangeMoveMethod(OnlinePlayer player, byte method, double sight) =>
-        Registered(player) ? movement.HandleMoveMethod(player, method, Players, sight) : [];
+        Registered(player) ? movement.HandleMoveMethod(player, method, Peers(player), sight) : [];
 
     public IReadOnlyList<WorldDelivery> CancelState(OnlinePlayer player, ushort serial) =>
         Registered(player) ? Combat.HandleCancelState(player, serial) : [];
@@ -492,10 +515,10 @@ public sealed partial class OnlineGame : IDisposable
         Registered(player) && Combat.ForceSummonTarget(player, summon, target, sight);
 
     public IReadOnlyList<WorldDelivery> AssignPartyLoot(OnlinePlayer player, ushort corpse, ulong recipient) =>
-        Registered(player) ? Combat.AssignLoot(player, corpse, recipient, Players) : [];
+        Registered(player) ? Combat.AssignLoot(player, corpse, recipient, Peers(player)) : [];
 
     public IReadOnlyList<WorldDelivery> RollPartyLoot(OnlinePlayer player, ushort corpse) =>
-        Registered(player) ? Combat.RollLoot(player, corpse, Players) : [];
+        Registered(player) ? Combat.RollLoot(player, corpse, Peers(player)) : [];
 
     public IReadOnlyList<WorldDelivery> Revive(OnlinePlayer player, double sight)
     {
@@ -503,7 +526,7 @@ public sealed partial class OnlineGame : IDisposable
         var deliveries = Combat.HandleReviveAtPortal(player).ToList();
         if (deliveries.Count == 0) return deliveries;
         UpdateSight(player, sight, deliveries);
-        foreach (var viewer in Players.Where(p => p != player && p.SharesScene(player) &&
+        foreach (var viewer in Peers(player).Where(p => p != player &&
             Vec3F.DistanceXZ(p.Position, player.Position) <= sight))
         {
             deliveries.Add(new(viewer, new RevivalMove((ushort)player.AutoId,
@@ -517,7 +540,7 @@ public sealed partial class OnlineGame : IDisposable
 
     private void UpdateSight(OnlinePlayer player, double sight, List<WorldDelivery> deliveries)
     {
-        movement.SyncSightForMove(player, Players, sight, deliveries);
+        movement.SyncSightForMove(player, Peers(player), sight, deliveries);
         Combat.SyncNpcSight(player, sight, deliveries);
     }
 

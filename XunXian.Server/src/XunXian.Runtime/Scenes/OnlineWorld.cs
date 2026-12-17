@@ -8,61 +8,111 @@ namespace Server;
 
 public sealed class OnlineWorld
 {
-    private sealed record Instance(WorldMap Map, SceneRefreshObjects Objects);
+    private sealed class Instance
+    {
+        public WorldMap? Map;
+        public SceneRefreshObjects? Objects;
+        public readonly Dictionary<int, OnlineNpc> NpcsById = [];
+        public readonly List<OnlineNpc> Npcs = [];
+        public readonly HashSet<int> AllocatedIds = [];
+        public int Cursor;
+    }
     private readonly Dictionary<(int Scene, int Line), Instance> instances = [];
-    private readonly HashSet<int> allocated = [];
-    private int cursor;
     private readonly List<OnlineNpc> npcs = [];
     public IReadOnlyList<OnlineNpc> Npcs => npcs;
     public IWorldMaps? Maps { get; set; }
 
+    private Instance GetOrCreate(int scene, int line)
+    {
+        if (!instances.TryGetValue((scene, line), out var instance)) instances.Add((scene, line), instance = new());
+        return instance;
+    }
+
+    internal IReadOnlyList<OnlineNpc> NpcsInScene(int scene, int line) =>
+        instances.TryGetValue((scene, line), out var instance) ? instance.Npcs : [];
+
+    internal OnlineNpc? FindNpc(int scene, int line, int id) =>
+        instances.TryGetValue((scene, line), out var instance) ? instance.NpcsById.GetValueOrDefault(id) : null;
+
+    private (int Scene, int Line) LegacyInstance() => instances.Count switch
+    {
+        0 => (0, 0),
+        1 => instances.Keys.Single(),
+        _ => throw new InvalidOperationException("specify the scene and line when multiple instances exist")
+    };
+
     public int Allocate()
     {
-        for (int n = 0; n < ushort.MaxValue; n++)
+        var (scene, line) = LegacyInstance();
+        return Allocate(scene, line);
+    }
+
+    public int Allocate(int scene, int line) => Allocate(GetOrCreate(scene, line));
+
+    private static int Allocate(Instance instance)
+    {
+        for (int attempt = 0; attempt < ushort.MaxValue; attempt++)
         {
-            cursor = cursor % ushort.MaxValue + 1;
-            if (allocated.Add(cursor)) return cursor;
+            instance.Cursor = instance.Cursor % ushort.MaxValue + 1;
+            if (instance.AllocatedIds.Add(instance.Cursor)) return instance.Cursor;
         }
         throw new InvalidOperationException("scene actor identifiers exhausted");
     }
 
     public (OnlineNpc[] Entered, int[] Left) SyncSight(OnlinePlayer player, double radius)
     {
-        var visible = npcs.Where(npc => npc.SceneId == player.SceneId && npc.Line == player.GzsIndex &&
-            !npc.CorpseRemoved && (npc.Alive || player.KnownNpcs.Contains(npc.ObjectId)) &&
-            Vec3F.DistanceXZ(player.Position, npc.Position) <= radius).ToArray();
-        var next = visible.Select(n => n.ObjectId).ToHashSet();
-        var left = player.KnownNpcs.Except(next).ToArray();
-        var entered = visible.Where(n => !player.KnownNpcs.Contains(n.ObjectId)).ToArray();
-        foreach (var npc in entered) npc.Observers.Add(player.AutoId);
-        foreach (var id in left)
+        instances.TryGetValue((player.SceneId, player.GzsIndex), out var instance);
+        List<int>? left = null;
+        foreach (var id in player.KnownNpcs)
         {
-            npcs.FirstOrDefault(n => n.ObjectId == id)?.Observers.Remove(player.AutoId);
+            var npc = instance?.NpcsById.GetValueOrDefault(id);
+            if (npc != null && Visible(npc)) continue;
+            (left ??= []).Add(id);
+            npc?.Observers.Remove(player.AutoId);
             if (player.OpenLootTargetId == id) player.OpenLootTargetId = 0;
         }
-        player.KnownNpcs.Clear();
-        player.KnownNpcs.UnionWith(next);
-        return (entered, left);
+        if (left != null) player.KnownNpcs.ExceptWith(left);
+
+        List<OnlineNpc>? entered = null;
+        if (instance != null)
+            foreach (var npc in instance.Npcs)
+            {
+                if (!npc.Alive || player.KnownNpcs.Contains(npc.ObjectId) || !Visible(npc)) continue;
+                player.KnownNpcs.Add(npc.ObjectId);
+                npc.Observers.Add(player.AutoId);
+                (entered ??= []).Add(npc);
+            }
+        return (entered?.ToArray() ?? [], left?.ToArray() ?? []);
+
+        bool Visible(OnlineNpc npc) => !npc.CorpseRemoved && Vec3F.DistanceXZ(player.Position, npc.Position) <= radius;
     }
 
-    public void Leave(OnlinePlayer player)
+    public void Leave(OnlinePlayer player) => Leave(player, player.SceneId, player.GzsIndex);
+
+    internal void Leave(OnlinePlayer player, int scene, int line)
     {
         player.KnownNpcs.Clear();
         player.OpenLootTargetId = 0;
-        Release(player.AutoId);
+        Release(scene, line, player.AutoId);
     }
 
     internal void ResetObserver(OnlinePlayer player)
     {
-        foreach (var npc in npcs) npc.Observers.Remove(player.AutoId);
+        foreach (var npc in NpcsInScene(player.SceneId, player.GzsIndex)) npc.Observers.Remove(player.AutoId);
         player.KnownNpcs.Clear();
         player.OpenLootTargetId = 0;
     }
 
     public void Release(int id)
     {
-        if (!allocated.Remove(id)) return;
-        foreach (var npc in npcs)
+        var (scene, line) = LegacyInstance();
+        Release(scene, line, id);
+    }
+
+    public void Release(int scene, int line, int id)
+    {
+        if (!instances.TryGetValue((scene, line), out var instance) || !instance.AllocatedIds.Remove(id)) return;
+        foreach (var npc in instance.Npcs)
         {
             npc.Observers.Remove(id);
             npc.Actor.ThreatTargets.Remove(id);
@@ -74,40 +124,56 @@ public sealed class OnlineWorld
     public SceneNavigation? Enter(int scene, int line)
     {
         if (Maps == null) return null;
-        var key = (scene, line);
-        if (instances.TryGetValue(key, out var instance)) return instance.Map.Navigation;
+        var instance = GetOrCreate(scene, line);
+        if (instance.Map is { } loaded) return loaded.Navigation;
         var map = Maps.Load(scene);
         var objects = new SceneRefreshObjects();
         var initial = new List<OnlineNpc>();
         try
         {
-            foreach (var spawn in Maps.Populate(map, objects)) initial.Add(Create(scene, line, spawn));
+            foreach (var spawn in Maps.Populate(map, objects)) initial.Add(Create(instance, scene, line, spawn));
         }
         catch
         {
-            foreach (var npc in initial) allocated.Remove(npc.ObjectId);
+            foreach (var npc in initial) instance.AllocatedIds.Remove(npc.ObjectId);
             throw;
         }
-        instances.Add(key, new(map, objects));
-        npcs.AddRange(initial);
+        instance.Map = map;
+        instance.Objects = objects;
+        foreach (var npc in initial) AddNpc(instance, npc);
         return map.Navigation;
     }
 
-    private OnlineNpc Create(int scene, int line, SceneNpc npc)
+    private void AddNpc(Instance instance, OnlineNpc npc)
+    {
+        instance.NpcsById.Add(npc.ObjectId, npc);
+        instance.Npcs.Add(npc);
+        npcs.Add(npc);
+    }
+
+    private void UnindexNpc(Instance instance, OnlineNpc npc)
+    {
+        instance.NpcsById.Remove(npc.ObjectId);
+        npcs.Remove(npc);
+        npc.CorpseRemoved = true;
+        npc.Observers.Clear();
+    }
+
+    private OnlineNpc Create(Instance instance, int scene, int line, SceneNpc npc)
     {
         var profile = Maps!.Profile(npc.Definition);
-        var actor = new SentryActor(Allocate(), profile, WorldMaps.Position(npc.Placement), npc.Generation + 1);
+        var actor = new SentryActor(Allocate(instance), profile, WorldMaps.Position(npc.Placement), npc.Generation + 1);
         return new(actor, scene, line, npc);
     }
 
     internal bool MoveNpc(OnlineNpc npc, Vec3F destination, float distance)
     {
-        if (!instances.TryGetValue((npc.SceneId, npc.Line), out var instance)) return false;
+        if (!instances.TryGetValue((npc.SceneId, npc.Line), out var instance) || instance.Map is not { } map) return false;
         var current = npc.Position;
         float gap = Vec3F.DistanceXZ(current, destination);
         if (gap <= .001f || distance <= 0) return false;
         float fraction = Math.Min(1, distance / gap);
-        var navigation = instance.Map.Navigation;
+        var navigation = map.Navigation;
         if (navigation.ResolveEntry(new RefreshMarker("npc movement", current.X, current.Y, current.Z, "0")) is not { } origin ||
             navigation.Resolver.GroundSegment(origin, new(current.X + fraction * (destination.X - current.X),
                 current.Z + fraction * (destination.Z - current.Z))) is not { } landing) return false;
@@ -122,37 +188,42 @@ public sealed class OnlineWorld
     {
         if (owner.Navigation is not { } navigation || navigation.ResolveEntry(
             new RefreshMarker("summon", owner.Position.X, owner.Position.Y, owner.Position.Z, "0")) is not { } point) return null;
-        var summoned = npcs.Where(npc => npc.Summoner == owner && npc.TemplateId == rule.Template).ToArray();
+        var instance = GetOrCreate(owner.SceneId, owner.GzsIndex);
+        var summoned = instance.Npcs.Where(npc => npc.Summoner == owner && npc.TemplateId == rule.Template).ToArray();
         if (summoned.Length >= rule.Limit) RemoveSummon(summoned[0]);
         int health = Math.Max(1, checked((int)(Math.Max(1, owner.MaxHealth) * rule.HealthPercent / 100L)));
         var definition = new NpcDefinition(rule.Template, rule.Appearance, rule.Name, owner.Appearance.Level, null);
         var profile = new SentryProfile(rule.Template, definition.Level, health, attack, 0, [], [], new Dictionary<int, int>());
         var spawn = new SceneNpc(0, new(0, 0, 0), definition, point);
-        var npc = new OnlineNpc(new SentryActor(Allocate(), profile, WorldMaps.Position(point)), owner.SceneId, owner.GzsIndex, spawn)
+        var npc = new OnlineNpc(new SentryActor(Allocate(instance), profile, WorldMaps.Position(point)), owner.SceneId, owner.GzsIndex, spawn)
         {
             Summoner = owner, ExpiresAt = now + rule.LifetimeSeconds, Summon = rule
         };
-        npcs.Add(npc);
+        AddNpc(instance, npc);
         return npc;
     }
 
-    internal void ClearSummons(OnlinePlayer owner)
+    internal void ClearSummons(OnlinePlayer owner) => ClearSummons(owner, owner.SceneId, owner.GzsIndex);
+
+    internal void ClearSummons(OnlinePlayer owner, int scene, int line)
     {
-        foreach (var npc in npcs.Where(npc => npc.Summoner == owner).ToArray()) RemoveSummon(npc);
+        var local = NpcsInScene(scene, line);
+        for (int index = local.Count - 1; index >= 0; index--)
+            if (local[index].Summoner == owner) RemoveSummon(local[index]);
     }
 
     internal void RemoveSummon(OnlineNpc npc)
     {
-        if (npc.Summoner == null || !npcs.Remove(npc)) return;
+        if (npc.Summoner == null || !instances.TryGetValue((npc.SceneId, npc.Line), out var instance) ||
+            !instance.Npcs.Remove(npc)) return;
         npc.Actor.Health = 0;
-        npc.CorpseRemoved = true;
-        npc.Observers.Clear();
-        Release(npc.ObjectId);
+        UnindexNpc(instance, npc);
+        Release(npc.SceneId, npc.Line, npc.ObjectId);
     }
 
     public void Defeat(OnlineNpc npc, double now, OnlinePlayer? winner = null, Func<byte[]?>? readSave = null)
     {
-        var objects = instances[(npc.SceneId, npc.Line)].Objects;
+        var objects = instances[(npc.SceneId, npc.Line)].Objects!;
         LootItem[] items = [];
         try
         {
@@ -174,7 +245,7 @@ public sealed class OnlineWorld
 
     public OnlineNpc? OpenLoot(OnlinePlayer player, int id, byte[] save)
     {
-        var npc = npcs.FirstOrDefault(n => n.SceneId == player.SceneId && n.Line == player.GzsIndex && n.ObjectId == id);
+        var npc = FindNpc(player.SceneId, player.GzsIndex, id);
         return npc is { Alive: false, CorpseRemoved: false, Drops.Length: > 0 } &&
             OnlineParties.MayInspect(npc, player.CharacterId) && npc.Observers.Contains(player.AutoId) &&
             Maps!.WithinLootRange(npc, player, save, false) ? npc : null;
@@ -186,7 +257,7 @@ public sealed class OnlineWorld
         var grant = Maps!.PrepareLoot(npc, save);
         write(grant.Save);
         npc.Drops = [];
-        instances[(npc.SceneId, npc.Line)].Objects.ClearDrop(npc.Spawn.Id, now);
+        instances[(npc.SceneId, npc.Line)].Objects!.ClearDrop(npc.Spawn.Id, now);
         return grant.Messages;
     }
 
@@ -194,18 +265,17 @@ public sealed class OnlineWorld
     {
         foreach (var ((scene, line), instance) in instances)
         {
-            var objects = instance.Objects;
+            if (instance.Objects is not { } objects || instance.Map is not { } map) continue;
             if (objects.RemoveDue(now) != 0)
-                npcs.RemoveAll(n =>
+                instance.Npcs.RemoveAll(npc =>
                 {
-                    if (n.Summoner != null || n.SceneId != scene || n.Line != line || objects.Contains(n.Spawn.Id)) return false;
-                    allocated.Remove(n.ObjectId);
-                    n.CorpseRemoved = true;
-                    n.Observers.Clear();
+                    if (npc.Summoner != null || objects.Contains(npc.Spawn.Id)) return false;
+                    UnindexNpc(instance, npc);
+                    instance.AllocatedIds.Remove(npc.ObjectId);
                     return true;
                 });
-            foreach (var npc in objects.RespawnDue(now, players(scene, line), instance.Map.Navigation.Resolver.GroundSegment))
-                npcs.Add(Create(scene, line, npc));
+            foreach (var npc in objects.RespawnDue(now, players(scene, line), map.Navigation.Resolver.GroundSegment))
+                AddNpc(instance, Create(instance, scene, line, npc));
         }
     }
 }

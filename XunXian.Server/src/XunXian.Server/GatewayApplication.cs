@@ -147,12 +147,12 @@ public sealed class GatewayApplication : IDisposable
             if (root != null)
             {
                 var maps = new WorldMaps(dpkCatalog, dpkTables, root);
-                game.Combat.World.Maps = maps;
+                game.World.Maps = maps;
                 if (opts.SceneId is ushort id)
                 {
                     if (opts.SceneNavigationPath != null && !maps.MatchesNavigation(id, opts.SceneNavigationPath))
                         throw new InvalidDataException($"navigation directory does not match scene {id}");
-                    game.Combat.World.Enter(id, 1);
+                    game.World.Enter(id, 1);
                 }
                 if (maps.StartScene(opts.ServerType) is ushort start)
                 {

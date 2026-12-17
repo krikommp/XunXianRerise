@@ -195,6 +195,28 @@ public class OnlinePlayer
         return true;
     }
 
+    internal void ResetWorldState()
+    {
+        Detach();
+        AutoId = 0;
+        InWorld = false;
+        Navigation = null;
+        RageClock = new();
+        InFight = false;
+        RecoverySecond = null;
+        ResetTransientCombatState();
+        SkillRageStates.Clear();
+        ActiveStates.Clear();
+    }
+
+    internal void ResetTransientCombatState()
+    {
+        Yaw = 0;
+        OnlineCast = null;
+        SkillApproach = null;
+        ClearSkillProjectiles();
+    }
+
     public void Detach()
     {
         StopWalk();

@@ -16,7 +16,7 @@ public sealed partial class OnlineCombat
     private readonly Func<double> clock;
     private readonly Func<int, int> draw;
     private readonly Dictionary<(ulong CharacterId, int SkillId), long> cooldownUntilMs = [];
-    public OnlineWorld World { get; } = new();
+    public OnlineWorld World { get; }
     internal Func<OnlinePlayer, OnlinePlayer, bool>? Hostile { get; set; }
     internal Action<OnlinePlayer, OnlineNpc>? RecordKill { get; set; }
     internal OnlineParties? Parties { get; set; }
@@ -26,7 +26,12 @@ public sealed partial class OnlineCombat
         OfflineControlPlane controlPlane,
         Func<double> clock,
         Func<int, int> draw)
+        : this(fieldEngine, controlPlane, clock, draw, new OnlineWorld()) { }
+
+    internal OnlineCombat(FieldCombatEngine? fieldEngine, OfflineControlPlane controlPlane, Func<double> clock,
+        Func<int, int> draw, OnlineWorld world)
     {
+        World = world;
         this.fieldEngine = fieldEngine;
         this.controlPlane = controlPlane;
         this.clock = clock;
@@ -116,7 +121,7 @@ public sealed partial class OnlineCombat
         var peersInWorld = allPeers
             .Where(p => p.InWorld)
             .ToArray();
-        var byAutoId = peersInWorld.ToDictionary(p => p.AutoId);
+        var byAutoId = peersInWorld.ToDictionary(p => (p.SceneId, p.GzsIndex, p.AutoId));
         World.Tick(nowSec, (scene, line) => peersInWorld.Where(p => p.SceneId == scene && p.GzsIndex == line)
             .Select(p => new NpcFreePosition(p.Position.X, p.Position.Z)));
         PollNpcProjectiles(nowSec, sightRadius, peersInWorld, deliveries);
@@ -142,11 +147,11 @@ public sealed partial class OnlineCombat
                 if (fieldEngine == null || npc.Actor.ThreatTargets.Count == 0) continue;
                 var step = fieldEngine.StepAi(
                     npc.Actor,
-                    id => byAutoId.TryGetValue(id, out var p) && p.SceneId == npc.SceneId && p.GzsIndex == npc.Line && p.CombatHealth > 0 ? p.Position : null,
+                    id => byAutoId.TryGetValue((npc.SceneId, npc.Line, id), out var p) && p.CombatHealth > 0 ? p.Position : null,
                     nowSec,
                     NextDraw);
 
-                if (step.SelectedTargetId is not int targetId || !byAutoId.TryGetValue(targetId, out var targetPeer) ||
+                if (step.SelectedTargetId is not int targetId || !byAutoId.TryGetValue((npc.SceneId, npc.Line, targetId), out var targetPeer) ||
                     targetPeer.CombatHealth <= 0) continue;
                 if (step.State == "cast" && step.SelectedSkillId is int skill &&
                     BeginNpcCast(npc, targetPeer, skill, nowSec, sightRadius, peersInWorld, deliveries)) continue;
@@ -161,8 +166,8 @@ public sealed partial class OnlineCombat
             AdvanceOnlineSkills(peer, peersInWorld, sightRadius, nowSec, deliveries);
             if (onlineSkills != null && peer.UsesNativeWorldFeatures)
             {
-                bool fighting = peer.CombatHealth > 0 && (nowMs - peer.LastCombatMs < 2000 || npcs.Any(npc =>
-                    npc.SceneId == peer.SceneId && npc.Line == peer.GzsIndex && npc.Actor.IsAlive && npc.Actor.ThreatTargets.ContainsKey(peer.AutoId)));
+                bool fighting = peer.CombatHealth > 0 && (nowMs - peer.LastCombatMs < 2000 || World.NpcsInScene(peer.SceneId, peer.GzsIndex)
+                    .Any(npc => npc.Actor.IsAlive && npc.Actor.ThreatTargets.ContainsKey(peer.AutoId)));
                 if (fighting != peer.InFight)
                 {
                     peer.InFight = fighting;
@@ -241,22 +246,21 @@ public sealed partial class OnlineCombat
             (uint)item.Count, (ushort)item.Template)));
 
     private IEnumerable<WorldDelivery> NotifyLoot(OnlineNpc npc, ulong recipient, IEnumerable<OnlinePlayer> peers) =>
-        peers.Where(peer => peer.CharacterId == recipient && peer.VisibleNpcs.Contains(npc.ObjectId)).SelectMany(peer => LootSlots(npc, peer));
+        peers.Where(peer => peer.CharacterId == recipient && peer.SceneId == npc.SceneId && peer.GzsIndex == npc.Line &&
+            peer.VisibleNpcs.Contains(npc.ObjectId)).SelectMany(peer => LootSlots(npc, peer));
 
     internal IReadOnlyList<WorldDelivery> AssignLoot(OnlinePlayer leader, int corpse, ulong recipient,
         IReadOnlyCollection<OnlinePlayer> peers)
     {
-        var npc = npcs.FirstOrDefault(candidate => candidate.ObjectId == corpse && candidate.SceneId == leader.SceneId &&
-            candidate.Line == leader.GzsIndex && !candidate.Alive);
-        return npc != null && OnlineParties.Assign(npc, leader.CharacterId, recipient) ? NotifyLoot(npc, recipient, peers).ToArray() : [];
+        var npc = World.FindNpc(leader.SceneId, leader.GzsIndex, corpse);
+        return npc is { Alive: false } && OnlineParties.Assign(npc, leader.CharacterId, recipient) ? NotifyLoot(npc, recipient, peers).ToArray() : [];
     }
 
     internal IReadOnlyList<WorldDelivery> RollLoot(OnlinePlayer player, int corpse, IReadOnlyCollection<OnlinePlayer> peers)
     {
-        var npc = npcs.FirstOrDefault(candidate => candidate.ObjectId == corpse && candidate.SceneId == player.SceneId &&
-            candidate.Line == player.GzsIndex && !candidate.Alive);
+        var npc = World.FindNpc(player.SceneId, player.GzsIndex, corpse);
         double now = clock();
-        return npc != null && OnlineParties.Roll(npc, player.CharacterId, now, NextDraw) &&
+        return npc is { Alive: false } && OnlineParties.Roll(npc, player.CharacterId, now, NextDraw) &&
             OnlineParties.ResolveRoll(npc, now) is ulong recipient ? NotifyLoot(npc, recipient, peers).ToArray() : [];
     }
 

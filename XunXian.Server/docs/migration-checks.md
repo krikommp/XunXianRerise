@@ -1,5 +1,13 @@
 # Python 服务端迁移验收
 
+## 2026-12-17 在线世界归属与场景线路分桶（Batch 5）
+
+`OnlineGame` 持有 `OnlineWorld`，`Combat.World` 仍指向同一实例。账号索引阻止同账号重复进场；玩家和 NPC 按 `(SceneId, Line)` 分桶，实例内共享 16 位 `AutoId` 分配池。传送在持久化成功后按源实例清理视野、召唤物和旧编号，再接入目标实例；不改协议编码、检查点失效时机和 Batch 4 锁顺序。
+
+SQLite 进场刷新驻地缓存、退场移除；文件和内存模式的存档不保存驻地绑定，继续在进程内跨退场保留。`ItemUseRuntime.Finish` 当前未使用时间参数，仍传 Unix 秒以维持原调用约定，不将相对游戏时间写入物品时间字段。
+
+隔离 Release 构建 0 警告、0 错误；无外部资源 361 项通过、0 失败、12 跳过；按 SHA-256 清单核验资源包后 373 项通过、0 失败、0 跳过（含 7 项 `AsyncPersistenceTests`）。新增 4 项覆盖账号重入、跨场景跨线视野与外观、重号隔离、退场技能状态清理；真实归档回归按实例验证 NPC 编号唯一。无需新增 Python 依赖，未重跑原版客户端或多人压测。
+
 ## 2026-12-17 持久化与 40ms 主循环解耦（Batch 4）
 
 `SqliteCharacterStore` 实现 `IDisposable`，由内部锁保护复用单条 SQLite 连接（保留 WAL、`foreign_keys=ON` 与 `synchronous=FULL`）；`BackupTo` 继续使用独立源连接，CLI 与定时备份入口补齐 `using` 释放。新增 `CommitCheckpoints` 单事务批量提交，校验场景与线路范围，按角色使用 `SAVEPOINT` 隔离可恢复失败，并基于库内最新已提交行叠加位置与 `Timing`，跳过陈旧和未变更检查点。
