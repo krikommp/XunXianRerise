@@ -3,7 +3,11 @@ using XunXian.Protocol;
 
 namespace XunXian.Gateway.Transport;
 
-public sealed record GmsLineList(int Line, string? Name = null) : ServerMessage;
+public sealed record GmsLineEntry(int Line, string? Name = null);
+public sealed record GmsLineList(IReadOnlyList<GmsLineEntry> Entries) : ServerMessage
+{
+    public GmsLineList(int line, string? name = null) : this([new(line, name)]) { }
+}
 public sealed record GmsCharacterPreview(ulong CharacterId, CharacterSaveSnapshot Snapshot, bool OriginalClient = false) : ServerMessage;
 public sealed record GmsCreateCharacterResult(bool Success) : ServerMessage;
 public sealed record GmsSelectLineResult(bool Success) : ServerMessage;

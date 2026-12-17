@@ -17,19 +17,21 @@ public static class GatewayLobby
 
     internal static byte[] EncodeLineList(GmsLineList message)
     {
-        int line = message.Line;
-        var name = LineNameEncoding.GetBytes(message.Name ?? $"{line}线");
         using var bytes = new MemoryStream();
         using var writer = new BinaryWriter(bytes);
         writer.Write((byte)0x70);
         writer.Write((byte)0x07);
-        writer.Write(line);
-        writer.Write(checked((byte)name.Length));
-        writer.Write(name);
-        writer.Write((byte)0xff);
-        writer.Write((byte)1);
-        writer.Write((ushort)0);
-        writer.Write((byte)1);
+        foreach (var entry in message.Entries)
+        {
+            var name = LineNameEncoding.GetBytes(entry.Name ?? $"{entry.Line}线");
+            writer.Write(entry.Line);
+            writer.Write(checked((byte)name.Length));
+            writer.Write(name);
+            writer.Write((byte)0xff);
+            writer.Write((byte)1);
+            writer.Write((ushort)0);
+            writer.Write((byte)1);
+        }
         writer.Write((byte)0);
         return bytes.ToArray();
     }

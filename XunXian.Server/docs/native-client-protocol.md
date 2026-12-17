@@ -32,7 +32,7 @@
 | 命令 | 字节 | 字段及保留项 | 依据及验证 |
 | --- | ---: | --- | --- |
 | `70 03` | 30 | VN2 长度、AUTO 属性 0 结果 u8、1 连接 ID u32、5 账号 ID u64。原版登录成功使用 1，模拟客户端使用 0 | native_transport.py、M6EndToEndGatewayTests |
-| `70 07` | 13 + 名称 | 分线 i32、GBK 短串名称，尾部保留 FF 01 00 00 01 00。名称取 `--world-lines` 的 `name`，未配置则使用编号加“线” | 原 GatewayLobby、Phase4cGatewayResidentTests、问道 95 “贪狼”显示 |
+| `70 07` | 3 + 各条目长度之和 | 每条为分线 i32、GBK 短串名称、普通线字段 FF 01 00 00 01，列表以 00 结束。名称取 `--world-lines` 的 `name`，未配置则使用编号加“线” | Python `gateway_lobby.py` 双条目取证、ClientRequestTests、问道 95 创角选线页 |
 | `70 04 00` | 12 + v11 载荷 | 保留零、角色 ID u64、CharacterPreview 投影。原版预览过滤记录，名字由 GBK 转 UTF-8，96 项属性快照，省略结束标记 FF；模拟客户端保留原存档 | player_save_codec.py、CharacterPreviewTests、本机 UDP |
 | `70 04 01` | 4 或 12 | 结果 u8，0 时追加角色 ID u64，空角色的 ID 为零 | native_transport.py、本机 UDP |
 | `70 04 03` | 4 | 创角结果 u8，成功 0、失败 1 | ClientRequestTests、场景 300 双模拟会话 |

@@ -36,6 +36,10 @@ public sealed class LobbyPacketHandler
 
     private OutboundDelivery LineList(GatewayPeerSession session)
     {
+        if (session.RoutedLine == null && game.Lines is {} lines)
+            return new(session, 0, new GmsLineList(lines.All
+                .OrderByDescending(line => line.WireIndex == lines.Default)
+                .Select(line => new GmsLineEntry(line.WireIndex, line.Name)).ToArray()));
         int line = session.RoutedLine ?? session.GzsIndex;
         return new(session, 0, new GmsLineList(line, game.Lines?.Name(checked((byte)line))));
     }
@@ -99,7 +103,9 @@ public sealed class LobbyPacketHandler
         }
         if (request is GmsCreateCharRequest req)
         {
-            if (session.SelectedCharacterId.HasValue || req.Line == 0 || req.Line != session.GzsIndex)
+            if (session.SelectedCharacterId.HasValue || CharacterSetup is not {} setup ||
+                (session.RoutedLine is byte routed && req.Line != routed) ||
+                !game.MaySelect(req.Line, setup.SceneId, checked((byte)session.GzsIndex)))
             {
                 deliveries.Add(new OutboundDelivery(session, 0, new GmsCreateCharacterResult(false)));
                 return deliveries;

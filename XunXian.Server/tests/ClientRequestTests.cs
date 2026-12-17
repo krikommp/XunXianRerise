@@ -7,6 +7,14 @@ namespace Server;
 static class ClientRequestTests
 {
     [Test]
+    static void lobby_line_list_packs_all_entries_with_one_terminator()
+    {
+        var lines = new GmsLineList([new(1, "贪狼"), new(2, "破军")]);
+        var expected = Convert.FromHexString("70070100000004CCB0C0C7FF010000010200000004C6C6BEFCFF0100000100");
+        Check.True(NativeAppCodecs.EncodeServerMessage(lines).SequenceEqual(expected));
+    }
+
+    [Test]
     static void lobby_fields_and_results_match_original_layout()
     {
         byte[] create = [0x67, 0x1E, 4, 3, 2, 0xCF, 0xC9, 3, 0x23, 1, 0xCD, 0xAB, 2];
