@@ -32,7 +32,7 @@
 | 命令 | 字节 | 字段及保留项 | 依据及验证 |
 | --- | ---: | --- | --- |
 | `70 03` | 30 | VN2 长度、AUTO 属性 0 结果 u8、1 连接 ID u32、5 账号 ID u64。原版登录成功使用 1，模拟客户端使用 0 | native_transport.py、M6EndToEndGatewayTests |
-| `70 07` | 13 + 名称 | 分线 i32、GBK 短串名称，尾部保留 FF 01 00 00 01 00 | 原 GatewayLobby、Phase4cGatewayResidentTests |
+| `70 07` | 13 + 名称 | 分线 i32、GBK 短串名称，尾部保留 FF 01 00 00 01 00。名称取 `--world-lines` 的 `name`，未配置则使用编号加“线” | 原 GatewayLobby、Phase4cGatewayResidentTests、问道 95 “贪狼”显示 |
 | `70 04 00` | 12 + v11 载荷 | 保留零、角色 ID u64、CharacterPreview 投影。原版预览过滤记录，名字由 GBK 转 UTF-8，96 项属性快照，省略结束标记 FF；模拟客户端保留原存档 | player_save_codec.py、CharacterPreviewTests、本机 UDP |
 | `70 04 01` | 4 或 12 | 结果 u8，0 时追加角色 ID u64，空角色的 ID 为零 | native_transport.py、本机 UDP |
 | `70 04 03` | 4 | 创角结果 u8，成功 0、失败 1 | ClientRequestTests、场景 300 双模拟会话 |
@@ -40,10 +40,10 @@
 | `70 08` | 3 | 选线成功 1、失败 0 | ClientRequestTests、场景 300 双模拟会话 |
 | `70 70` | 10 | 类型 i32 固定 7、事务 i32 | native_transport.py、本机 UDP |
 | `70 05` | 12 或 18 | VN2 长度、结果 u8、可选队列 u16 与 FF。保留现有属性头 | native_transport.py、本机 UDP |
-| `70 06` | 3 | 返回选角结果 u8 | native_transport.py、本机 UDP |
+| `70 06` | 3 | 返回选角结果 u8，1 表示成功。原版正常重选先收到世界退场通知 | native_transport.py、本机 UDP、问道 95 实机回选角 |
 | `C9 02 01` | 11 + 发件人 + 正文 | GB18030 发件人及 u8 长度、VIP i32、零填充、GB18030 正文及 u16 长度，频道 1 | native_transport.py、Phase4dGatewayNetworkTests |
 
-原版用账号各角色的预览先于当前角色查询结果，进图用载荷、按表 22 过滤并排序的属性、场景初始化、玩家出现、追加状态、进图结果的顺序。模拟路径仍用其原有顺序及 v11 存档。载荷在 CharacterPreview 边界构造，外层包长按投影结果计算。2026-12-17 原版问道 95 连接 C# 服实测显示两个隔离角色，重开客户端后列表恢复。双开和进图画面仍待验收。
+原版用账号各角色的预览先于当前角色查询结果，进图用载荷、按表 22 过滤并排序的属性、场景初始化、玩家出现、追加状态、进图结果的顺序。模拟路径仍用其原有顺序及 v11 存档。载荷在 CharacterPreview 边界构造，外层包长按投影结果计算。2026-12-17 问道 95 连接 C# 服实测从空账号创建两个不同模型和职业的角色，两者分别进入场景 133。重新登录后列表恢复，实测同一连接退场、重选、再次进图。双开以及新手任务和场景交付与旧服的完整对照仍待验收。
 
 ## 世界交付
 
@@ -70,6 +70,7 @@
 | `71 BA 00` | 61 | 拒绝原因 u16、尾部零 | ClientRequestTests 与在线技能 |
 | `71 BA 07` | 61 | 尸体对象 u16、尾部零 | 原 GatewayWorldEntry、本机 UDP 拾取 |
 | `71 C9` | 9 + v11 载荷 | 保留零、模式 u8、旗标 u8 和值 i32。原版模式 1 转 UTF-8 名称、归并物品快照并省略 FF，模拟模式 0 用原存档 | Python player_save_for_client、CharacterPreviewTests、M6EndToEndGatewayTests |
+| `71 C9 01` | 4 | 世界退场通知，末字节为退出方式，重选角色为 1。原版线上为 `70 C9 01 01`，在 `70 06 01` 成功回复前发送 | 旧服 normal-logout-wire-contract、问道 95 回选角、GatewayCharacters 字节断言 |
 | `71 CA` | 21 | 保留零、地图、场景和角色对象各 u16、XZ f32、游戏时间 u32 | gateway_world_entry.py、M6EndToEndGatewayTests |
 | `71 CB 07` | 6 | 任务 u16、超时时间 u8，删除使用 FF | gateway_world_entry.py、本机 UDP |
 | `71 FF 09` | 14 | 种类、两参数及类型标记、公告号 i32、值 i32 | gateway_world_entry.py、M6EndToEndGatewayTests |
@@ -85,7 +86,7 @@
 | 大厅 `03` | 变长 | 账号 u8 长度 ASCII；VN2 长度和最多 1024 字节 AUTO VData。属性 0 口令、1 验证码、2 八字节扩展、3 角色口令 MD5、4 用户信息、5 版本标记。离线登录只使用账号；扩展语义待证 | native_transport.py、Phase4dGatewayNetworkTests、原版格式模拟 |
 | 大厅 `07` | ≥1 | 线路列表请求，无已使用的额外字段 | Phase4cGatewayResidentTests |
 | 大厅 `04 01` | ≥2 | 角色信息请求 | native_transport.py、本机 UDP |
-| 大厅 `04 03` | 9 + 名称 | GBK 名称 u8 长度且最多 31 字节，职业 u8、模型 u16、保留字 u16、线路 u8 | native_transport.py、ClientRequestTests、场景 300 双模拟会话 |
+| 大厅 `04 03` | 9 + 名称 | GBK 名称 u8 长度且最多 31 字节，职业 u8、模型 u16、保留字 u16、线路 u8。问道 95 实测两组职业与模型，保留字均为 0，语义未知 | native_transport.py、ClientRequestTests、问道 95 两次实际创角 |
 | 大厅 `04 04` | 11 + 口令 | 角色 ID i64、ASCII MD5 短串 | native_transport.py、本机 UDP |
 | 大厅 `08` | ≥2 | 线路 u8 | ClientRequestTests、双模拟会话 |
 | 大厅 `18` | ≥1 | 请求开始游戏 | native_transport.py、本机 UDP |
@@ -144,4 +145,4 @@ LocalLineHost 通过 LineProtocol 解码选线消息。Python 依据为 `control
 | `5B` 版本 S→C | 72 明文 | 版本长度与 ASCII 版本、34 位置保留 42、40 位置 ASCII 构建号、其它填零 | line_protocol.py 黄金字节、序号 0 解密 |
 | `5D` 票据 S→C | 16 明文 | 世界端口 u16、IPv4、路由口令 u32、客户端 ID u32、末字节零 | line_protocol.py 黄金字节、序号 1 解密并连接世界 |
 
-尚未实机复测重绑定后的 UDP 源端口变化、实际客户端界面行为和场景 133 自动出生。资源包缺场景 133 的地图。上表只覆盖当前 C# 入口识别或发送的消息，未识别的请求维持原有忽略行为。
+重绑定后的 UDP 源端口变化仍待实机核对。离线资源包缺场景 133，2026-12-17 联调用本地 VM 的场景资源补齐后验证了自动出生与进图。上表只覆盖当前 C# 入口识别或发送的消息，未识别的请求维持原有忽略行为。

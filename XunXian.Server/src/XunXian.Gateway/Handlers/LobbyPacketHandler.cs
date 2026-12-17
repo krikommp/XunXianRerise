@@ -34,6 +34,12 @@ public sealed class LobbyPacketHandler
         this.tableRowLookup = tableRowLookup;
     }
 
+    private OutboundDelivery LineList(GatewayPeerSession session)
+    {
+        int line = session.RoutedLine ?? session.GzsIndex;
+        return new(session, 0, new GmsLineList(line, game.Lines?.Name(checked((byte)line))));
+    }
+
     public IReadOnlyList<OutboundDelivery> HandleGmsMessage(
         GatewayPeerSession session,
         ILobbyRequest request,
@@ -57,14 +63,14 @@ public sealed class LobbyPacketHandler
                 return deliveries;
             }
             deliveries.Add(new OutboundDelivery(session, 0, new GmsLoginReply(0, (uint)session.ClientId, session.AccountId)));
-            deliveries.Add(new OutboundDelivery(session, 0, new GmsLineList(session.RoutedLine ?? session.GzsIndex)));
+            deliveries.Add(LineList(session));
             return deliveries;
         }
 
         if (!session.LoggedIn || session.InWorld) return [];
         if (request is ListLines)
         {
-            deliveries.Add(new OutboundDelivery(session, 0, new GmsLineList(session.RoutedLine ?? session.GzsIndex)));
+            deliveries.Add(LineList(session));
             return deliveries;
         }
 

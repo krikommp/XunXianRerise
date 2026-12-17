@@ -3,11 +3,12 @@ using XunXian.Protocol;
 
 namespace XunXian.Gateway.Transport;
 
-public sealed record GmsLineList(int Line) : ServerMessage;
+public sealed record GmsLineList(int Line, string? Name = null) : ServerMessage;
 public sealed record GmsCharacterPreview(ulong CharacterId, CharacterSaveSnapshot Snapshot, bool OriginalClient = false) : ServerMessage;
 public sealed record GmsCreateCharacterResult(bool Success) : ServerMessage;
 public sealed record GmsSelectLineResult(bool Success) : ServerMessage;
 public sealed record GmsStartVerification(int TransactionId) : ServerMessage;
+internal sealed record WorldExitNotice(byte Mode) : ServerMessage;
 public sealed record PrivateChatDelivery(string Sender, string Text, int Vip = 0) : ServerMessage;
 
 public static partial class NativeAppCodecs
@@ -25,6 +26,7 @@ public static partial class NativeAppCodecs
         GmsStartVerification(var transaction) => EncodeGmsStartVerify(transaction),
         GmsStartResult(var result, var queueSize) => EncodeGmsStartResult(result, queueSize),
         GmsEndGameReply(var ok) => EncodeGmsEndGameReply(ok),
+        WorldExitNotice(var mode) => [0x71, 0xC9, 0x01, mode],
         PrivateChatDelivery(var sender, var text, var vip) => EncodePrivateChatDelivery(sender, text, vip),
         _ => GatewayWorldEntry.Encode(message)
     };

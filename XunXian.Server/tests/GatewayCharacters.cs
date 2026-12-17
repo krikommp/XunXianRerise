@@ -3,6 +3,7 @@ using XunXian.Persistence;
 using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
+using System.Text;
 
 namespace Server;
 
@@ -55,6 +56,41 @@ static class GatewayCharacters
         Check.Equal(2, refreshed.Count(reply => reply.Message is GmsCharacterPreview));
         Check.Equal(43UL, ((GmsCharInfoReply)refreshed[^1].Message).CharacterId);
         Check.Equal(43UL, peer.CharacterId);
+    }
+
+    [Test]
+    static void original_lobby_sends_configured_line_and_exit_notice_before_success()
+    {
+        var plane = new OfflineControlPlane();
+        Seed(plane, "native-exit", 42);
+        var handlers = new GatewayPacketHandlers(plane);
+        using var game = handlers.Game;
+        game.Lines = new([new(1, new(1, 1), "贪狼")], 1);
+        var peer = new GatewayPeerSession(1)
+        {
+            OriginalClient = true,
+            AccountId = OfflineCharacters.AccountId("native-exit"),
+            CharacterId = 42,
+            GzsIndex = 1,
+            SelectedCharacterId = 42,
+            LoggedIn = true
+        };
+        var list = handlers.Lobby.HandleGmsMessage(peer, new ListLines(), [peer], 60).Single();
+        byte[] line = NativeAppCodecs.EncodeForClient(list.Message, list.Channel, true);
+        byte[] name = CodePagesEncodingProvider.Instance.GetEncoding(936)!.GetBytes("贪狼");
+        byte[] expectedLine = [0x70, 0x07, 1, 0, 0, 0, 4, .. name, 0xff, 1, 0, 0, 1, 0];
+        Check.True(line.SequenceEqual(expectedLine));
+
+        Check.True(game.Enter(peer.Player, plane.ReadSave("42")!, 60) != null);
+        peer.Player.MoveTo(new(11, 0, 12), 1);
+        var exit = handlers.DispatchChannel(peer, 0, NativeAppCodecs.WrapClientRoute(
+            NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldReturnToSelection()), [peer]);
+        var messages = exit.Select(reply => NativeAppCodecs.EncodeForClient(reply.Message, reply.Channel, true)).ToArray();
+        Check.Equal(2, messages.Length);
+        Check.True(messages[0].AsSpan().SequenceEqual(new byte[] { 0x70, 0xc9, 0x01, 0x01 }));
+        Check.True(messages[1].AsSpan().SequenceEqual(new byte[] { 0x70, 0x06, 0x01 }));
+        Check.True(!peer.InWorld && peer.SelectedCharacterId == null);
+        Check.Equal(11f, (float)SaveDocument.Parse(plane.ReadSave("42")!).Scalar(1)!);
     }
 
     [Test]

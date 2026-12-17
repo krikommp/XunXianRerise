@@ -37,6 +37,7 @@ public sealed class WorldLines
         (definition.Maps == null || definition.Maps.Contains(map));
 
     public LineKey? Key(byte line) => lines.GetValueOrDefault(line)?.Key;
+    public string? Name(byte line) => lines.GetValueOrDefault(line)?.Name;
 
     internal TravelRule? Route(int id) => travel.GetValueOrDefault(id);
 }

@@ -1,14 +1,24 @@
 using System.Buffers.Binary;
+using System.Text;
 using XunXian.Gateway.Transport;
 
 namespace XunXian.Gateway.Session;
 
 public static class GatewayLobby
 {
+    private static readonly Encoding LineNameEncoding = CodePagesEncodingProvider.Instance.GetEncoding(936,
+        EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)!;
+
+    public static bool IsValidLineName(string name)
+    {
+        try { return !name.Contains('\0') && LineNameEncoding.GetByteCount(name) is > 0 and <= byte.MaxValue; }
+        catch (EncoderFallbackException) { return false; }
+    }
+
     internal static byte[] EncodeLineList(GmsLineList message)
     {
         int line = message.Line;
-        var name = System.Text.CodePagesEncodingProvider.Instance.GetEncoding(936)!.GetBytes($"{line}线");
+        var name = LineNameEncoding.GetBytes(message.Name ?? $"{line}线");
         using var bytes = new MemoryStream();
         using var writer = new BinaryWriter(bytes);
         writer.Write((byte)0x70);

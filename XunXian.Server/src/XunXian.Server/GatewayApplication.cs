@@ -64,6 +64,8 @@ public sealed class GatewayApplication : IDisposable
                 var topology = JsonSerializer.Deserialize<LineConfiguration>(File.ReadAllBytes(opts.WorldLinesPath),
                     ConfigurationJson)
                     ?? throw new InvalidDataException("missing world line configuration");
+                if (topology.Lines.Any(line => line.Name != null && !GatewayLobby.IsValidLineName(line.Name)))
+                    throw new InvalidDataException("world line name must fit a GBK short string");
                 Server.Handlers.Game.Lines = new WorldLines(topology.Lines, topology.Default, topology.Travel);
             }
             if (opts.GameplayRulesPath != null)

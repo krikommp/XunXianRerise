@@ -52,6 +52,8 @@ public sealed class GatewayPacketHandlers
             if (!connections.TryGetValue(d.Target, out var connection)) continue;
             if (d.Message is GmsEndGameReply { Ok: true })
             {
+                if (connection.OriginalClient)
+                    projected.Add(new(connection, 0, new WorldExitNotice(1)));
                 connection.WorldEpoch = 0;
                 connection.SelectedCharacterId = null;
                 connection.SelectedLineIndex = null;
