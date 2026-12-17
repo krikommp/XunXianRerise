@@ -21,27 +21,52 @@ public sealed class GatewayPacketHandlers
 
     internal static OutboundDelivery[] Deliver(IEnumerable<WorldDelivery> deliveries, IReadOnlyCollection<GatewayPeerSession> peers)
     {
-        if (deliveries is IReadOnlyCollection<WorldDelivery> { Count: 0 }) return [];
+        if (deliveries is IReadOnlyCollection<WorldDelivery> batch)
+        {
+            if (batch.Count == 0) return [];
+            if (batch.Count == 1)
+            {
+                var delivery = batch.First();
+                foreach (var peer in peers)
+                    if (peer.Player == delivery.Target && CanDeliver(peer))
+                        return NeedsExitNotice(peer, delivery.Message)
+                            ? [new(peer, 0, new WorldReturnToSelectionNotice()), new(peer, 0, delivery.Message)]
+                            : [new(peer, 0, delivery.Message)];
+                return [];
+            }
+        }
         var connections = new Dictionary<OnlinePlayer, GatewayPeerSession>();
         foreach (var peer in peers)
-            if (!peer.Replaced && (!peer.Player.InWorld || peer.InWorld))
+            if (CanDeliver(peer))
                 connections.TryAdd(peer.Player, peer);
+        return Deliver(deliveries, connections);
+    }
+
+    internal static OutboundDelivery[] Deliver(IEnumerable<WorldDelivery> deliveries,
+        IReadOnlyDictionary<OnlinePlayer, GatewayPeerSession> connections)
+    {
+        if (deliveries is IReadOnlyCollection<WorldDelivery> { Count: 0 }) return [];
         var projected = new List<OutboundDelivery>();
-        foreach (var d in deliveries)
+        foreach (var delivery in deliveries)
         {
-            if (!connections.TryGetValue(d.Target, out var connection)) continue;
-            if (d.Message is GmsEndGameReply { Ok: true })
-            {
-                if (connection.OriginalClient)
-                    projected.Add(new(connection, 0, new WorldReturnToSelectionNotice()));
-                connection.WorldEpoch = 0;
-                connection.SelectedCharacterId = null;
-                connection.SelectedLineIndex = null;
-                connection.PendingStartTransactionId = 0;
-            }
-            projected.Add(new(connection, 0, d.Message));
+            if (!connections.TryGetValue(delivery.Target, out var connection) || !CanDeliver(connection)) continue;
+            if (NeedsExitNotice(connection, delivery.Message))
+                projected.Add(new(connection, 0, new WorldReturnToSelectionNotice()));
+            projected.Add(new(connection, 0, delivery.Message));
         }
         return projected.ToArray();
+    }
+
+    private static bool CanDeliver(GatewayPeerSession peer) => !peer.Replaced && (!peer.Player.InWorld || peer.InWorld);
+
+    private static bool NeedsExitNotice(GatewayPeerSession peer, ServerMessage message) =>
+        peer.OriginalClient && message is GmsEndGameReply { Ok: true };
+
+    internal static void ApplyExitTransitions(IEnumerable<OutboundDelivery> deliveries)
+    {
+        foreach (var delivery in deliveries)
+            if (delivery.Message is GmsEndGameReply { Ok: true })
+                delivery.Target.ClearWorldSelection();
     }
 
     public IReadOnlyList<OutboundDelivery> DispatchChannel(
@@ -79,7 +104,7 @@ public sealed class GatewayPacketHandlers
                 UseItem item => DeliverItemUse(session, item.Position, Game.UseInventoryItem(session.Player, item.Position)),
                 AcceptQuest quest => Deliver(Game.AcceptQuest(session.Player, quest.QuestId), allPeers),
                 CompleteQuest quest => Deliver(Game.CompleteQuest(session.Player, quest.QuestId), allPeers),
-                ReturnToSelection => Deliver(Game.RequestExit(session.Player), allPeers),
+                ReturnToSelection => ReturnToLobby(session, allPeers),
                 _ => []
             };
         }
@@ -88,6 +113,13 @@ public sealed class GatewayPacketHandlers
             Console.Error.WriteLine($"GATEWAY {request?.GetType().Name} failed for slot {session.PeerSlot}: {error.Message}");
             return request is UseItem item ? [new(session, 0, new InventoryUnlock(item.Position))] : [];
         }
+    }
+
+    private OutboundDelivery[] ReturnToLobby(GatewayPeerSession session, IReadOnlyCollection<GatewayPeerSession> allPeers)
+    {
+        var deliveries = Deliver(Game.RequestExit(session.Player), allPeers);
+        ApplyExitTransitions(deliveries);
+        return deliveries;
     }
 
     private static OutboundDelivery[] DeliverItemUse(GatewayPeerSession session, ushort position,

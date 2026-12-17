@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using global::Server;
 using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
@@ -14,6 +15,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
     private readonly int requestedPort;
     private readonly OnlineGame game;
     private readonly Dictionary<IPEndPoint, GatewayPeerSession> sessionsByEndpoint = [];
+    private readonly Dictionary<OnlinePlayer, GatewayPeerSession> sessionsByPlayer = [];
     private readonly CancellationTokenSource cts = new();
     private UdpClient? udp;
     private Task? receiveTask;
@@ -200,6 +202,7 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                 };
                 sessionsByEndpoint[remote] = session;
                 Server.Sessions[assignedSlot] = session;
+                sessionsByPlayer[session.Player] = session;
 
                 helloReplies.Add((remote, NativeTransport.EncodeChallenge(
                     sPub,
@@ -264,7 +267,10 @@ public sealed class NativeGatewayHost : IAsyncDisposable
                     [0] = peer.Channel0.BuildAck()
                 })));
 
-                EnqueueDeliveries(Server.Handlers.Dispatch(peer, login, Server.Sessions.Values, SightRadius), outbound);
+                var previousPlayer = peer.Player;
+                var deliveries = Server.Handlers.Dispatch(peer, login, Server.Sessions.Values, SightRadius);
+                RebindPlayerLocked(peer, previousPlayer);
+                EnqueueDeliveries(deliveries, outbound);
                 DispatchMessages(peer, 0, firstMessages.Skip(1), outbound);
                 return outbound;
             }
@@ -333,7 +339,9 @@ public sealed class NativeGatewayHost : IAsyncDisposable
             if (peer.HandshakeState != PeerHandshakeState.Established) return;
             try
             {
+                var previousPlayer = peer.Player;
                 var deliveries = Server.Handlers.DispatchChannel(peer, channel, message, Server.Sessions.Values, SightRadius);
+                RebindPlayerLocked(peer, previousPlayer);
                 EnqueueDeliveries(deliveries, outbound);
                 List<GatewayPeerSession>? replaced = null;
                 foreach (var session in Server.Sessions.Values)
@@ -386,20 +394,36 @@ public sealed class NativeGatewayHost : IAsyncDisposable
     private void DisconnectPeerLocked(IPEndPoint remote, GatewayPeerSession peer, List<(IPEndPoint, byte[])> outbound)
         => EnqueueDeliveries(RemovePeerLocked(remote, peer), outbound);
 
+    private void RebindPlayerLocked(GatewayPeerSession peer, OnlinePlayer previousPlayer)
+    {
+        if (ReferenceEquals(peer.Player, previousPlayer)) return;
+        RemovePlayerMappingLocked(previousPlayer, peer);
+        sessionsByPlayer[peer.Player] = peer;
+    }
+
+    private void RemovePlayerMappingLocked(OnlinePlayer player, GatewayPeerSession peer)
+    {
+        if (sessionsByPlayer.TryGetValue(player, out var mapped) && ReferenceEquals(mapped, peer))
+            sessionsByPlayer.Remove(player);
+    }
+
     private IReadOnlyList<OutboundDelivery> RemovePeerLocked(IPEndPoint remote, GatewayPeerSession peer, bool preserve = false)
     {
         if (!sessionsByEndpoint.TryGetValue(remote, out var current) || current != peer) return [];
         peer.HandshakeState = PeerHandshakeState.Closed;
         sessionsByEndpoint.Remove(remote);
         Server.Sessions.Remove(peer.PeerSlot);
+        RemovePlayerMappingLocked(peer.Player, peer);
         return GatewayPacketHandlers.Deliver(game.Disconnect(peer.Player, peer.WorldEpoch, interrupted: preserve),
-            Server.Sessions.Values);
+            sessionsByPlayer);
     }
 
     private List<(IPEndPoint Endpoint, byte[] Datagram)> QueueWorldDeliveriesLocked(IReadOnlyList<WorldDelivery> results)
     {
         var outbound = new List<(IPEndPoint Endpoint, byte[] Datagram)>();
-        EnqueueDeliveries(GatewayPacketHandlers.Deliver(results, Server.Sessions.Values), outbound);
+        var deliveries = GatewayPacketHandlers.Deliver(results, sessionsByPlayer);
+        GatewayPacketHandlers.ApplyExitTransitions(deliveries);
+        EnqueueDeliveries(deliveries, outbound);
         return outbound;
     }
 

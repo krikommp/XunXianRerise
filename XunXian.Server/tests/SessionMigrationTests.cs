@@ -1,4 +1,5 @@
 using XunXian.Gateway.Server;
+using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
 using XunXian.Gameplay.Skills;
 using XunXian.Protocol;
@@ -202,7 +203,8 @@ static class SessionMigrationTests
     {
         var saves = new OfflineControlPlane();
         GatewayCharacters.Seed(saves, "returning", 91);
-        using var game = new OnlineGame(saves);
+        double time = 10;
+        using var game = new OnlineGame(saves, now: () => Volatile.Read(ref time)) { CombatExitSeconds = 2 };
         var server = new NativeGatewayServer(game);
         await using var host = new NativeGatewayHost(server);
         host.Start();
@@ -236,5 +238,59 @@ static class SessionMigrationTests
             NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldMove(99, 0, 0, 1)), server.Sessions.Values);
         Check.Equal(0, late.Count);
         Check.Equal(0f, attached.Position.X);
+
+        lock (game.SyncRoot)
+        {
+            Check.True(!server.Sessions.ContainsKey(old.ServerSlot));
+            Check.Equal(attached.Player.SessionEpoch, attached.WorldEpoch);
+            attached.Player.InFight = true;
+            attached.SelectedLineIndex = 1;
+            attached.PendingStartTransactionId = 7;
+        }
+
+        var messageTimeout = TimeSpan.FromSeconds(3);
+        await current.SendRoutedAsync(NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldReturnToSelection(), timeout.Token);
+        await current.SendRoutedAsync(NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldMove(11, 0, 13, 1), timeout.Token);
+        while (true)
+        {
+            lock (game.SyncRoot)
+                if (attached.Position == new Vec3F(11, 0, 13)) break;
+            await Task.Delay(10, timeout.Token);
+        }
+        lock (game.SyncRoot)
+        {
+            Check.True(attached.InWorld);
+            Check.Equal(attached.Player.SessionEpoch, attached.WorldEpoch);
+            Check.Equal<ulong?>(91, attached.SelectedCharacterId);
+            Check.Equal<byte?>(1, attached.SelectedLineIndex);
+            Check.Equal(7, attached.PendingStartTransactionId);
+        }
+
+        Volatile.Write(ref time, 13);
+        var (_, endReply) = await current.ReceiveAppMessageAsync(messageTimeout, timeout.Token);
+        Check.True(NativeAppCodecs.DecodeGmsEndGameReply(endReply));
+        lock (game.SyncRoot)
+        {
+            Check.True(!attached.InWorld && game.Players.Count == 0);
+            Check.Equal(0L, attached.WorldEpoch);
+            Check.Equal<ulong?>(null, attached.SelectedCharacterId);
+            Check.Equal<byte?>(null, attached.SelectedLineIndex);
+            Check.Equal(0, attached.PendingStartTransactionId);
+        }
+
+        await current.CloseAsync();
+        while (true)
+        {
+            lock (game.SyncRoot)
+            {
+                if (!server.Sessions.ContainsKey(current.ServerSlot))
+                {
+                    Check.Equal(PeerHandshakeState.Closed, attached.HandshakeState);
+                    Check.Equal(0, server.Sessions.Count);
+                    break;
+                }
+            }
+            await Task.Delay(10, timeout.Token);
+        }
     }
 }

@@ -55,6 +55,15 @@ public sealed class GatewayPeerSession
     public long LastActivityMs { get; set; }
     public int RttMs { get; set; } = 20;
     public int PendingStartTransactionId { get; set; }
+
+    internal void ClearWorldSelection()
+    {
+        WorldEpoch = 0;
+        SelectedCharacterId = null;
+        SelectedLineIndex = null;
+        PendingStartTransactionId = 0;
+    }
+
     public GatewayPeerSession(int peerSlot)
     {
         OriginalClient = false;

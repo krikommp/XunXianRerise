@@ -61,6 +61,35 @@ static class GatewayCharacters
     }
 
     [Test]
+    static void exit_delivery_projects_without_clearing_world_selection()
+    {
+        var peer = new GatewayPeerSession(1)
+        {
+            OriginalClient = true, WorldEpoch = 12, SelectedCharacterId = 42, SelectedLineIndex = 2,
+            PendingStartTransactionId = 7,
+        };
+        var replaced = new GatewayPeerSession(2) { Player = peer.Player, Replaced = true };
+        var duplicate = new GatewayPeerSession(3) { Player = peer.Player };
+        WorldDelivery[] result = [new(peer.Player, new GmsEndGameReply(true))];
+        var connections = new Dictionary<OnlinePlayer, GatewayPeerSession> { [peer.Player] = peer };
+
+        void CheckProjection(OutboundDelivery[] projected)
+        {
+            Check.True(projected.SequenceEqual(new OutboundDelivery[]
+            {
+                new(peer, 0, new WorldReturnToSelectionNotice()), new(peer, 0, new GmsEndGameReply(true)),
+            }));
+            Check.Equal(12L, peer.WorldEpoch);
+            Check.Equal<ulong?>(42, peer.SelectedCharacterId);
+            Check.Equal<byte?>(2, peer.SelectedLineIndex);
+            Check.Equal(7, peer.PendingStartTransactionId);
+        }
+
+        CheckProjection(GatewayPacketHandlers.Deliver(result, [replaced, peer, duplicate]));
+        CheckProjection(GatewayPacketHandlers.Deliver(result, connections));
+    }
+
+    [Test]
     static void original_lobby_sends_configured_line_and_exit_notice_before_success()
     {
         var plane = new OfflineControlPlane();
@@ -91,6 +120,10 @@ static class GatewayCharacters
         Check.Equal(new LobbyLine(1, "贪狼"), routedList.Entries.Single());
 
         Check.True(game.Enter(peer.Player, plane.ReadSave("42")!, 60) != null);
+        peer.WorldEpoch = peer.Player.SessionEpoch;
+        peer.SelectedCharacterId = 42;
+        peer.SelectedLineIndex = 2;
+        peer.PendingStartTransactionId = 7;
         peer.Player.MoveTo(new(11, 0, 12), 1);
         var exit = handlers.DispatchChannel(peer, 0, NativeAppCodecs.WrapClientRoute(
             NativeAppCodecs.RouteCurrentGzs, NativeAppCodecs.EncodeWorldReturnToSelection()), [peer]);
@@ -99,6 +132,9 @@ static class GatewayCharacters
         Check.True(messages[0].AsSpan().SequenceEqual(new byte[] { 0x70, 0xc9, 0x01, 0x01 }));
         Check.True(messages[1].AsSpan().SequenceEqual(new byte[] { 0x70, 0x06, 0x01 }));
         Check.True(!peer.InWorld && peer.SelectedCharacterId == null);
+        Check.Equal(0L, peer.WorldEpoch);
+        Check.Equal<byte?>(null, peer.SelectedLineIndex);
+        Check.Equal(0, peer.PendingStartTransactionId);
         Check.Equal(11f, (float)SaveDocument.Parse(plane.ReadSave("42")!).Scalar(1)!);
     }
 
