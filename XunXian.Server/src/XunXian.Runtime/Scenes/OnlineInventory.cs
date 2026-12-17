@@ -123,7 +123,14 @@ public sealed partial class OnlineGame
             {
                 storage.UpdateCharacter(snapshot, finished.SaveBlob);
                 foreach (var message in finished.Messages)
+                {
+                    if (message is PlayerAttribute attribute)
+                    {
+                        if (attribute.Index == PlayerAttributeIds.Health) player.CombatHealth = attribute.Value;
+                        if (attribute.Index == PlayerAttributeIds.Mana) player.CombatMana = attribute.Value;
+                    }
                     deliveries.Add(new(player, message));
+                }
                 completed = true;
             }
         }

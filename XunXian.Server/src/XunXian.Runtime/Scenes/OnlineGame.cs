@@ -535,7 +535,10 @@ public sealed partial class OnlineGame : IDisposable
 
     public IReadOnlyList<WorldDelivery> UseInventorySkill(OnlinePlayer player, WorldSkillTaskCommand request, double sight) =>
         request.SkillId == ItemUseRuntime.PotionSkillId
-            ? UseInventoryItem(player, request.Argument, request.TargetId, 0, sight)
+            // 4A 02 carries the local actor as the skill target. Item-use
+            // validation has no arbitrary target, so consume that wire field
+            // after routing the request to the inventory slot.
+            ? UseInventoryItem(player, request.Argument, 0, 0, sight)
             : Cast(player, new(request.SkillId, request.TargetId), sight);
 
     public IReadOnlyList<WorldDelivery> SelectTarget(OnlinePlayer player, ushort target, double sight) =>
