@@ -203,9 +203,6 @@ public sealed partial class OnlineCombat
             peer.SkillProjectiles.Remove(impact);
             using var selection = impact.Selection;
             if (peer.SceneId != impact.Scene || !impact.Target.Present(peer) || ReadPlayerSave(peer) is not { } save) continue;
-            if (Vec3F.DistanceXZ(peer.Position, impact.Target.Position) > impact.Hit.Reach + TargetRadii(selection.Rules, peer, impact.Target) ||
-                !SkillMotionMath.InArc(peer.Position, impact.Target.Position, impact.Yaw, impact.Hit.Arc))
-                continue;
             try
             {
                 ApplyOnlineHit(peer, impact.Target, DamageFor(selection.Rules, peer, impact.Target, impact.Hit, save, now),

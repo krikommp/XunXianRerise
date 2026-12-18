@@ -53,7 +53,7 @@
 | 命令 | 字节 | 字段及保留项 | 依据及验证 |
 | --- | ---: | --- | --- |
 | `71 80` | 5 | 对象 u16、死亡 1 或出视野 2 | gateway_world_entry.py、OnlineWorldTests、双 UDP 战斗 |
-| `71 81` | 29 或 25 | 对象 u16、步行 1 / 停步 8 / 复活 6、XYZ f32、导航 u64，复活形态无速度 | Python 世界及运动代码，OnlineWorldTests、本机 UDP |
+| `71 81` | 29 | 对象 u16、步行 1 / 停步 8 / 复活 6、XYZ f32、导航 u64、速度 f32（复活为 0） | 已对齐 Python 参考，待原版客户端实机复验（复活） |
 | `71 83` | 6 | 对象 u16、朝向 u16 置高位 | 原 GatewayWorldEntry、ClientRequestTests、本机移动 |
 | `71 84` | 5 | 对象 u16、移动方式 u8 | ClientRequestTests |
 | `71 85 01` | 19 | 对象 u16、战斗标记 1、状态 u16、12 字节零 | gateway_world_entry.py、本机 UDP 战斗 |
@@ -61,7 +61,7 @@
 | `71 85 22` | 19 | 对象 u16、出现后追加标记 22、14 字节零 | gateway_world_entry.py、原版格式模拟进图 |
 | `71 86` | 6 | 选中者与目标各 u16，目标零表示清除 | 原 GatewayWorldEntry、本机 UDP |
 | `71 87` | 15 | 对象 u16、5 字节零、种子 u32、朝向 u16 | gateway_world_entry.py、在线技能 |
-| `71 88` | 32 | 对象、技能、目标各 u16、方法 u8、种子 u32、朝向 u16、XZ f32、导航 u64、末字节零 | gateway_world_entry.py、本机 UDP 战斗 |
+| `71 88` | 31 | 对象、技能、目标各 u16、方法 u8、种子 u32、朝向 u16、XZ f32、导航 u64，无尾部填充 | 已对齐 Python 参考，待原版客户端实机复验 |
 | `71 89` | 7 | 对象 u16、槽编号左移一位、模型 u16 | 原 GatewayWorldEntry、在线换装 |
 | `71 8F` | 9 或 25 | 对象 u16、增删 u8、状态组和序号各 u16；添加含八字节零、时长和提示各 i32 | gateway_world_entry.py、M6EndToEndGatewayTests |
 | `71 91` | 9 | 目标 u16、数值 u32、种类 u8 | Python combat、M6EndToEndGatewayTests |

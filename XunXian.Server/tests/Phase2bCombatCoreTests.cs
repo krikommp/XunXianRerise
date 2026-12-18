@@ -72,7 +72,7 @@ static class Phase2bCombatCoreTests
                 new Dictionary<(int, int), int> { [(1, 28)] = -3000, [(1, 31)] = 2000 },
                 new HashSet<int>());
             ctx.EffectsByGroup[102] = new CombatEffectSpec(
-                102, 20, 6, 10,
+                102, 20, 9, 10,
                 new Dictionary<(int, int), int> { [(0, 31)] = 5 },
                 new HashSet<int>());
 
@@ -197,6 +197,136 @@ static class Phase2bCombatCoreTests
             Check.Equal(new InventoryUnlock(201), game.UseInventoryItem(peer.Player, 201).Single().Message);
             Check.True(!game.Step(time = 3, 60).Any(reply => reply.Message is InventoryConsumed));
             Check.True(plane.ReadSave("1")!.SequenceEqual(finished.SaveBlob));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Test]
+    static void combat_effects_dispel_table_recovery_and_vital_loss()
+    {
+        Check.True(CombatEffectMath.DispellableDebuffs.SetEquals([1, 2, 3, 4, 5, 6, 7]));
+        Check.True(CombatEffectMath.DispellableBuffs.SetEquals([11, 12, 13, 14, 15, 16, 17]));
+
+        var buffDispel = StateDispel.Compile(null, ["1", "", "", "", "", "2", "0"], 2);
+        Check.True(buffDispel.Categories.SetEquals([11, 12, 13, 14, 15, 16, 17]));
+        var debuffDispel = StateDispel.Compile(null, ["2", "", "", "", "", "2", "1"], 2);
+        Check.True(debuffDispel.Categories.SetEquals([1, 2, 3, 4, 5, 6, 7]));
+
+        // f32 rounding before int truncation (matches Python int(as_f32(maximum * amount / 100)))
+        Check.Equal(1000000, CombatEffectMath.StateRecovery(99999999, 1, percent: true));
+        Check.Equal(16777216, CombatEffectMath.StateRecovery(16777217, 100, percent: true));
+        Check.Equal(25, CombatEffectMath.StateRecovery(100, 25, percent: false));
+
+        var dir = Directory.CreateTempSubdirectory("xx-phase2b-dispel-");
+        try
+        {
+            var mb = Directory.CreateDirectory(Path.Combine(dir.FullName, "mb"));
+            File.WriteAllBytes(Path.Combine(mb.FullName, "index_list.txt"), Gb18030.GetBytes(
+                "h\n" +
+                "trait\t203\ttrait\t0\t1\t0\t0*3*4\n" +
+                "group\t205\tgroup\t0\t1\t0\t0*3*4\n"));
+
+            string MakeTrait(int id, params (int Col, string Val)[] cols)
+            {
+                var c = new string[32];
+                Array.Fill(c, "0");
+                c[0] = id.ToString();
+                c[1] = id.ToString();
+                foreach (var (col, val) in cols) c[col] = val;
+                return string.Join("\t", c);
+            }
+
+            File.WriteAllBytes(Path.Combine(mb.FullName, "trait.txt"), Gb18030.GetBytes(
+                "h\n" +
+                MakeTrait(1, (30, "1")) + "\n" +
+                MakeTrait(2, (7, "1")) + "\n" +
+                MakeTrait(3, (7, "1"), (8, "1"), (6, "1")) + "\n" +
+                MakeTrait(4, (26, "1")) + "\n" +
+                MakeTrait(5, (17, "-1")) + "\n" +
+                MakeTrait(6, (9, "1")) + "\n" +
+                MakeTrait(7, (7, "1"), (8, "1"), (13, "1")) + "\n"));
+
+            string MakeGroup(int id, int category)
+            {
+                var c = new string[10];
+                Array.Fill(c, "0");
+                c[0] = id.ToString();
+                c[1] = id.ToString();
+                c[4] = category.ToString();
+                return string.Join("\t", c);
+            }
+
+            File.WriteAllBytes(Path.Combine(mb.FullName, "group.txt"), Gb18030.GetBytes(
+                "h\n" +
+                MakeGroup(501, 7) + "\n" +
+                MakeGroup(502, 9) + "\n" +
+                MakeGroup(503, 12) + "\n"));
+
+            var catalog = ResourceCatalog.Read(mb.FullName);
+            var manager = catalog.OpenTableManager([203, 205]);
+            var ctx = new CombatEffectContext(manager);
+            // EffectsByGroup is empty; CleanseEffects reads table 205 column 4.
+            var active = new Dictionary<int, (int Serial, double Deadline)>
+            {
+                [501] = (1, 100.0),
+                [502] = (2, 100.0),
+                [503] = (3, 100.0),
+                [504] = (4, 100.0),
+            };
+            // Fallback for 504 not in table 205:
+            ctx.EffectsByGroup[504] = new CombatEffectSpec(504, 1, 6, 10, new Dictionary<(int, int), int>(), new HashSet<int>());
+            // Table 205 overrides stale EffectsByGroup for 502 (table says 9, spec says 1):
+            ctx.EffectsByGroup[502] = new CombatEffectSpec(502, 2, 1, 10, new Dictionary<(int, int), int>(), new HashSet<int>());
+
+            int removedDebuffs = CombatEffectMath.CleanseEffects(ctx, active);
+            Check.Equal(2, removedDebuffs);
+            Check.True(!active.ContainsKey(501) && !active.ContainsKey(504));
+            Check.True(active.ContainsKey(502) && active.ContainsKey(503));
+
+            int removedBuffs = buffDispel.Apply(ctx, active);
+            Check.Equal(1, removedBuffs);
+            Check.True(!active.ContainsKey(503) && active.ContainsKey(502));
+
+            StateDataRow MakeChild(int traitId, string mod = "", string mode = "0", string col4 = "0")
+            {
+                var c = new string[18];
+                Array.Fill(c, "0");
+                c[0] = "900";
+                c[1] = "900";
+                c[3] = traitId.ToString();
+                c[4] = col4;
+                c[8] = mod;
+                c[10] = "2";
+                c[12] = mode;
+                c[13] = "-50";
+                return new StateDataRow(new LoadedTableRow("900", 900, c));
+            }
+
+            static void ExpectThrows(Action action)
+            {
+                try { action(); }
+                catch (InvalidOperationException) { return; }
+                throw new InvalidOperationException("expected InvalidOperationException");
+            }
+
+            var normal = VitalLoss.Read(MakeChild(1), manager);
+            Check.True(!normal.Control && normal.Health == 50 && normal.IntervalSeconds == 2);
+            var control = VitalLoss.Read(MakeChild(3), manager);
+            Check.True(control.Control);
+            var slow = VitalLoss.Read(MakeChild(4, mod: "1*28*-3000"), manager);
+            Check.True(!slow.Control);
+            var exclusion = VitalLoss.Read(MakeChild(5), manager);
+            Check.True(!exclusion.Control);
+
+            ExpectThrows(() => VitalLoss.Read(MakeChild(2), manager)); // base[7] without base[8]
+            ExpectThrows(() => VitalLoss.Read(MakeChild(6), manager)); // base[9] without base[7] && base[8]
+            ExpectThrows(() => VitalLoss.Read(MakeChild(4, mod: "1*28*3000"), manager)); // positive speed, not slow
+            ExpectThrows(() => VitalLoss.Read(MakeChild(7), manager)); // unsupported trait col 13
+            ExpectThrows(() => VitalLoss.Read(MakeChild(0, mode: "2"), manager)); // invalid mode col 12
+            ExpectThrows(() => VitalLoss.Read(MakeChild(0, col4: "9"), manager)); // unsupported child col 4
         }
         finally
         {

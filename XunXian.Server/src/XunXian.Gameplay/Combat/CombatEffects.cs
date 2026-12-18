@@ -122,7 +122,8 @@ public sealed class CombatEffectContext
 public static class CombatEffectMath
 {
     public const double ContactEpsilon = 1e-8;
-    public static readonly IReadOnlySet<int> DispellableDebuffs = new HashSet<int> { 1, 2, 3, 4, 5 };
+    public static readonly IReadOnlySet<int> DispellableDebuffs = new HashSet<int> { 1, 2, 3, 4, 5, 6, 7 };
+    public static readonly IReadOnlySet<int> DispellableBuffs = new HashSet<int> { 11, 12, 13, 14, 15, 16, 17 };
 
     public static Dictionary<int, (int Serial, double Deadline)> LiveEffects(
         IReadOnlyDictionary<int, (int Serial, double Deadline)> active,
@@ -231,7 +232,7 @@ public static class CombatEffectMath
     {
         if (percent)
         {
-            return (int)((long)maximum * amount / 100);
+            return (int)(float)((double)maximum * amount / 100.0);
         }
         return amount;
     }
@@ -264,6 +265,16 @@ public static class CombatEffectMath
         return result;
     }
 
+    public static int EffectCategory(CombatEffectContext context, int group)
+    {
+        if (context.Manager.Tables.TryGetValue(KnownTableIds.StateGroup, out var table)
+            && table.ByKey.TryGetValue(group, out var row))
+        {
+            return new StateGroupRow(row).Category;
+        }
+        return context.EffectsByGroup.TryGetValue(group, out var spec) ? spec.Category : 0;
+    }
+
     public static int CleanseEffects(
         CombatEffectContext context,
         IDictionary<int, (int Serial, double Deadline)> active,
@@ -276,8 +287,8 @@ public static class CombatEffectMath
         int removed = 0;
         foreach (int group in active.Keys.OrderBy(x => x).ToArray())
         {
-            int cat = context.EffectsByGroup.TryGetValue(group, out var spec) ? spec.Category : 0;
-            if ((groups != null && groups.Contains(group)) || (categories.Count > 0 && categories.Contains(cat)))
+            if ((groups != null && groups.Contains(group))
+                || (categories.Count > 0 && categories.Contains(EffectCategory(context, group))))
             {
                 active.Remove(group);
                 removed++;
@@ -442,15 +453,55 @@ public static class CombatEffectMath
 
 public sealed record VitalLoss(int IntervalSeconds, int Health, int Mana, int Stamina, bool Percent, bool Control)
 {
+    private static readonly int[] ControlAllowedTraits = [6, 7, 8, 9, 28, 30, 31];
+
     public static VitalLoss Read(StateDataRow child, TableManager manager)
     {
+        var cells = child.Row.Cells;
+        string Cell(int index) => index < cells.Length ? cells[index] : "";
+        static bool IsEmptyOrZero(string value) => string.IsNullOrEmpty(value) || value == "0";
+        static bool IsEmptyZeroOrStar(string value) => IsEmptyOrZero(value) || value == "*";
+
         int interval = child.IntervalSeconds;
         int life = -child.HealthDelta;
         int mana = -child.ManaDelta;
         int stamina = -child.StaminaDelta;
-        if (interval <= 0 || Math.Min(life, Math.Min(mana, stamina)) < 0 || (life == 0 && mana == 0 && stamina == 0))
-            throw new InvalidOperationException($"unsupported periodic loss: {child.Row.Cells[0]}");
-        bool control = child.TraitId > 0 && StateTraitRow.Read(manager, child.TraitId).BlocksCast;
+        string modeCell = Cell(12);
+        bool hasUnsupportedChild = !IsEmptyZeroOrStar(Cell(4))
+            || !IsEmptyZeroOrStar(Cell(9))
+            || !IsEmptyZeroOrStar(Cell(11))
+            || !IsEmptyZeroOrStar(Cell(15));
+        for (int i = 17; !hasUnsupportedChild && i < cells.Length; i++)
+        {
+            if (!IsEmptyZeroOrStar(cells[i])) hasUnsupportedChild = true;
+        }
+        if (interval <= 0 || Math.Min(life, Math.Min(mana, stamina)) < 0 || (life == 0 && mana == 0 && stamina == 0)
+            || (modeCell is not ("" or "0" or "1"))
+            || hasUnsupportedChild)
+        {
+            string label = cells.Length > 1 ? cells[1] : cells[0];
+            throw new InvalidOperationException($"unsupported periodic loss: {label}");
+        }
+
+        bool control = false;
+        if (child.TraitId > 0)
+        {
+            var traitRow = StateTraitRow.Read(manager, child.TraitId);
+            var baseCells = traitRow.Row.Cells;
+            control = traitRow.CellInt(7) != 0 && traitRow.CellInt(8) != 0;
+            bool allowSlow = !control && baseCells.Length > 26 && baseCells[26] == "1"
+                && child.ModifierSpec.StartsWith("1*28*-", StringComparison.Ordinal);
+            bool allowExclusion = !control && baseCells.Length > 17 && baseCells[17] == "-1";
+            for (int i = 4; i < baseCells.Length; i++)
+            {
+                if (IsEmptyOrZero(baseCells[i])) continue;
+                bool allowed = control
+                    ? Array.IndexOf(ControlAllowedTraits, i) >= 0
+                    : i == 30 || (allowSlow && i == 26) || (allowExclusion && i == 17);
+                if (!allowed)
+                    throw new InvalidOperationException($"unsupported periodic trait: {child.TraitId}");
+            }
+        }
         return new VitalLoss(interval, life, mana, stamina, child.IsPercent, control);
     }
 
@@ -473,7 +524,7 @@ public sealed record StateDispel(int Limit, IReadOnlySet<int> Categories, IReadO
         if (mode == "1" && value > 0 && manager != null)
             return new StateDispel(limit, new HashSet<int>(), new HashSet<int>(StateBindingRow.Read(manager, value).StateGroups));
         if (mode == "2" && value is 0 or 1)
-            return new StateDispel(limit, value == 0 ? new HashSet<int> { 0 } : CombatEffectMath.DispellableDebuffs, new HashSet<int>());
+            return new StateDispel(limit, value == 0 ? CombatEffectMath.DispellableBuffs : CombatEffectMath.DispellableDebuffs, new HashSet<int>());
         if (mode == "3" && value >= 0)
             return new StateDispel(limit, new HashSet<int> { value }, new HashSet<int>());
         throw new InvalidOperationException($"unsupported dispel {ev[0]}");

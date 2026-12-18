@@ -37,7 +37,7 @@ public static class GatewayWorldEntry
         LootDialog(var corpseAutoId) => EncodeLootDialog(corpseAutoId),
         GroundMovement(var actor, var mode, var point, var navigation, var speed) =>
             EncodeGroundMove(actor, mode, point, navigation, speed),
-        RevivalMove(var actorAutoId, var x, var y, var z, var navId) => EncodeRevivalMove(actorAutoId, x, y, z, navId),
+        RevivalMove(var actorAutoId, var x, var y, var z, var navId) => EncodeGroundMove(actorAutoId, 6, new Vec3F(x, y, z), navId, 0f),
         RevivalClear(var actorAutoId) => EncodeRevivalClear(actorAutoId),
         QuestStatus(var questId, var status) => EncodeQuestStatus(questId, status),
         QuestEntry(var questId, var timeout) => EncodeQuestAdded(questId, timeout),
@@ -68,6 +68,13 @@ public static class GatewayWorldEntry
             SkillRejection.OutOfRange => 0x8A,
             SkillRejection.Denied => 0x93,
             SkillRejection.TargetUnavailable => 0x94,
+            SkillRejection.ActionCancelled => 0xD7,
+            SkillRejection.StateForbidden => 0xDD,
+            SkillRejection.RideRoleForbidden => 0x1B5,
+            SkillRejection.RideRequired => 0x37A,
+            SkillRejection.RideSkillUnavailable => 0x37B,
+            SkillRejection.PhysicalForbidden => 0x52E,
+            SkillRejection.SpellForbidden => 0x52F,
             _ => throw new ArgumentOutOfRangeException(nameof(reason))
         };
         BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(3), code);
@@ -129,7 +136,7 @@ public static class GatewayWorldEntry
 
     private static byte[] EncodeSkillStart(ushort actor, ushort skill, ushort target, byte method, uint seed, ushort yaw, float x, float z, ulong navigation)
     {
-        var buf = new byte[32];
+        var buf = new byte[31];
         buf[0] = 0x71; buf[1] = 0x88;
         BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), actor);
         BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(4, 2), skill);
@@ -340,19 +347,6 @@ public static class GatewayWorldEntry
         BinaryPrimitives.WriteUInt64LittleEndian(packet.AsSpan(17), navigation);
         BinaryPrimitives.WriteSingleLittleEndian(packet.AsSpan(25), speed);
         return packet;
-    }
-
-    private static byte[] EncodeRevivalMove(ushort actorAutoId, float x, float y, float z, ulong navId)
-    {
-        var buf = new byte[25];
-        buf[0] = 0x71; buf[1] = 0x81;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), actorAutoId);
-        buf[4] = 6;
-        BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(5, 4), x);
-        BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(9, 4), y);
-        BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(13, 4), z);
-        BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(17, 8), navId);
-        return buf;
     }
 
     private static byte[] EncodeRevivalClear(ushort actorAutoId)

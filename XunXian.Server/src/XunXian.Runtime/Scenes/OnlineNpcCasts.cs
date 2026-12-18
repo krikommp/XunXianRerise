@@ -121,15 +121,34 @@ public sealed partial class OnlineCombat
             using var selection = projectile.Selection;
             if (npc.ObjectId != projectile.ObjectId || projectile.Target.AutoId != projectile.TargetId || !npc.Actor.IsAlive || !projectile.Target.InWorld ||
                 projectile.Target.SceneId != npc.SceneId || projectile.Target.GzsIndex != npc.Line || projectile.Target.CombatHealth <= 0) continue;
-            ResolveNpcHit(npc, projectile.Target, projectile.Hit, projectile.Yaw, sight, peers, now, deliveries, selection.Rules);
+            ResolveNpcHit(npc, projectile.Target, projectile.Hit, projectile.Yaw, sight, peers, now, deliveries, selection.Rules, checkRange: false);
+        }
+    }
+
+    private static void ExpireNpcEffects(OnlineNpc npc, double now, double sight,
+        IReadOnlyCollection<OnlinePlayer> peers, List<WorldDelivery> deliveries)
+    {
+        if (npc.Actor.Effects.Count == 0) return;
+        OnlinePlayer[]? viewers = null;
+        foreach (var (serial, entry) in npc.Actor.Effects.ToArray())
+        {
+            if (now >= entry.Deadline)
+            {
+                npc.Actor.Effects.Remove(serial);
+                viewers ??= NpcViewers(npc, peers, sight).ToArray();
+                // ApplyNpcEffect stores (group, deadline) keyed by serial in npc.Actor.Effects.
+                var packet = new SwordState((ushort)npc.ObjectId, (ushort)entry.Serial, (ushort)serial, Remove: true);
+                foreach (var viewer in viewers) deliveries.Add(new(viewer, packet));
+            }
         }
     }
 
     private void ResolveNpcHit(OnlineNpc npc, OnlinePlayer target, CastContact hit, ushort yaw,
-        double sight, IReadOnlyCollection<OnlinePlayer> peers, double now, List<WorldDelivery> deliveries, IOnlineSkillRules rules)
+        double sight, IReadOnlyCollection<OnlinePlayer> peers, double now, List<WorldDelivery> deliveries, IOnlineSkillRules rules,
+        bool checkRange = true)
     {
-        if (Vec3F.DistanceXZ(npc.Position, target.Position) > hit.Reach + rules.ActorRadius(target.Appearance.Model) ||
-            !SkillMotionMath.InArc(npc.Position, target.Position, yaw, hit.Arc)) return;
+        if (checkRange && (Vec3F.DistanceXZ(npc.Position, target.Position) > hit.Reach + rules.ActorRadius(target.Appearance.Model) ||
+            !SkillMotionMath.InArc(npc.Position, target.Position, yaw, hit.Arc))) return;
         var snapshot = ReadPlayerState(target);
         if (snapshot == null) return;
         var save = controlPlane.Materialize(snapshot);

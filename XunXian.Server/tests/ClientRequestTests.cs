@@ -7,6 +7,23 @@ namespace Server;
 static class ClientRequestTests
 {
     [Test]
+    static void skill_start_matches_python_wire_length()
+    {
+        var packet = NativeAppCodecs.EncodeServerMessage(new SkillStart(75, 3007, 48, 0x84, 88, 90, 1, 1, 16));
+        Check.Equal(31, packet.Length);
+        Check.True(packet.SequenceEqual(Convert.FromHexString("71884B00BF0B300084580000005A000000803F0000803F1000000000000000")));
+    }
+
+    [Test]
+    static void revival_move_matches_python_wire_length_and_zero_speed()
+    {
+        var packet = NativeAppCodecs.EncodeServerMessage(new RevivalMove(75, 1, 2, 3, 16));
+        Check.Equal(29, packet.Length);
+        Check.True(packet.AsSpan(0, 25).SequenceEqual(Convert.FromHexString("71814B00060000803F00000040000040401000000000000000")));
+        Check.True(packet.AsSpan(25).SequenceEqual(new byte[4]));
+    }
+
+    [Test]
     static void lobby_line_list_packs_all_entries_with_one_terminator()
     {
         var lines = new GmsLineList([new(1, "贪狼"), new(2, "破军")]);
@@ -87,5 +104,44 @@ static class ClientRequestTests
         var rejection = NativeAppCodecs.EncodeServerMessage(new SkillRejected(SkillRejection.OutOfRange));
         Check.Equal(61, rejection.Length);
         Check.True(rejection.Take(5).SequenceEqual(new byte[] { 0x71, 0xBA, 0, 0x8A, 0 }));
+
+        (SkillRejection Reason, ushort Code)[] expectedRejections =
+        [
+            (SkillRejection.Busy, 0x29),
+            (SkillRejection.OutOfRange, 0x8A),
+            (SkillRejection.Denied, 0x93),
+            (SkillRejection.TargetUnavailable, 0x94),
+            (SkillRejection.ActionCancelled, 0xD7),
+            (SkillRejection.StateForbidden, 0xDD),
+            (SkillRejection.RideRoleForbidden, 0x1B5),
+            (SkillRejection.RideRequired, 0x37A),
+            (SkillRejection.RideSkillUnavailable, 0x37B),
+            (SkillRejection.PhysicalForbidden, 0x52E),
+            (SkillRejection.SpellForbidden, 0x52F),
+        ];
+        foreach (var (reason, code) in expectedRejections)
+        {
+            byte[] encoded = NativeAppCodecs.EncodeServerMessage(new SkillRejected(reason));
+            Check.Equal(61, encoded.Length);
+            Check.Equal((byte)0x71, encoded[0]);
+            Check.Equal((byte)0xBA, encoded[1]);
+            Check.Equal((byte)0, encoded[2]);
+            Check.Equal(code, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(encoded.AsSpan(3, 2)));
+        }
+
+        Check.Equal((byte)3, CombatValueKind.IncomingDamage);
+        Check.Equal((byte)4, CombatValueKind.IncomingCriticalDamage);
+        Check.Equal((byte)5, CombatValueKind.Damage);
+        Check.Equal((byte)6, CombatValueKind.CriticalDamage);
+        Check.Equal((byte)7, CombatValueKind.ManaLoss);
+        Check.Equal((byte)15, CombatValueKind.IncomingShieldAbsorb);
+        Check.Equal((byte)17, CombatValueKind.TargetShieldAbsorb);
+        Check.Equal((byte)19, CombatValueKind.LuckyDamage);
+        Check.Equal((byte)50, CombatValueKind.IncomingHeal);
+        Check.Equal((byte)51, CombatValueKind.IncomingCriticalHeal);
+        Check.Equal((byte)52, CombatValueKind.PlayerResistSeconds);
+        Check.Equal((byte)53, CombatValueKind.TargetResistSeconds);
+        Check.Equal((byte)57, CombatValueKind.Heal);
+        Check.Equal((byte)58, CombatValueKind.CriticalHeal);
     }
 }

@@ -102,4 +102,30 @@ static class M2SkillAndEffectTests
         var def = catalog[196, skillWithStates];
         _ = SkillCatalog.HitStateSlots(def.Methods[0]);
     }
+
+    [Test]
+    static void npc_ground_motion_advances_on_negative_actor_phase()
+    {
+        var origin = new Vec3F(0f, 0f, 0f);
+        var target = new Vec3F(100f, 0f, 0f);
+        // Python: (tick + (-actor)) // 5. For actor=1: tick=0 -> -1, tick=1 -> 0, tick=4 -> 0, tick=6 -> 1.
+        var npc = NpcGroundMotion.Start(origin, target, speed: 1f, now: 0.0, actor: 1);
+        Check.Equal(-1L, npc.LastUpdate);
+        Check.Equal(5f, npc.Predict(now: 0.04, actor: 1).X);
+        var atTick1 = npc.Advance(now: 0.04, actor: 1);
+        Check.True(atTick1.HasValue);
+        Check.Equal(5f, atTick1!.Value.X);
+        Check.True(!npc.Advance(now: 0.16, actor: 1).HasValue);
+        Check.Equal(5f, npc.Predict(now: 0.16, actor: 1).X);
+        var atTick6 = npc.Advance(now: 0.24, actor: 1);
+        Check.True(atTick6.HasValue);
+        Check.Equal(10f, atTick6!.Value.X);
+
+        // Player GroundMotion uses (tick + actor) // 5: for actor=1, tick=1 -> 0 (no advance), tick=4 -> 1 (advances).
+        var player = new GroundMotion(origin, target, speed: 1f, GroundMotion.UpdateCount(0.0, 1));
+        Check.True(!player.Advance(now: 0.04, actor: 1).HasValue);
+        var playerTick4 = player.Advance(now: 0.16, actor: 1);
+        Check.True(playerTick4.HasValue);
+        Check.Equal(5f, playerTick4!.Value.X);
+    }
 }

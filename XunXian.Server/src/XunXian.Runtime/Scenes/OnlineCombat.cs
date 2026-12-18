@@ -70,6 +70,19 @@ public sealed partial class OnlineCombat
         return [new WorldDelivery(session, new SwordState((ushort)session.AutoId, state.Group, serial, Remove: true))];
     }
 
+    public IReadOnlyList<WorldDelivery> HandleCancelState(
+        OnlinePlayer session,
+        ushort serial,
+        IReadOnlyCollection<OnlinePlayer> allPeers,
+        double sightRadius)
+    {
+        if (!session.ActiveStates.Remove(serial, out var state)) return [];
+        var packet = new SwordState((ushort)session.AutoId, state.Group, serial, Remove: true);
+        return Viewers(session, allPeers, sightRadius)
+            .Select(viewer => new WorldDelivery(viewer, packet))
+            .ToArray();
+    }
+
     public IReadOnlyList<WorldDelivery> HandleLootInteract(OnlinePlayer session, ushort targetId)
     {
         if (session.CombatHealth <= 0 || ReadPlayerSave(session) is not {} save ||
@@ -139,6 +152,7 @@ public sealed partial class OnlineCombat
             }
             if (npc.Actor.IsAlive)
             {
+                ExpireNpcEffects(npc, nowSec, sightRadius, peersInWorld, deliveries);
                 if (npcCasts.TryGetValue(npc, out var activeCast))
                 {
                     AdvanceNpcCast(npc, activeCast, nowSec, sightRadius, peersInWorld, deliveries);
@@ -184,12 +198,16 @@ public sealed partial class OnlineCombat
         // Expire self-buff states
         foreach (var peer in peersInWorld)
         {
+            OnlinePlayer[]? viewers = null;
             foreach (var kv in peer.ActiveStates.ToArray())
             {
                 if (nowSec >= kv.Value.ExpiresAt)
                 {
                     peer.ActiveStates.Remove(kv.Key);
-                    deliveries.Add(new WorldDelivery(peer, new SwordState((ushort)peer.AutoId, kv.Value.Group, kv.Key, Remove: true)));
+                    viewers ??= Viewers(peer, peersInWorld, sightRadius).ToArray();
+                    var packet = new SwordState((ushort)peer.AutoId, kv.Value.Group, kv.Key, Remove: true);
+                    foreach (var viewer in viewers)
+                        deliveries.Add(new WorldDelivery(viewer, packet));
                 }
             }
         }

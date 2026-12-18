@@ -343,7 +343,8 @@ public class GroundMotion
     public static long UpdateCount(double now, int actor)
     {
         long tick = (long)Math.Round(now * 1_000_000_000.0) / (LogicStepMs * 1_000_000L);
-        return (tick + actor) / 5;
+        long sum = tick + actor;
+        return sum >= 0 ? sum / 5 : (sum - 4) / 5;
     }
 
     public virtual Vec3F? Advance(double now, int actor)
@@ -355,7 +356,7 @@ public class GroundMotion
         return PointAt(Travelled);
     }
 
-    public Vec3F Predict(double now, int actor)
+    public virtual Vec3F Predict(double now, int actor)
     {
         long steps = Math.Max(0, UpdateCount(now, actor) - LastUpdate);
         return PointAt(Travelled + steps * Speed * 5f);
@@ -382,6 +383,10 @@ public sealed class NpcGroundMotion : GroundMotion
 
     public static NpcGroundMotion Start(Vec3F origin, Vec3F destination, float speed, double now, int actor, bool skillMovement = false, int mode = 1) =>
         new(origin, destination, speed, UpdateCount(now, -actor), skillMovement, mode);
+
+    public override Vec3F? Advance(double now, int actor) => base.Advance(now, -actor);
+
+    public override Vec3F Predict(double now, int actor) => base.Predict(now, -actor);
 }
 
 public sealed record TargetShift(string Mode, int Yards = 0, int? DownFrames = null)

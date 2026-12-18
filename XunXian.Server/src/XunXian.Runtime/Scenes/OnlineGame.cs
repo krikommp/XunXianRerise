@@ -547,8 +547,8 @@ public sealed partial class OnlineGame : IDisposable
     public IReadOnlyList<WorldDelivery> ChangeMoveMethod(OnlinePlayer player, byte method, double sight) =>
         Registered(player) ? movement.HandleMoveMethod(player, method, Peers(player), sight) : [];
 
-    public IReadOnlyList<WorldDelivery> CancelState(OnlinePlayer player, ushort serial) =>
-        Registered(player) ? Combat.HandleCancelState(player, serial) : [];
+    public IReadOnlyList<WorldDelivery> CancelState(OnlinePlayer player, ushort serial, double sight = 60) =>
+        Registered(player) ? Combat.HandleCancelState(player, serial, Peers(player), sight) : [];
 
     public IReadOnlyList<WorldDelivery> OpenLoot(OnlinePlayer player, ushort target) =>
         Registered(player) ? Combat.HandleLootInteract(player, target) : [];
