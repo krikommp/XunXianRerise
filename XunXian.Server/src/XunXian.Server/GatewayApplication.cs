@@ -138,6 +138,8 @@ public sealed class GatewayApplication : IDisposable
         {
             if (dpkCatalog == null || dpkTables == null) return game;
             game.Combat.ConfigureSkills(new OnlineSkillRules(dpkCatalog, dpkTables));
+            game.Combat.ConfigureSkillCatalog(new SkillCatalog(dpkTables), WorldDefines.MetresPerYard(dpkCatalog));
+            game.Combat.ConfigureCompiledDamage(dpkCatalog);
             string? root = opts.SceneRoot;
             if (opts.SceneNavigationPath != null)
                 root ??= Directory.GetParent(Path.TrimEndingDirectorySeparator(opts.SceneNavigationPath))?.Parent?.FullName;

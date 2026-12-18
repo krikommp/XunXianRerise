@@ -57,17 +57,7 @@ internal sealed class OnlineMovement
             session.SkillApproach = null;
             bool movedHorizontally = session.Position.X != position.X || session.Position.Z != position.Z;
             if (movedHorizontally)
-            {
-                if (session.OnlineCast is { } cast && OnlineSkillRules.IsMeleeBasic(cast.Skill))
-                {
-                    session.OnlineCast = null;
-                    session.ClearSkillProjectiles();
-                    var stop = new SkillStop((ushort)session.AutoId, session.Yaw, cast.Seed);
-                    foreach (var viewer in allPeers.Where(viewer => viewer.InWorld && viewer.SharesScene(session) &&
-                        Vec3F.DistanceXZ(viewer.Position, session.Position) <= sightRadius))
-                        deliveries.Add(new(viewer, stop));
-                }
-            }
+                deliveries.AddRange(combat.InterruptPlayerCast(session, allPeers, sightRadius, moving: true));
             if (session.Walk is {} motion)
             {
                 var id = (ushort)session.AutoId;

@@ -1,4 +1,5 @@
 using Server;
+using XunXian.Gameplay.Skills;
 using XunXian.Resources.Tables;
 
 namespace XunXian.Gameplay.Combat;
@@ -162,11 +163,29 @@ public static class CombatEffectMath
         IEnumerable<int> attackingGroups,
         int initial = 0)
     {
+        var defenders = defendingGroups as IReadOnlyCollection<int> ?? defendingGroups.ToArray();
         int value = initial;
-        value += (10000 + value) * Modifier(context, defendingGroups, 1, 36) / 10000;
-        value += (10000 + value) * Modifier(context, defendingGroups, 1, 70) / 10000;
-        value += (10000 + value) * Modifier(context, attackingGroups, 1, 38) / 10000;
+        value += (int)FloorBasisPoints((10000L + value) * Modifier(context, defenders, 1, 36));
+        value += (int)FloorBasisPoints((10000L + value) * Modifier(context, defenders, 1, 70));
+        value += (int)FloorBasisPoints((10000L + value) * Modifier(context, attackingGroups, 1, 38));
         return value;
+    }
+
+    private static long FloorBasisPoints(long value) => value / 10000 - (value % 10000 < 0 ? 1 : 0);
+
+    public static int MaximumHealth(CombatEffectContext context, int baseHealth, IEnumerable<int> groups, int? body = null)
+    {
+        var active = groups as IReadOnlyCollection<int> ?? groups.ToArray();
+        long bodyChange = Modifier(context, active, 0, 1);
+        if (body is int baseBody)
+        {
+            int rate = Modifier(context, active, 1, 1);
+            long bodyWithFlat = baseBody + bodyChange;
+            long adjusted = rate == 0 ? bodyWithFlat : (long)(bodyWithFlat * (double)(float)(1 + rate / 10000.0));
+            bodyChange = Math.Max(0L, adjusted) - baseBody;
+        }
+        long health = baseHealth + 10 * bodyChange + Modifier(context, active, 0, 4);
+        return (int)FloorBasisPoints(health * (10000L + Modifier(context, active, 1, 4)));
     }
 
     public static int AdjustedManaCost(CombatEffectContext context, IEnumerable<int> states, int cost)
@@ -225,7 +244,26 @@ public static class CombatEffectMath
         if (draw(100) >= Math.Clamp(chance, 0, 99)) return duration;
         int spread = Math.Clamp(resistance - strength + 50, 0, 100);
         int percent = Math.Min(80, Math.Clamp(levelGap, 0, 20) + (spread > 0 ? draw(spread) : 0));
-        return Math.Max(2, duration - 1 - (duration - 1) * percent / 100);
+        return Math.Max(2, duration - 1 - (int)((duration - 1L) * percent / 100));
+    }
+
+    public static (int FinalSeconds, int SavedSeconds) StateDuration(
+        CombatEffectContext context, int group, int seconds,
+        IReadOnlyDictionary<int, (int Serial, double Deadline)> active, double now,
+        int level = 0, IReadOnlyList<int>? baseResistances = null, bool isPlayer = false)
+    {
+        var draw = context.ResistanceDraw;
+        if (seconds <= 2 || seconds == int.MaxValue || draw is null) return (seconds, 0);
+        var state = StateGroupRow.Read(context.Manager, group);
+        int category = state.Category;
+        if (category is < 1 or > 4) return (seconds, 0);
+
+        int innate = baseResistances is { Count: > 0 } ? baseResistances[category - 1] : 0;
+        var live = active.Where(entry => entry.Value.Deadline > now).Select(entry => entry.Key);
+        int resistance = (int)Math.Clamp((long)innate + Modifier(context, live, 0, 8 + category),
+            0, isPlayer ? 300 : 3000);
+        int final = ResistedSeconds(seconds, state.Strength, resistance, level, draw);
+        return (final, seconds - final);
     }
 
     public static int StateRecovery(int maximum, int amount, bool percent)
@@ -403,6 +441,40 @@ public static class CombatEffectMath
         double now) =>
         LiveBases(context, active, now).Any(t => t.ResistsPosture);
 
+    public static int TraitRejection(
+        CombatEffectContext context, IReadOnlyDictionary<int, (int Serial, double Deadline)> active,
+        int skill, double now, Func<int, bool, bool, int>? attackRejection = null)
+    {
+        int flags = context.SkillTraits.GetValueOrDefault(skill);
+        bool physical = false, spell = false;
+        foreach (var (group, (_, until)) in active)
+        {
+            if (until <= now) continue;
+            foreach (var (child, trait) in StateChildren(context, group, until - now))
+            {
+                int bit = trait.CellInt(36);
+                if (bit != 0)
+                {
+                    if (child.Row.Cells[4].Length != 0) bit = child.Amount;
+                    if (bit is > 0 and < 31 && (flags & (1 << bit)) != 0) return 0xDD;
+                }
+                physical |= trait.ForbidsPhysical;
+                spell |= trait.ForbidsSpell;
+            }
+        }
+        return physical || spell ? attackRejection?.Invoke(skill, physical, spell) ?? 0 : 0;
+    }
+
+    public static int SkillRejectionCode(
+        CombatEffectContext context, IReadOnlyDictionary<int, (int Serial, double Deadline)> active,
+        int skill, double now, Func<int, bool, bool, int>? attackRejection = null)
+    {
+        int reason = TraitRejection(context, active, skill, now, attackRejection);
+        if (reason != 0) return reason;
+        return context.CastForbidden.TryGetValue(skill, out var forbidden)
+            && forbidden.Any(group => active.TryGetValue(group, out var entry) && entry.Deadline > now) ? 0xDD : 0;
+    }
+
     public static bool BreaksOnHit(CombatEffectContext context, int group)
     {
         if (!context.Manager.Tables.TryGetValue(KnownTableIds.StateGroup, out var table)
@@ -507,7 +579,7 @@ public sealed record VitalLoss(int IntervalSeconds, int Health, int Mana, int St
 
     public (int Health, int Mana, int Stamina) Amounts(int maxHp, int maxMp, int maxStamina)
     {
-        int Calc(int value, int maximum) => Percent ? (int)((float)value * maximum / 100f) : value;
+        int Calc(int value, int maximum) => Percent ? (int)(float)((double)(float)value * maximum / 100) : (int)(float)value;
         return (Calc(Health, maxHp), Calc(Mana, maxMp), Calc(Stamina, maxStamina));
     }
 }
@@ -532,4 +604,260 @@ public sealed record StateDispel(int Limit, IReadOnlySet<int> Categories, IReadO
 
     public int Apply(CombatEffectContext context, IDictionary<int, (int Serial, double Deadline)> active) =>
         CombatEffectMath.CleanseEffects(context, active, Categories, Limit, Groups);
+}
+
+public sealed record AttributeStack(
+    CombatEffectSpec First,
+    IReadOnlyDictionary<int, CombatEffectSpec> Transitions,
+    int Family,
+    int Priority,
+    IReadOnlyDictionary<int, CombatEffectSpec> OnExpiry)
+{
+    public static AttributeStack Read(TableManager manager, int group, Func<int, CombatEffectSpec> readLayer,
+        bool timedEnd = false)
+    {
+        var root = StateGroupRow.Read(manager, group);
+        var first = readLayer(group);
+        var before = root.BeforeTransitions;
+        var after = root.AfterTransitions;
+        if (before.Length != after.Length || (before.Length != 0 && !root.IsStackableFlag))
+            throw new InvalidOperationException($"invalid stack rule: {group}");
+
+        var transitions = new Dictionary<int, CombatEffectSpec>();
+        for (int index = 0; index < before.Length; index++)
+        {
+            if (!StateGroupRow.Read(manager, before[index]).IsStackableFlag
+                || !transitions.TryAdd(before[index], readLayer(after[index])))
+                throw new InvalidOperationException($"invalid stack rule: {group}/{before[index]}");
+        }
+
+        var onExpiry = new Dictionary<int, CombatEffectSpec>();
+        if (timedEnd && root.Category == 4 && root.Family > 0)
+        {
+            foreach (var start in transitions.Values.Prepend(first))
+            {
+                var visited = new HashSet<int>();
+                var current = start;
+                while (true)
+                {
+                    if (!visited.Add(current.Group))
+                        throw new InvalidOperationException($"cyclic expiry chain: {current.Group}");
+                    var row = StateGroupRow.Read(manager, current.Group);
+                    if (string.IsNullOrWhiteSpace(row.Row.Cells[16]) || row.Row.Cells[16] is "0" or "*") break;
+                    int marker = row.Marker;
+                    if (!onExpiry.TryGetValue(current.Group, out var successor))
+                    {
+                        successor = readLayer(marker);
+                        if (successor.Family != root.Family || successor.DurationSeconds is not > 0
+                            || successor.Category != current.Category || (transitions.Count != 0
+                                && (!transitions.TryGetValue(successor.Group, out var upgrade) || upgrade.Group != current.Group)))
+                            throw new InvalidOperationException($"invalid expiry successor: {current.Group}/{marker}");
+                        onExpiry.Add(current.Group, successor);
+                    }
+                    current = successor;
+                }
+            }
+        }
+        return new AttributeStack(first, transitions, root.Family, ReadPriority(root), onExpiry);
+    }
+
+    private static int ReadPriority(StateGroupRow row) => string.IsNullOrWhiteSpace(row.Row.Cells[7])
+        ? 0 : TableReader.ParseInt(row.Row.Cells[7]);
+
+    public (CombatEffectSpec Effect, IReadOnlyList<int> Previous)? Select(TableManager manager,
+        IEnumerable<KeyValuePair<int, (int Serial, double Deadline)>> active, double at)
+    {
+        var entries = active.ToArray();
+        var live = entries.Where(entry => entry.Value.Deadline > at + CombatEffectMath.ContactEpsilon)
+            .Select(entry => entry.Key).Order().ToArray();
+        var expired = entries.Where(entry => entry.Value.Deadline <= at && Transitions.ContainsKey(entry.Key))
+            .Select(entry => entry.Key).ToList();
+        foreach (int group in live)
+        {
+            if (!Transitions.TryGetValue(group, out var layer)) continue;
+            expired.Add(group);
+            return (layer, expired);
+        }
+
+        if (Family != 0 && manager.Tables.TryGetValue(KnownTableIds.StateGroup, out var table))
+        {
+            foreach (int group in live)
+            {
+                if (!table.ByKey.TryGetValue(group, out var raw)) continue;
+                var row = new StateGroupRow(raw);
+                if (row.Family != Family) continue;
+                if (ReadPriority(row) > Priority) return null;
+                expired.Add(group);
+                break;
+            }
+        }
+        return (First, expired);
+    }
+
+    public bool Apply(CombatEffectContext context, IDictionary<int, (int Serial, double Deadline)> active,
+        double at, Func<CombatEffectSpec, (int Serial, double Deadline)?> grant)
+    {
+        if (Select(context.Manager, active, at) is not { } choice || grant(choice.Effect) is not { } entry)
+            return false;
+
+        context.EffectsByGroup.TryAdd(choice.Effect.Group, choice.Effect);
+        foreach (int previous in choice.Previous)
+            if (previous != choice.Effect.Group) active.Remove(previous);
+        active[choice.Effect.Group] = entry;
+        return true;
+    }
+
+    public (CombatEffectSpec Effect, double Start, double Deadline)? Decay(int group, double deadline, double now)
+    {
+        if (now < deadline) return null;
+        var visited = new HashSet<int>();
+        while (OnExpiry.TryGetValue(group, out var successor))
+        {
+            if (!visited.Add(group) || successor.DurationSeconds is not int duration || duration <= 0)
+                throw new InvalidOperationException($"invalid expiry chain: {group}");
+            double start = deadline;
+            deadline += duration;
+            if (now < deadline) return (successor, start, deadline);
+            group = successor.Group;
+        }
+        return null;
+    }
+}
+
+public sealed record MethodDispels(int Frames, int? NextSlot, IReadOnlyList<StateDispel> Enter,
+    IReadOnlyList<StateDispel> Finish, IReadOnlyList<StateDispel> Interrupt, IReadOnlyList<StateDispel> Decision)
+{
+    public static IReadOnlyList<StateDispel> OnHit(CombatEffectContext context, SkillMethod method,
+        Func<string, int> resolveLimit, string recipient = "2") => method.Triggers(20006)
+        .Where(trigger => trigger[1] == "2" && trigger[4] == recipient)
+        .Select(trigger => StateDispel.Compile(context.Manager, trigger, resolveLimit(trigger[7])))
+        .ToArray();
+
+    public static IReadOnlyList<MethodDispels> Compile(CombatEffectContext context, SkillDefinition definition,
+        Func<string, int> resolveLimit)
+    {
+        var methods = definition.Methods;
+        var result = new MethodDispels[methods.Count];
+        for (int slot = 0; slot < methods.Count; slot++)
+        {
+            var method = methods[slot];
+            var enter = new List<StateDispel>();
+            var finish = new List<StateDispel>();
+            var interrupt = new List<StateDispel>();
+            foreach (var trigger in method.Triggers(20006))
+            {
+                if (trigger[4] != "0") continue;
+                var rules = trigger[1] switch
+                {
+                    "0" when Number(trigger[3]) == 0 => enter,
+                    "4" => finish,
+                    "5" => interrupt,
+                    _ => null,
+                };
+                rules?.Add(StateDispel.Compile(context.Manager, trigger, resolveLimit(trigger[7])));
+            }
+
+            int? next = slot + 1 < methods.Count ? slot + 1 : null;
+            var jumps = method.Triggers(10006);
+            var jump = jumps.FirstOrDefault(trigger => trigger[1] == "4" && trigger[4] == "0");
+            if (jump is not null)
+            {
+                int destination = Number(jump[7]);
+                next = null;
+                for (int candidate = 0; candidate < methods.Count; candidate++)
+                {
+                    if (methods[candidate].Key != destination) continue;
+                    next = candidate;
+                    break;
+                }
+            }
+
+            bool decisionExit = jumps.Any(trigger => trigger[1] == "0" && trigger[4] == "1");
+            result[slot] = new MethodDispels(method.Frames, next, enter, decisionExit ? [] : finish,
+                interrupt, decisionExit ? finish : []);
+        }
+
+        if (!result.Any(method => method.Enter.Count + method.Finish.Count + method.Interrupt.Count + method.Decision.Count > 0))
+            return [];
+        for (int slot = 0; slot < result.Length; slot++)
+            if (result[slot].NextSlot is int next && next <= slot)
+                throw new InvalidOperationException("cyclic natural dispel route requires explicit method jumps");
+        return result;
+    }
+
+    private static int Number(string value) => string.IsNullOrWhiteSpace(value) ? 0 : TableReader.ParseInt(value);
+}
+
+public sealed class DispelCursor(IReadOnlyList<MethodDispels> methods, double step)
+{
+    public int? Slot { get; private set; }
+    public double Until { get; private set; }
+
+    public void Enter(CombatEffectContext context, IDictionary<int, (int Serial, double Deadline)> active,
+        int slot, double at)
+    {
+        var method = methods[slot];
+        Slot = slot;
+        Until = at + method.Frames * step;
+        foreach (var rule in method.Enter) rule.Apply(context, active);
+    }
+
+    public void Advance(CombatEffectContext context, IDictionary<int, (int Serial, double Deadline)> active,
+        double at, bool interrupted = false, bool handoff = false)
+    {
+        while (Slot is int slot)
+        {
+            var method = methods[slot];
+            double boundary = Until + CombatEffectMath.ContactEpsilon;
+            bool due = Until <= at + CombatEffectMath.ContactEpsilon;
+            if (!due && !interrupted && !handoff) return;
+            if (!due && interrupted)
+            {
+                foreach (var rule in method.Interrupt) rule.Apply(context, active);
+                foreach (var rule in method.Decision) rule.Apply(context, active);
+            }
+            foreach (var rule in method.Finish) rule.Apply(context, active);
+            Slot = null;
+            if (!due || method.NextSlot is not int next || ((handoff || interrupted) && boundary >= at)) return;
+            Enter(context, active, next, Until);
+        }
+    }
+}
+
+public sealed record LossTimerEntry(int Serial, double Deadline);
+
+public sealed record LossTimerRenewal(int Group, int DurationSeconds, VitalLoss Pulse);
+
+public sealed record LossTimer(VitalLoss? Loss, LossTimerEntry? Entry, double Due,
+    AttributeStack? Successor = null, LossTimerRenewal? Renewal = null)
+{
+    public int IntervalSeconds => Loss?.IntervalSeconds ?? 0;
+    public double Remaining(double at) => Math.Max(0, (Entry?.Deadline ?? Due) - at);
+
+    public static LossTimer Start(VitalLoss? loss, LossTimerEntry entry, double at,
+        AttributeStack? successor = null, LossTimerRenewal? renewal = null) =>
+        new LossTimer(loss, entry, entry.Deadline, successor, renewal)
+            .Schedule(loss is { IntervalSeconds: > 0 } ? at + loss.IntervalSeconds : entry.Deadline);
+
+    public LossTimer Schedule(double at) => Entry is { } entry && (Successor is not null || Renewal is not null)
+        && (Loss is null || at > entry.Deadline + CombatEffectMath.ContactEpsilon)
+        ? this with { Due = entry.Deadline, Loss = null }
+        : this with { Due = at };
+
+    public bool Matches(LossTimerEntry? current) => Entry is null
+        || (ReferenceEquals(Entry, current) && Due <= Entry.Deadline + CombatEffectMath.ContactEpsilon);
+
+    public bool IsDue(LossTimerEntry? current, double now) => Matches(current)
+        && Due <= now + CombatEffectMath.ContactEpsilon;
+
+    public (VitalLoss? Pulse, LossTimer? Next, AttributeStack? Successor, LossTimerRenewal? Renewal) Advance()
+    {
+        bool expires = Entry is { } entry && Due >= entry.Deadline - CombatEffectMath.ContactEpsilon;
+        if (expires && Successor is { } successor) return (null, null, successor, null);
+        if (expires && Renewal is { } renewal) return (Loss, null, null, renewal);
+        if (IntervalSeconds <= 0) return (Loss, null, null, null);
+
+        var next = Schedule(Due + IntervalSeconds);
+        return (Loss, next.Matches(Entry) ? next : null, null, null);
+    }
 }

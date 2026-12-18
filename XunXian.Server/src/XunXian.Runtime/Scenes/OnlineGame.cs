@@ -154,6 +154,7 @@ public sealed partial class OnlineGame : IDisposable
             throw;
         }
         player.AutoId = actor;
+        player.Generation = World.NextGeneration();
         player.SessionEpoch = checked(++nextSessionEpoch);
         player.InWorld = true;
         online.Add(player.CharacterId, player);
@@ -162,6 +163,11 @@ public sealed partial class OnlineGame : IDisposable
         AddToScene(player);
         double time = now();
         if (expected.Timing != null) Combat.RestoreTiming(player, expected.Timing, time);
+        player.CombatShields.Clear();
+        if (expected.Timing?.Shields is { } shields)
+            foreach (var shield in shields)
+                if (shield.Remaining > 0 && shield.ExpiresAtMs > ToTick(time))
+                    player.CombatShields[shield.Group] = (shield.Remaining, shield.ExpiresAtMs);
         if (storage.UsesDatabase)
         {
             var cursor = CreateCursor(player, expected.Timing, player.SnapshotActiveQuests(),
@@ -226,17 +232,15 @@ public sealed partial class OnlineGame : IDisposable
     public void SaveSession(OnlinePlayer player)
     {
         if (!Registered(player)) return;
-        InvalidateCursor(player);
-        var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
-            ?? throw new InvalidDataException("missing owned character on leave");
-        var updated = player.LocatedSave(current.Save);
+        var current = ReadCheckpointBase(player);
+        var updated = player.LocatedSave(WithDirtyVitals(player, current));
         double time = now();
-        var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
+        var timing = storage.UsesDatabase ? BuildTiming(player, time) : null;
         bool timingChanged = timing != null && !SameTiming(current.Timing, timing);
         var quests = ChangedQuests(player, current);
         if (timingChanged || quests != null || !updated.SequenceEqual(current.Save))
             storage.UpdateCharacter(current, updated, timing: timingChanged ? timing : null, quests: quests);
-        if (storage.UsesDatabase) SyncCursor(player, timing, player.SnapshotActiveQuests(), time);
+        CompleteSynchronousCheckpoint(player, timing, time);
     }
 
     private IReadOnlyList<WorldDelivery> ExpireDisconnected(double time)
@@ -279,12 +283,10 @@ public sealed partial class OnlineGame : IDisposable
     public IReadOnlyList<WorldDelivery> Transfer(OnlinePlayer player, ushort scene, Vec3F point, double sight)
     {
         if (!Registered(player)) return [];
-        InvalidateCursor(player);
-        var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
-            ?? throw new InvalidDataException("missing owned character");
+        var current = ReadCheckpointBase(player);
         double time = now();
-        var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
-        return Transfer(player, scene, point, current.Save,
+        var timing = storage.UsesDatabase ? BuildTiming(player, time) : null;
+        return Transfer(player, scene, point, WithDirtyVitals(player, current),
             blob => storage.UpdateCharacter(current, blob, timing: timing, quests: ChangedQuests(player, current)),
             sight, timing, time);
     }
@@ -315,12 +317,13 @@ public sealed partial class OnlineGame : IDisposable
             World.Release(scene, line, actor);
             throw;
         }
-        if (storage.UsesDatabase) SyncCursor(player, timing, player.SnapshotActiveQuests(), time);
+        CompleteSynchronousCheckpoint(player, timing, time);
         var deliveries = new List<WorldDelivery>();
         movement.RemoveFromSight(player, PlayersInScene(source.Scene, source.Line), deliveries);
         World.ClearSummons(player, source.Scene, source.Line);
         World.Leave(player, source.Scene, source.Line);
         player.AutoId = actor;
+        player.Generation = World.NextGeneration();
         player.ResetTransientCombatState();
         player.Navigation = navigation;
         player.AreaId = area;
@@ -348,14 +351,12 @@ public sealed partial class OnlineGame : IDisposable
             (guild != null && (guild == 0 || line == null || Home(player) != line))) return false;
         if (storage.UsesDatabase)
         {
-            InvalidateCursor(player);
-            var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
-                ?? throw new InvalidDataException("missing owned character");
+            var current = ReadCheckpointBase(player);
             double time = now();
-            var timing = Combat.TimingFor(player, time);
-            storage.UpdateCharacter(current, player.LocatedSave(current.Save), new(binding.HomeLine, guild),
+            var timing = BuildTiming(player, time);
+            storage.UpdateCharacter(current, player.LocatedSave(WithDirtyVitals(player, current)), new(binding.HomeLine, guild),
                 timing: timing, quests: ChangedQuests(player, current));
-            SyncCursor(player, timing, player.SnapshotActiveQuests(), time);
+            CompleteSynchronousCheckpoint(player, timing, time);
         }
         residence[player.CharacterId] = (binding.HomeLine, guild);
         return true;
@@ -368,12 +369,10 @@ public sealed partial class OnlineGame : IDisposable
             Vec3F.DistanceXZ(player.Position, rule.Entrance) > rule.Radius ||
             !residence.TryGetValue(player.CharacterId, out var binding) || (changeHome && binding.Guild != null))
             return [];
-        InvalidateCursor(player);
-        var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
-            ?? throw new InvalidDataException("missing owned character");
+        var current = ReadCheckpointBase(player);
         double time = now();
-        var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
-        var deliveries = Transfer(player, rule.TargetMap, rule.Landing, current.Save,
+        var timing = storage.UsesDatabase ? BuildTiming(player, time) : null;
+        var deliveries = Transfer(player, rule.TargetMap, rule.Landing, WithDirtyVitals(player, current),
             updated => storage.UpdateCharacter(current, updated,
                 changeHome ? new(rule.TargetLine, null) : new(binding.HomeLine, binding.Guild),
                 timing: timing, quests: ChangedQuests(player, current)),
@@ -387,7 +386,42 @@ public sealed partial class OnlineGame : IDisposable
     private static long ToTick(double time) => (long)(time * 1000);
 
     private static bool SameTiming(CharacterTiming? a, CharacterTiming? b) =>
-        a == null ? b == null : b != null && a.Buffs.SequenceEqual(b.Buffs) && a.Cooldowns.SequenceEqual(b.Cooldowns);
+        a == null ? b == null : b != null && a.Buffs.SequenceEqual(b.Buffs) && a.Cooldowns.SequenceEqual(b.Cooldowns) &&
+            (a.Shields ?? []).SequenceEqual(b.Shields ?? []);
+
+    private CharacterTiming BuildTiming(OnlinePlayer player, double time)
+    {
+        var timing = Combat.TimingFor(player, time);
+        long stamp = ToTick(time);
+        var shields = player.CombatShields
+            .Where(shield => shield.Value.Remaining > 0 && shield.Value.ExpiresAtMs > stamp)
+            .OrderBy(shield => shield.Key)
+            .Select(shield => new SavedShield(shield.Key, shield.Value.Remaining, shield.Value.ExpiresAtMs)).ToArray();
+        return timing with { Shields = shields.Length == 0 ? null : shields };
+    }
+
+    private CharacterSnapshot ReadCheckpointBase(OnlinePlayer player)
+    {
+        var current = storage.ReadCharacter(player.AccountId, player.CharacterId)
+            ?? throw new InvalidDataException("missing owned character");
+        DrainFailedCheckpoints();
+        return current;
+    }
+
+    private byte[] WithDirtyVitals(OnlinePlayer player, CharacterSnapshot current)
+    {
+        if (player.VitalsDirtyVersion <= player.SavedVitalsVersion) return current.Save;
+        var vitals = player.CaptureVitals();
+        var materialized = storage.Materialize(current);
+        var updated = SavedPlayerState.UpdateAttributes(materialized, new Dictionary<int, int>
+        {
+            [PlayerAttributeIds.Health] = vitals.Health,
+            [PlayerAttributeIds.Mana] = vitals.Mana,
+            [PlayerAttributeIds.Rage] = vitals.Rage,
+            [PlayerAttributeIds.CurrentStamina] = vitals.Stamina
+        });
+        return updated.AsSpan().SequenceEqual(materialized) ? current.Save : updated;
+    }
 
     private static bool SameActiveQuests(SavedQuestUnit[]? previous, SavedQuestUnit[]? current)
     {
@@ -415,10 +449,12 @@ public sealed partial class OnlineGame : IDisposable
 
     private bool EnqueueIfDirty(OnlinePlayer player, double time, bool force = false)
     {
-        var timing = storage.UsesDatabase ? Combat.TimingFor(player, time) : null;
+        var timing = storage.UsesDatabase ? BuildTiming(player, time) : null;
         var activeQuests = storage.UsesDatabase ? player.SnapshotActiveQuests() : null;
         savedCursors.TryGetValue(player.CharacterId, out var cursor);
-        bool dirty = force || cursor == null || cursor.SceneId != player.SceneId || cursor.Line != player.GzsIndex ||
+        bool dirty = force || player.VitalsDirtyVersion > player.SavedVitalsVersion ||
+            player.TimingDirtyVersion > player.SavedTimingVersion ||
+            cursor == null || cursor.SceneId != player.SceneId || cursor.Line != player.GzsIndex ||
             cursor.XBits != FloatBits(player.Position.X) || cursor.YBits != FloatBits(player.Position.Y) ||
             cursor.ZBits != FloatBits(player.Position.Z) || !SameTiming(cursor.Timing, timing) ||
             !SameActiveQuests(cursor.ActiveQuests, activeQuests);
@@ -430,14 +466,23 @@ public sealed partial class OnlineGame : IDisposable
         }
 
         storage.EnqueueCheckpoint(player.AccountId, player.CharacterId, player.SceneId, player.GzsIndex,
-            player.Position.X, player.Position.Y, player.Position.Z, timing, ToTick(time), activeQuests: activeQuests);
+            player.Position.X, player.Position.Y, player.Position.Z, timing, ToTick(time), activeQuests: activeQuests,
+            vitals: player.VitalsDirtyVersion > player.SavedVitalsVersion ? player.CaptureVitals() : null);
+        player.SavedVitalsVersion = player.VitalsDirtyVersion;
+        player.SavedTimingVersion = player.TimingDirtyVersion;
         savedCursors[player.CharacterId] = CreateCursor(player, timing, activeQuests, nextDue);
         return true;
     }
 
-    private void SyncCursor(OnlinePlayer player, CharacterTiming? timing, SavedQuestUnit[]? activeQuests, double time) =>
-        savedCursors[player.CharacterId] = CreateCursor(player, timing, activeQuests,
-            time + Math.Max(0.04, CheckpointIntervalSeconds));
+    private void CompleteSynchronousCheckpoint(OnlinePlayer player, CharacterTiming? timing, double time)
+    {
+        storage.InvalidateCheckpoint(player.CharacterId);
+        player.SavedVitalsVersion = player.VitalsDirtyVersion;
+        player.SavedTimingVersion = player.TimingDirtyVersion;
+        if (storage.UsesDatabase)
+            savedCursors[player.CharacterId] = CreateCursor(player, timing, player.SnapshotActiveQuests(),
+                time + Math.Max(0.04, CheckpointIntervalSeconds));
+    }
 
     private void InvalidateCursor(OnlinePlayer player)
     {
@@ -445,11 +490,23 @@ public sealed partial class OnlineGame : IDisposable
         savedCursors.Remove(player.CharacterId);
     }
 
-    internal void EnqueueAllOnlineCheckpoints(double time)
+    private void DrainFailedCheckpoints()
     {
         foreach (ulong failedId in storage.DrainFailedCheckpoints())
+        {
             if (savedCursors.TryGetValue(failedId, out var failedCursor))
-                savedCursors[failedId] = failedCursor with { SceneId = -1 };
+                savedCursors[failedId] = failedCursor with { SceneId = -1, NextDueTime = double.NegativeInfinity };
+            if (!online.TryGetValue(failedId, out var player)) continue;
+            if (player.VitalsDirtyVersion > 0)
+                player.SavedVitalsVersion = Math.Min(player.SavedVitalsVersion, player.VitalsDirtyVersion - 1);
+            if (player.TimingDirtyVersion > 0)
+                player.SavedTimingVersion = Math.Min(player.SavedTimingVersion, player.TimingDirtyVersion - 1);
+        }
+    }
+
+    internal void EnqueueAllOnlineCheckpoints(double time)
+    {
+        DrainFailedCheckpoints();
         foreach (var player in Players) EnqueueIfDirty(player, time);
     }
 
@@ -498,9 +555,7 @@ public sealed partial class OnlineGame : IDisposable
         }
         if (storage.UsesDatabase)
         {
-            foreach (ulong failedId in storage.DrainFailedCheckpoints())
-                if (savedCursors.TryGetValue(failedId, out var failedCursor))
-                    savedCursors[failedId] = failedCursor with { SceneId = -1 };
+            DrainFailedCheckpoints();
             int enqueued = 0;
             int limit = Math.Max(1, MaxCheckpointsPerTick);
             foreach (var player in Players)
@@ -539,7 +594,9 @@ public sealed partial class OnlineGame : IDisposable
             // validation has no arbitrary target, so consume that wire field
             // after routing the request to the inventory slot.
             ? UseInventoryItem(player, request.Argument, 0, 0, sight)
-            : Cast(player, new(request.SkillId, request.TargetId), sight);
+            : Registered(player) && player.ItemUse == null
+                ? Combat.HandleSkillTask(player, request, Peers(player), sight)
+                : [];
 
     public IReadOnlyList<WorldDelivery> SelectTarget(OnlinePlayer player, ushort target, double sight) =>
         Registered(player) ? Combat.HandleTargetSelection(player, target, Peers(player), sight) : [];
@@ -574,6 +631,8 @@ public sealed partial class OnlineGame : IDisposable
     public IReadOnlyList<WorldDelivery> Revive(OnlinePlayer player, double sight)
     {
         if (!Registered(player)) return [];
+        if (player.CombatHealth <= 0 && (player.VitalsDirtyVersion > 0 || player.TimingDirtyVersion > 0))
+            ReadCheckpointBase(player);
         var deliveries = Combat.HandleReviveAtPortal(player).ToList();
         if (deliveries.Count == 0) return deliveries;
         UpdateSight(player, sight, deliveries);

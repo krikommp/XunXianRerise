@@ -70,7 +70,18 @@ public class OnlinePlayer
     public int MaxHealth { get; set; }
     public int CombatMana { get; set; }
     public int MaxMana { get; set; }
-    public int Stamina { get; set; }
+    public int CombatRage { get; set; }
+    public int CombatStamina { get; set; }
+    public int Stamina { get => CombatStamina; set => CombatStamina = value; }
+    public Dictionary<ushort, (int Remaining, long ExpiresAtMs)> CombatShields { get; } = [];
+    public long VitalsDirtyVersion { get; private set; }
+    public long TimingDirtyVersion { get; private set; }
+    internal long SavedVitalsVersion { get; set; }
+    internal long SavedTimingVersion { get; set; }
+    public void MarkVitalsDirty() => VitalsDirtyVersion++;
+    public void MarkTimingDirty() => TimingDirtyVersion++;
+    public CombatVitalsCheckpoint CaptureVitals() => new(CombatHealth, CombatMana, CombatRage, CombatStamina);
+    public ICareerState CareerState { get; } = new CareerStateBag();
     public int MaxStamina { get; set; }
     public ushort DeadAreaId { get; set; }
     public long LastCombatMs { get; set; } = -2000;
@@ -80,6 +91,7 @@ public class OnlinePlayer
     public ulong AccountId { get; set; }
     public ulong CharacterId { get; set; }
     public long SessionEpoch { get; internal set; }
+    public long Generation { get; internal set; }
     public int SceneId { get; set; }
     public int GzsIndex { get; set; }
     public int AutoId { get; set; }
@@ -203,13 +215,15 @@ public class OnlinePlayer
         int health = Math.Max(1, MaxHealth / 5);
         int mana = MaxMana / 5;
         int stamina = Math.Max(1, MaxStamina / 5);
-        var updated = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int>
+        var attributes = new Dictionary<int, int>
         {
             [PlayerAttributeIds.Health] = health,
             [PlayerAttributeIds.Mana] = mana,
-            [10] = stamina,
+            [PlayerAttributeIds.CurrentStamina] = stamina,
             [34] = 1,
-        });
+        };
+        if (VitalsDirtyVersion > SavedVitalsVersion) attributes[PlayerAttributeIds.Rage] = CombatRage;
+        var updated = SavedPlayerState.UpdateAttributes(save, attributes);
         Transfer(ActiveScene, checked((ushort)SceneId), portal, SavedPlayerState.SetDeathArea(updated, 0), persist);
         AreaId = navigation;
         CombatHealth = health;
@@ -232,6 +246,10 @@ public class OnlinePlayer
         ResetTransientCombatState();
         SkillRageStates.Clear();
         ActiveStates.Clear();
+        CombatShields.Clear();
+        ((CareerStateBag)CareerState).Clear();
+        SavedVitalsVersion = VitalsDirtyVersion;
+        SavedTimingVersion = TimingDirtyVersion;
     }
 
     internal void ResetTransientCombatState()
@@ -295,11 +313,9 @@ public class OnlinePlayer
             CombatMana = mp;
             if (mp > 0) MaxMana = Math.Max(MaxMana, mp);
         }
-        if (attrs.TryGetValue(10, out int stam))
-        {
-            Stamina = stam;
-            if (stam > 0) MaxStamina = Math.Max(MaxStamina, stam);
-        }
+        CombatRage = attrs.GetValueOrDefault(PlayerAttributeIds.Rage);
+        CombatStamina = attrs.GetValueOrDefault(PlayerAttributeIds.CurrentStamina);
+        if (CombatStamina > 0) MaxStamina = Math.Max(MaxStamina, CombatStamina);
         DeadAreaId = doc.Scalar(30) is ushort deadArea ? deadArea : (ushort)0;
         if (tableRowLookup != null)
         {

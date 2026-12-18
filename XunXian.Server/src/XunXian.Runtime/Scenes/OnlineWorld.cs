@@ -19,6 +19,8 @@ public sealed class OnlineWorld
     }
     private readonly Dictionary<(int Scene, int Line), Instance> instances = [];
     private readonly List<OnlineNpc> npcs = [];
+    private long nextGeneration;
+    public long NextGeneration() => ++nextGeneration;
     public IReadOnlyList<OnlineNpc> Npcs => npcs;
     public IWorldMaps? Maps { get; set; }
 
@@ -146,6 +148,7 @@ public sealed class OnlineWorld
 
     private void AddNpc(Instance instance, OnlineNpc npc)
     {
+        npc.SetGeneration(NextGeneration());
         instance.NpcsById.Add(npc.ObjectId, npc);
         instance.Npcs.Add(npc);
         npcs.Add(npc);

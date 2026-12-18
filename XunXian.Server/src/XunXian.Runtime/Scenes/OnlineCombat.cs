@@ -61,12 +61,28 @@ public sealed partial class OnlineCombat
         IReadOnlyCollection<OnlinePlayer> allPeers,
         double sightRadius)
     {
-        return BeginOnlineCast(session, request, allPeers, sightRadius);
+        return HandleSkillTask(session, new(request.SkillId, request.TargetId, default, 0, default, 0, 0), allPeers, sightRadius);
+    }
+
+    public IReadOnlyList<WorldDelivery> HandleSkillTask(OnlinePlayer session, WorldSkillTaskCommand request,
+        IReadOnlyCollection<OnlinePlayer> allPeers, double sightRadius) =>
+        BeginCompiledCast(session, request, allPeers, sightRadius, clock());
+
+    public IReadOnlyList<WorldDelivery> InterruptPlayerCast(OnlinePlayer session,
+        IReadOnlyCollection<OnlinePlayer> allPeers, double sightRadius, bool moving = false)
+    {
+        session.SkillApproach = null;
+        if (session.OnlineCast is not { } cast || (moving && (cast.AllowsMovement || cast.Compiled?.AllowsMovement == true))) return [];
+        session.OnlineCast = null;
+        return Viewers(session, allPeers, sightRadius)
+            .Select(peer => new WorldDelivery(peer, new SkillStop((ushort)session.AutoId, session.Yaw))).ToArray();
     }
 
     public IReadOnlyList<WorldDelivery> HandleCancelState(OnlinePlayer session, ushort serial)
     {
         if (!session.ActiveStates.Remove(serial, out var state)) return [];
+        session.SkillRageStates.Remove(serial);
+        session.MarkTimingDirty();
         return [new WorldDelivery(session, new SwordState((ushort)session.AutoId, state.Group, serial, Remove: true))];
     }
 
@@ -77,6 +93,8 @@ public sealed partial class OnlineCombat
         double sightRadius)
     {
         if (!session.ActiveStates.Remove(serial, out var state)) return [];
+        session.SkillRageStates.Remove(serial);
+        session.MarkTimingDirty();
         var packet = new SwordState((ushort)session.AutoId, state.Group, serial, Remove: true);
         return Viewers(session, allPeers, sightRadius)
             .Select(viewer => new WorldDelivery(viewer, packet))
@@ -139,7 +157,15 @@ public sealed partial class OnlineCombat
         var byAutoId = peersInWorld.ToDictionary(p => (p.SceneId, p.GzsIndex, p.AutoId));
         World.Tick(nowSec, (scene, line) => peersInWorld.Where(p => p.SceneId == scene && p.GzsIndex == line)
             .Select(p => new NpcFreePosition(p.Position.X, p.Position.Z)));
+        foreach (var peer in allPeers.Where(peer => !peer.InWorld))
+        {
+            peer.OnlineCast = null;
+            peer.SkillApproach = null;
+            peer.ClearSkillProjectiles();
+        }
+        SweepNpcCasts();
         PollNpcProjectiles(nowSec, sightRadius, peersInWorld, deliveries);
+        PollCompiledUnits(nowSec, peersInWorld, deliveries);
 
         foreach (var npc in npcs.ToArray())
         {
@@ -153,6 +179,7 @@ public sealed partial class OnlineCombat
             if (npc.Actor.IsAlive)
             {
                 ExpireNpcEffects(npc, nowSec, sightRadius, peersInWorld, deliveries);
+                if (AdvanceCompiledNpc(npc, nowSec, sightRadius, peersInWorld, deliveries)) continue;
                 if (npcCasts.TryGetValue(npc, out var activeCast))
                 {
                     AdvanceNpcCast(npc, activeCast, nowSec, sightRadius, peersInWorld, deliveries);
@@ -204,6 +231,8 @@ public sealed partial class OnlineCombat
                 if (nowSec >= kv.Value.ExpiresAt)
                 {
                     peer.ActiveStates.Remove(kv.Key);
+                    peer.SkillRageStates.Remove(kv.Key);
+                    peer.MarkTimingDirty();
                     viewers ??= Viewers(peer, peersInWorld, sightRadius).ToArray();
                     var packet = new SwordState((ushort)peer.AutoId, kv.Value.Group, kv.Key, Remove: true);
                     foreach (var viewer in viewers)
@@ -355,13 +384,13 @@ public sealed partial class OnlineCombat
             peer.RecoverySecond = second;
             return;
         }
-        var recovered = NaturalRecovery.Apply(save, (ushort)peer.AutoId, previous, second, onlineSkills!.Recovery, peer.InFight);
+        var recovered = NaturalRecovery.Apply(WithCombatVitals(peer, save), (ushort)peer.AutoId, previous, second, onlineSkills!.Recovery, peer.InFight);
         if (recovered.Changes.Count > 0)
         {
-            WritePlayerSave(snapshot, recovered.Save);
             peer.CombatHealth = recovered.Changes.GetValueOrDefault(PlayerAttributeIds.Health, peer.CombatHealth);
             peer.CombatMana = recovered.Changes.GetValueOrDefault(PlayerAttributeIds.Mana, peer.CombatMana);
-            peer.Stamina = recovered.Changes.GetValueOrDefault(10, peer.Stamina);
+            peer.CombatStamina = recovered.Changes.GetValueOrDefault(PlayerAttributeIds.CurrentStamina, peer.CombatStamina);
+            peer.MarkVitalsDirty();
             foreach (var (message, ownerOnly) in recovered.Notices)
             {
                 if (ownerOnly) deliveries.Add(new(peer, message));
@@ -375,23 +404,9 @@ public sealed partial class OnlineCombat
         double now, double sight, List<WorldDelivery> deliveries)
     {
         if (!peer.UsesNativeWorldFeatures || peer.CombatHealth <= 0 || peer.Appearance.Career is not (1 or 2)) return;
-        ushort actor = (ushort)peer.AutoId;
         bool fighting = peer.InFight;
-        peer.RageClock.Poll(now, actor, peer.Appearance.Career, fighting, double.NegativeInfinity, amount =>
-        {
-            if (ReadPlayerState(peer) is not { } snapshot) return true;
-            var save = controlPlane.Materialize(snapshot);
-            if (RageChange.Apply(save, actor, amount, 2) is not { } change) return false;
-            if (change.Attribute != null)
-            {
-                WritePlayerSave(snapshot, change.Save);
-                deliveries.Add(new(peer, change.Attribute));
-            }
-            if (change.Broadcast is { } ratio)
-                foreach (var viewer in Viewers(peer, peers, sight))
-                    deliveries.Add(new(viewer, ratio));
-            return true;
-        });
+        peer.RageClock.Poll(now, (ushort)peer.AutoId, peer.Appearance.Career, fighting, double.NegativeInfinity,
+            amount => ChangeSkillRage(peer, amount, Viewers(peer, peers, sight), deliveries));
     }
 
     private CharacterSnapshot? ReadPlayerState(OnlinePlayer player) =>

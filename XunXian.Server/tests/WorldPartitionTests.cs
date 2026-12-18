@@ -107,7 +107,7 @@ static class WorldPartitionTests
         var selection = new OnlineCombat.SkillSelection(new GatewaySkillFixture(), null);
         player.OnlineCast = new(null!, 1, 1, 60, target, 0, selection);
         player.SkillApproach = new(new(1, 1), target, null!, default!, 60, selection.Retain());
-        player.SkillProjectiles.Add(new(target, default!, 1, 90, 1, 2, 60, selection.Retain()));
+        player.SkillProjectiles.Add(new(target, default!, 1, 90, 1, 2, 60, selection.Retain(), player.Generation));
         player.SkillRageStates[1] = new(1, 2, 3, 1, 1);
         player.ActiveStates[1] = (1, 3);
         player.InFight = true;

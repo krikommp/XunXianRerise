@@ -1,5 +1,12 @@
 # Python 服务端迁移验收
 
+## 2026-12-18 Batch B3b：统一施法段机、战斗内存权威态与效果纯规则补齐
+
+- **B3b-1（内存权威态与身份代次）**：`OnlinePlayer` 新增 `Generation`、`CombatRage`、`CombatStamina`、`CombatShields`、脏版本及 `CaptureVitals()`；`OnlineWorld` 新增 `NextGeneration()` 并在进场、传送和 NPC 登记时分配代次；新建 `CombatActorAdapter.cs`（`CareerStateBag`、`PlayerCombatActor`、`NpcCombatActor`；因 `OnlineNpc.cs` 未在本批修改范围，NPC 的 `Generation`/`CareerState` 暂以 C# 14 扩展属性 `OnlineNpcCombatState` 提供）。`OnlineGame` 接通进场加载 `Rage`/`CurrentStamina`/`Shields`、静止时仅属性/时序标脏即入队检查点、失败重投保留脏版本、退场与传送同步保存战斗属性与护盾；复活同步写保留未落盘怒气，护盾仍由检查点保存。`OnlineMovement` 接通移动打断 `InterruptPlayerCast`。
+- **B3b-2（统一施法段机与 v2 接入）**：新建 `SkillCastEngine.cs`（玩家与 NPC 共用段机：支付点原子校验与扣除、`10006` 条件跳段与 `0x80 | slot`、`0x8000`/`0x10000`/`bit 1` 抢断与单槽缓冲、`ActiveMethodUnit` 子物体队列、`ISkillBehavior` 6 钩子及 `ModuleLease` 租约释放）。`OnlineCombat` / `OnlineCasts` / `OnlineNpcCasts` 接入 `HandleSkillTask`、`InterruptPlayerCast`、`ConfigureSkillCatalog` 与 `ISkillModuleV2` 优先查找，过渡期保留 `IOnlineSkillRules` 回退；普通战斗资源扣减与怒气脉冲改为内存更新并标脏（`ChangeSkillRage` 参数改为 `long` 对齐 `RageClock`），死亡与复活保留同步写盘。`GatewayApplication` 同步注入 `SkillCatalog`。`WorldPartitionTests` 补传 `player.Generation`。
+- **B3b-3（`CombatEffects` 纯规则补齐）**：对照 `combat_effects.py` 增量补齐 `StateDuration`（类别 1–4 抗性折减，最低 2 秒）、`AttributeStack`（叠层、封顶、优先级覆盖、自然衰减）、`MethodDispels` / `DispelCursor`（`20006` 进入/命中/离段/打断）、`LossTimer`、`TraitRejection` / `SkillRejectionCode`、`IncomingBonus` / `MaximumHealth`，保留既有公开签名。
+- **验证**：新增 `OnlineMemoryAuthorityTests`、`SkillCastEngineTests`、`CombatEffectsParityTests`。Release 构建 0 警告、0 错误；离线资源包经 SHA-256 校验后，全量回归 `./tools/test.ps1 -Full -NoBuild` **435 通过、0 失败、0 跳过**。C# 运行无 Python 依赖；`IsDown` 在 `CombatActor` 适配器中当前恒为 `false`（待接入姿态状态机），未重克隆独立验证，未连原版客户端实机。下一步推进 Batch C（`OnlineNpc` 实例属性收口、罗刹 26 项 + 治疗 `5021` + 哨兵 `25124` 标杆探针、以及 v1 `IOnlineSkillRules` 退役）。
+
 ## 2026-12-18 Batch B1/B2/B3a：技能协议增量、预编译多段图与战斗检查点底座（Schema 4 → 5）
 
 - **B1（Protocol / Gateway）**：新增 `ActorPosture`（`71 8E`，13 字节）与 `ActorPostureStatus` 常量、`TargetSkillStart`（`71 87`，15 字节，`skill != 0`）；`ReviveAtPortal`（`29 1B`）新增默认 `ushort Mode = 0`（`0` 传送阵、`1` 接受邀请、`4` 拒绝邀请），网关当前仅对 `Mode == 0` 转发 `Game.Revive`，`1/4` 待 B3b 接入。`ClientRequestTests` 补齐与 Python `struct` 一致的逐字节断言。
