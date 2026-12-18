@@ -1,6 +1,7 @@
 using XunXian.Gateway.Handlers;
 using XunXian.Gateway.Session;
 using XunXian.Gateway.Transport;
+using XunXian.Persistence;
 using XunXian.Protocol;
 using XunXian.Runtime.ControlPlane;
 using XunXian.Runtime.Scenes;
@@ -9,6 +10,55 @@ namespace Server;
 
 static class OnlineInventoryTests
 {
+    [Test(RequiresEnvironment = "XX_MAIN_ROOT")]
+    static void recovery_water_uses_one_second_before_consuming()
+    {
+        var dir = Directory.CreateTempSubdirectory("xx-recovery-water-");
+        try
+        {
+            var options = new GatewayOptions("127.0.0.1", 0, dir.FullName, null,
+                Environment.GetEnvironmentVariable("XX_MAIN_ROOT"), null, 60, false);
+            using var plane = new OfflineControlPlane(dir.FullName);
+            var save = SaveWriter.EncodePlayerSave(onlyId: 1, accountId: 1, sceneId: 1, gzsIndex: 1,
+                positionXyz: [0, 0, 0]);
+            save = SavedPlayerState.UpdateAttributes(save, new Dictionary<int, int>
+            {
+                [PlayerAttributeIds.Level] = 10,
+                [PlayerAttributeIds.Health] = 50,
+                [PlayerAttributeIds.Mana] = 10,
+            });
+            var potion = InventoryUnit.Create(47837, id: 1, position: 200, durability: 0,
+                quantity: 2, bound: true, created: 0);
+            save = SavedInventory.Seed(save, [potion], new Dictionary<int, int> { [1] = 2 });
+            plane.WriteSave("1", save);
+
+            using var app = new GatewayApplication(options);
+            var player = new OnlinePlayer { AccountId = 1, CharacterId = 1 };
+            Check.True(app.Game.Enter(player, save, 60) != null);
+            player.MaxHealth = 100;
+            player.MaxMana = 100;
+            double start = app.Game.Time;
+            var request = new WorldSkillTaskCommand(17, (ushort)player.AutoId, default, 0, default, 0, 0)
+                { Argument = potion.Position };
+            var started = app.Game.UseInventorySkill(player, request, 60);
+            Check.Equal((ushort)25, started.Select(d => d.Message).OfType<InventoryUseAnimation>().Single().Steps);
+            Check.True(started.Any(d => d.Message is SkillStart { Skill: 17 }));
+
+            var early = app.Game.Step(start + 0.96, 60);
+            Check.True(!early.Any(d => d.Message is InventoryConsumed or SkillStop));
+            Check.Equal((ushort)2, SavedInventory.Read(plane.ReadSave("1")!).Units[potion.Id].Quantity);
+            var finished = app.Game.Step(start + 1.04, 60);
+            Check.Equal(new InventoryConsumed(47837, 1, 7),
+                finished.Select(d => d.Message).OfType<InventoryConsumed>().Single());
+            Check.True(finished.Any(d => d.Message is SkillStop));
+            Check.Equal(100, player.CombatHealth);
+            Check.Equal(100, player.CombatMana);
+            Check.Equal((ushort)1, SavedInventory.Read(plane.ReadSave("1")!).Units[potion.Id].Quantity);
+            Check.True(!app.Game.Step(start + 1.08, 60).Any(d => d.Message is InventoryConsumed));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
     [Test]
     static void equipment_and_stacks_keep_native_replies_and_scene_range()
     {

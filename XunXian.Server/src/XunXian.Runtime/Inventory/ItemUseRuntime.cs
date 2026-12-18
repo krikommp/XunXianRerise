@@ -122,7 +122,9 @@ public sealed class ItemUseRuntime
         int actingSkill = useType == PotionUseType ? parameter : AnimationTableRow.Read(manager, animation).ActingSkill;
         int healthRestore = useType == PotionUseType ? TableReader.ParseInt(string.IsNullOrWhiteSpace(use.Row.Cells[3]) ? "0" : use.Row.Cells[3]) : 0;
         int manaRestore = useType == PotionUseType ? TableReader.ParseInt(string.IsNullOrWhiteSpace(use.Row.Cells[4]) ? "0" : use.Row.Cells[4]) : 0;
-        long steps = Math.Max(3L, (long)use.CastSeconds * (1000 / LogicStepMs));
+        // Recovery water uses skill 17, whose one-second action is not set in the generic item-use column.
+        int castSeconds = use.CastSeconds ?? (actingSkill == PotionSkillId && useType == PotionUseType ? 1 : 0);
+        long steps = Math.Max(3L, (long)castSeconds * (1000 / LogicStepMs));
         if (animation is < 0 or > ushort.MaxValue || steps > ushort.MaxValue)
             return null;
 

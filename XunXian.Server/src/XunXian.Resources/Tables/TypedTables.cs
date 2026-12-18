@@ -54,7 +54,7 @@ public readonly record struct ItemUseTableRow(LoadedTableRow Row)
     public int UseType => TableReader.ParseInt(Row.Cells[1]);
     public int Parameter => TableReader.ParseInt(Row.Cells[2]);
     public bool KeepItem => TableReader.ParseInt(OrZero(Row.Cells[10])) == 1;
-    public int CastSeconds => TableReader.ParseInt(OrZero(Row.Cells[11]));
+    public int? CastSeconds => string.IsNullOrWhiteSpace(Row.Cells[11]) ? null : TableReader.ParseInt(Row.Cells[11]);
     public int Animation => TableReader.ParseInt(string.IsNullOrWhiteSpace(Row.Cells[12]) ? "33" : Row.Cells[12]);
     public int RequiredCamp => TableReader.ParseInt(OrZero(Row.Cells[16]));
     public int MaxLevel => TableReader.ParseInt(OrZero(Row.Cells[17]));
