@@ -21,6 +21,9 @@ public static class GatewayWorldEntry
             EncodeSwordState(objectAutoId, group, serial, remove, duration, tip),
         SkillStart(var actor, var skill, var target, var method, var seed, var yaw, var x, var z, var navigation) =>
             EncodeSkillStart(actor, skill, target, method, seed, yaw, x, z, navigation),
+        TargetSkillStart(var actor, var skill, var target, var method, var seed, var yaw) =>
+            EncodeTargetSkillStart(actor, skill, target, method, seed, yaw),
+        ActorPosture(var actor, var status, var first, var second) => EncodeActorPosture(actor, status, first, second),
         Facing(var actor, var yaw) => EncodeFacing(actor, yaw),
         SkillStop(var actor, var yaw, var seed) => EncodeSkillStop(actor, yaw, seed),
         SceneInit(var sceneId, var sceneAutoId, var objectAutoId, var x, var z, var gameTime) =>
@@ -137,17 +140,43 @@ public static class GatewayWorldEntry
     private static byte[] EncodeSkillStart(ushort actor, ushort skill, ushort target, byte method, uint seed, ushort yaw, float x, float z, ulong navigation)
     {
         var buf = new byte[31];
-        buf[0] = 0x71; buf[1] = 0x88;
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), actor);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(4, 2), skill);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(6, 2), target);
-        buf[8] = method;
-        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(9, 4), seed);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(13, 2), yaw);
+        WriteSkillStartHeader(buf, 0x88, actor, skill, target, method, seed, yaw);
         BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(15, 4), x);
         BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(19, 4), z);
         BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(23, 8), navigation);
         return buf;
+    }
+
+    private static byte[] EncodeTargetSkillStart(ushort actor, ushort skill, ushort target, byte method, uint seed, ushort yaw)
+    {
+        var packet = new byte[15];
+        WriteSkillStartHeader(packet, 0x87, actor, skill, target, method, seed, yaw);
+        return packet;
+    }
+
+    private static void WriteSkillStartHeader(Span<byte> packet, byte opcode, ushort actor, ushort skill, ushort target,
+        byte method, uint seed, ushort yaw)
+    {
+        packet[0] = 0x71;
+        packet[1] = opcode;
+        BinaryPrimitives.WriteUInt16LittleEndian(packet[2..], actor);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet[4..], skill);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet[6..], target);
+        packet[8] = method;
+        BinaryPrimitives.WriteUInt32LittleEndian(packet[9..], seed);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet[13..], yaw);
+    }
+
+    private static byte[] EncodeActorPosture(ushort actor, byte status, int first, int second)
+    {
+        var packet = new byte[13];
+        packet[0] = 0x71;
+        packet[1] = 0x8E;
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(2), actor);
+        packet[4] = status;
+        BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(5), first);
+        BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(9), second);
+        return packet;
     }
 
     private static byte[] EncodeFacing(ushort actor, ushort yaw)

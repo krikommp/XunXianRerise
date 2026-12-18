@@ -12,7 +12,10 @@ public static class PlayerAttributeIds
     public const int Spirit = 5;
     public const int Health = 7;
     public const int Mana = 8;
-    public const int Stamina = 9;
+    public const int Stamina = 9; // Legacy name for key 9; use Rage for new callers.
+    // Property 10: Python native_gateway_server changes rage at 9; trial_combat restores stamina at 10.
+    public const int Rage = 9;
+    public const int CurrentStamina = 10;
     public const int ResourceKind = 33;
     public const int Money = 35;
     public const int Experience = 41;

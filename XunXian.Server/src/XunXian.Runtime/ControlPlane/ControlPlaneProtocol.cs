@@ -372,10 +372,11 @@ public sealed class OfflineControlPlane : IDisposable
     public void CheckpointTime() => database?.Checkpoint(TimeTick());
 
     public void EnqueueCheckpoint(ulong account, ulong id, int scene, int line, float x, float y, float z,
-        CharacterTiming? timing, long? gameTick = null, SavedQuestUnit[]? activeQuests = null)
+        CharacterTiming? timing, long? gameTick = null, SavedQuestUnit[]? activeQuests = null,
+        CombatVitalsCheckpoint? vitals = null)
     {
         long tick = gameTick is long requested ? Math.Max(requested, TimeTick()) : TimeTick();
-        writeQueue?.Enqueue(new(id, account, scene, line, x, y, z, timing, tick, activeQuests));
+        writeQueue?.Enqueue(new(id, account, scene, line, x, y, z, timing, tick, activeQuests) { Vitals = vitals });
     }
 
     public void EnqueueClock(long? gameTick = null)

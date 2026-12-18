@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using XunXian.Resources.Tables;
 
@@ -9,13 +11,20 @@ public sealed partial class SkillCatalog
 
     private readonly TableManager manager;
     private readonly bool shadow;
-    private readonly Dictionary<(int Table, int Skill), SkillDefinition> definitions = [];
+    private readonly SkillCompiler compiler;
+    private readonly ConcurrentDictionary<(int Table, int Skill), SkillDefinition> definitions = new();
 
     public SkillCatalog(TableManager manager, bool shadow = false)
     {
         this.manager = manager;
         this.shadow = shadow;
+        compiler = new SkillCompiler(manager, this);
     }
+
+    public CompiledSkill Compile(int table, int skillId, int rank) => compiler.Compile(table, skillId, rank);
+
+    public ImmutableDictionary<SkillKey, CompiledSkill> CompileRanks(IEnumerable<SkillKey> keys, float metresPerYard) =>
+        compiler.CompileRanks(keys, metresPerYard);
 
     public SkillDefinition this[int table, int skill] => GetDefinition(table, skill);
 
@@ -58,8 +67,7 @@ public sealed partial class SkillCatalog
         }
 
         var def = new SkillDefinition(table, skill, groupRow.Row.Cells, methods);
-        definitions[(table, skill)] = def;
-        return def;
+        return definitions.GetOrAdd((table, skill), def);
     }
 
     public SkillCatalog WithDefinition(SkillDefinition definition)

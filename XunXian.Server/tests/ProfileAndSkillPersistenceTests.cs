@@ -147,7 +147,7 @@ static class ProfileAndSkillPersistenceTests
                 using (var uv = check.Prepare("PRAGMA user_version"))
                 {
                     Check.True(uv.Step());
-                    Check.Equal(4L, uv.Integer(0));
+                    Check.Equal(5L, uv.Integer(0));
                 }
                 using (var core = check.Prepare("SELECT name_utf8, money FROM character_state WHERE id=?1"))
                 {

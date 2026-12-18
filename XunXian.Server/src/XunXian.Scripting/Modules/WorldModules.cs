@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
+using XunXian.Gameplay.Skills;
 
 namespace XunXian.Scripting.Modules;
 
@@ -53,7 +54,7 @@ public sealed class WorldModules : IDisposable
         }
     }
 
-    private sealed record Loaded(ModuleContext Context, IWorldModule Module)
+    private sealed record Loaded(ModuleContext Context, IWorldModule Module, WorldModuleManifest Manifest)
     {
         public void Release()
         {
@@ -82,7 +83,7 @@ public sealed class WorldModules : IDisposable
 
     public WorldModules(IEnumerable<Assembly>? sharedContracts = null)
     {
-        shared = (sharedContracts ?? []).Append(typeof(IWorldModule).Assembly).Distinct()
+        shared = (sharedContracts ?? []).Append(typeof(IWorldModule).Assembly).Append(typeof(CompiledSkill).Assembly).Distinct()
             .ToDictionary(assembly => assembly.GetName().Name!, StringComparer.OrdinalIgnoreCase);
     }
 
@@ -113,7 +114,7 @@ public sealed class WorldModules : IDisposable
                 }
                 string hash = Convert.ToHexString(digest.GetHashAndReset());
                 loaded = Load(copy);
-                var manifest = Freeze(loaded.Module.Manifest);
+                var manifest = loaded.Manifest;
                 var key = (manifest.Id, manifest.Version);
                 if (versions.TryGetValue(key, out var saved))
                 {
@@ -158,9 +159,14 @@ public sealed class WorldModules : IDisposable
             if (types.Length != 1 || types[0].GetConstructor(Type.EmptyTypes) == null)
                 throw new InvalidDataException("a module DLL requires one public entry point with a parameterless constructor");
             module = (IWorldModule)Activator.CreateInstance(types[0])!;
-            _ = Freeze(module.Manifest);
+            var manifest = Freeze(module.Manifest);
+            bool skillV2 = manifest is { Domain: ModuleDomain.Skill, ContractVersion: 2 };
+            if (skillV2 && module is not ISkillModuleV2)
+                throw new InvalidDataException("skill module contract version 2 requires ISkillModuleV2");
             module.Validate();
-            return new(context, module);
+            if (skillV2 && ((ISkillModuleV2)module).Skills is null)
+                throw new InvalidDataException("ISkillModuleV2.Skills must not be null");
+            return new(context, module, manifest);
         }
         catch
         {
@@ -173,7 +179,8 @@ public sealed class WorldModules : IDisposable
     private static WorldModuleManifest Freeze(WorldModuleManifest manifest)
     {
         if (manifest == null || string.IsNullOrWhiteSpace(manifest.Id) || manifest.Version == null ||
-            !Enum.IsDefined(manifest.Domain) || manifest.ContractVersion != 1 || manifest.StateSchema <= 0)
+            !Enum.IsDefined(manifest.Domain) || manifest.StateSchema <= 0 ||
+            (manifest.ContractVersion != 1 && manifest is not { Domain: ModuleDomain.Skill, ContractVersion: 2 }))
             throw new InvalidDataException("invalid or unsupported module contract");
         var dependencies = (manifest.Dependencies ?? []).ToArray();
         if (dependencies.Any(dependency => string.IsNullOrWhiteSpace(dependency.Id) || dependency.Id == manifest.Id ||

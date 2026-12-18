@@ -106,6 +106,50 @@ static class WorldModuleTests
     }
 
     [Test]
+    static async Task skill_v2_requires_typed_non_null_skills_before_publication()
+    {
+        var root = Directory.CreateTempSubdirectory("xx-skill-v2-module-test-");
+        try
+        {
+            using var modules = new WorldModules();
+            var project = Project(root);
+            void Write(string contract, string skillMembers) => File.WriteAllText(Path.Combine(root.FullName, "Module.cs"), $$"""
+                using System.Collections.Immutable;
+                using XunXian.Gameplay.Skills;
+                using XunXian.Scripting.Modules;
+                public sealed class Fixture : {{contract}}
+                {
+                    public WorldModuleManifest Manifest => new("fixture.skills-v2", new Version(1, 0), ModuleDomain.Skill, 2);
+                    public void Validate() { }
+                    public IModuleExecution Start(ModuleInvocation request) => throw new NotSupportedException();
+                    public void Dispose() { }
+                    {{skillMembers}}
+                }
+                """);
+            Write("IWorldModule", "");
+            var missingContract = await ModuleDevelopment.BuildAsync(modules, project);
+            Check.True(!missingContract.Succeeded);
+            Check.True(missingContract.Output.Contains("requires ISkillModuleV2", StringComparison.Ordinal));
+
+            string Members(string skills) => $"""
+                public ImmutableDictionary<SkillKey, CompiledSkill> Skills => {skills};
+                public ISkillBehavior GetBehavior(SkillKey key) => null;
+                """;
+            Write("ISkillModuleV2", Members("null"));
+            var missingSkills = await ModuleDevelopment.BuildAsync(modules, project);
+            Check.True(!missingSkills.Succeeded);
+            Check.True(missingSkills.Output.Contains("ISkillModuleV2.Skills must not be null", StringComparison.Ordinal));
+
+            Write("ISkillModuleV2", Members("ImmutableDictionary<SkillKey, CompiledSkill>.Empty"));
+            var manifest = await Build(modules, project);
+            Check.True(modules.Publish().Applied);
+            using var lease = modules.Acquire(manifest.Id);
+            Check.True(lease?.Module is ISkillModuleV2 { Skills.IsEmpty: true });
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Test]
     static async Task skill_projectile_keeps_module_version_until_impact()
     {
         var root = Directory.CreateTempSubdirectory("xx-skill-module-test-");

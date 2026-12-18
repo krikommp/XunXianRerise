@@ -131,7 +131,7 @@ static class InventoryPersistenceTests
             using var migrated = new SqliteDatabase(path);
             using var version = migrated.Prepare("PRAGMA user_version");
             Check.True(version.Step());
-            Check.Equal(4L, version.Integer(0));
+            Check.Equal(5L, version.Integer(0));
             using var payload = migrated.Prepare("SELECT payload FROM character_state WHERE id = ?1");
             payload.Bind(1, CharacterId.ToString());
             Check.True(payload.Step());

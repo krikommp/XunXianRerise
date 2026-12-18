@@ -15,6 +15,38 @@ static class ClientRequestTests
     }
 
     [Test]
+    static void actor_posture_matches_python_wire_layout()
+    {
+        var packet = NativeAppCodecs.EncodeServerMessage(new ActorPosture(0x1234, ActorPostureStatus.Knockup, -0x1234567, 0x12345678));
+        Check.Equal(13, packet.Length);
+        Check.True(packet.SequenceEqual(Convert.FromHexString("718E34120599BADCFE78563412")));
+        Check.Equal((byte)0, ActorPostureStatus.Normal);
+        Check.Equal((byte)1, ActorPostureStatus.Knockdown);
+        Check.Equal((byte)2, ActorPostureStatus.StandUp);
+        Check.Equal((byte)3, ActorPostureStatus.Knockback);
+        Check.Equal((byte)4, ActorPostureStatus.KnockbackDown);
+        Check.Equal((byte)5, ActorPostureStatus.Knockup);
+        Check.Equal((byte)6, ActorPostureStatus.Guard);
+    }
+
+    [Test]
+    static void target_skill_start_matches_python_wire_layout()
+    {
+        var packet = NativeAppCodecs.EncodeServerMessage(new TargetSkillStart(0x1234, 0x5678, 0x9ABC, 0x81, 0x89ABCDEF, 0x2345));
+        Check.Equal(15, packet.Length);
+        Check.True(packet.SequenceEqual(Convert.FromHexString("718734127856BC9A81EFCDAB894523")));
+    }
+
+    [Test]
+    static void skill_start_with_method_82_matches_python_wire_layout()
+    {
+        var packet = NativeAppCodecs.EncodeServerMessage(new SkillStart(0x1234, 0x5678, 0x9ABC, 0x82, 0x89ABCDEF, 0x2345,
+            1.5f, -2.5f, 0x0102030405060708UL));
+        Check.Equal(31, packet.Length);
+        Check.True(packet.SequenceEqual(Convert.FromHexString("718834127856BC9A82EFCDAB8945230000C03F000020C00807060504030201")));
+    }
+
+    [Test]
     static void revival_move_matches_python_wire_length_and_zero_speed()
     {
         var packet = NativeAppCodecs.EncodeServerMessage(new RevivalMove(75, 1, 2, 3, 16));
@@ -63,7 +95,7 @@ static class ClientRequestTests
         Check.True(Command(10) is MoveItem(0x1234, 0x5678) { Quantity: 0x0201 });
         Check.True(Command(11) is UseItem(0x1234) { Target: 0x5678, Argument: 3 });
         Check.True(Command(14) is TakeAllLoot);
-        Check.True(Command(27) is ReviveAtPortal);
+        Check.True(Command(27) is ReviveAtPortal(0x1234));
         Check.True(Command(35) is CancelState(0x1234));
         Check.True(Command(44) is ToggleAvatar(0x5678) { Position: 0x1234 });
         Check.True(NativeAppCodecs.DecodeClientRequest(0, packet, 1, true) == null);
@@ -72,6 +104,15 @@ static class ClientRequestTests
         Check.True(Command(0xFE) == null);
         Check.True(NativeAppCodecs.DecodeClientRequest(0, [0x66, 0xFF, 0x49, 0x34, 0x12], 2, true) is SelectTarget(0x1234));
         Check.True(NativeAppCodecs.DecodeClientRequest(0, [0x66, 0xFF, 0x47, 7], 2, true) == null);
+    }
+
+    [Test]
+    static void revive_at_portal_preserves_wire_mode()
+    {
+        Check.Equal((ushort)0, new ReviveAtPortal().Mode);
+        Check.True(NativeAppCodecs.DecodeClientRequest(0, Convert.FromHexString("66FF291B00000401020304"), 2, true) is ReviveAtPortal(0));
+        Check.True(NativeAppCodecs.DecodeClientRequest(0, Convert.FromHexString("66FF291B01000401020304"), 2, true) is ReviveAtPortal(1));
+        Check.True(NativeAppCodecs.DecodeClientRequest(0, Convert.FromHexString("66FF291B04000401020304"), 2, true) is ReviveAtPortal(4));
     }
 
     [Test]

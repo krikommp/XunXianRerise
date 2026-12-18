@@ -1,5 +1,12 @@
 # Python 服务端迁移验收
 
+## 2026-12-18 Batch B1/B2/B3a：技能协议增量、预编译多段图与战斗检查点底座（Schema 4 → 5）
+
+- **B1（Protocol / Gateway）**：新增 `ActorPosture`（`71 8E`，13 字节）与 `ActorPostureStatus` 常量、`TargetSkillStart`（`71 87`，15 字节，`skill != 0`）；`ReviveAtPortal`（`29 1B`）新增默认 `ushort Mode = 0`（`0` 传送阵、`1` 接受邀请、`4` 拒绝邀请），网关当前仅对 `Mode == 0` 转发 `Game.Revive`，`1/4` 待 B3b 接入。`ClientRequestTests` 补齐与 Python `struct` 一致的逐字节断言。
+- **B2（Gameplay / Scripting）**：新增不可变多段图契约 `CompiledSkillModels.cs` 与 `SkillCompiler.cs`，在 `SkillCatalog` 新增 `Compile` / `CompileRanks` 缓存入口（保留段 `Flags`、支付锚点、`10006` 跳转、`10001/10002/20006/20010/20014/20018`，子体缺 `20017` 仍产出 `Flight: null`；`30xxx` 忽略，其余未迁移事件记录 `Diagnostics`）。`XunXian.Scripting` 引用 `XunXian.Gameplay` 并新增 `ISkillModuleV2`；`WorldModules` 对 `Skill` 域 `ContractVersion == 2` 校验实现接口且 `Skills` 非 null，过渡期保留 v1。保留 `IOnlineSkillRules` / `OnlineSkillRules` 未动。
+- **B3a（Persistence / ControlPlane / Runtime 语义）**：确认 `property 10` 属性键为 HP `7`、MP `8`、怒气 `9`、当前体力 `10`（保留 `Stamina = 9`，新增 `Rage` / `CurrentStamina`）。`SqliteCharacterStore` 经单事务 `PRAGMA user_version` `4 → 5` 新增 `character_shield` 子表，接入 `CharacterTiming` 读写/清空/回执摘要；`CharacterCheckpoint` 新增 `CombatVitalsCheckpoint`，在单角色 `SAVEPOINT` 内仅 upsert 变化项，全部未变时不升 `revision`。`CharacterWriteQueue` 合并纯移动与待落盘 `Vitals` / `Timing` / `ActiveQuests`，失败保留重投。`SentryActor.Effects` 值修正为 `(ushort Group, double Deadline)`（序号作键，编译与禁施法按组读取）。同步更新 `ProfileAndSkillPersistenceTests` 与 `InventoryPersistenceTests` 版本断言为 `5`。
+- **验证**：Release 构建 0 警告、0 错误（13.74 秒）；本地离线资源包经 SHA-256 校验后，全量回归 `./tools/test.ps1 -Full -NoBuild` **418 通过、0 失败、0 跳过**（1 分 46 秒）。C# 运行无 Python 依赖；未重克隆独立验证，未连原版客户端实机。下一步推进 Batch B3b（统一施法执行机、`OnlinePlayer` 战斗内存权威态接线与 v2 切换）。
+
 ## 2026-12-18 Batch A：技能运行时、效果与协议包长
 
 - 对齐 NPC 移动步进、玩家和 NPC 的投射物落点判定、状态取消/到期的视野广播、驱散与周期效果规则，以及技能拒绝提示码和战斗数值类型。`71 88` 去掉尾部填充（31 字节）；`71 81` 复活（mode 6）复用移动编码器，尾部速度为 `0f`（29 字节），均与 Python 参考一致，并新增字节断言。

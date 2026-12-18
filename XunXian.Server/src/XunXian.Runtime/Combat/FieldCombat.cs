@@ -73,7 +73,7 @@ public sealed class SentryActor
     public bool IsAlive => Health > 0 && !DeadUntil.HasValue;
     public Dictionary<int, long> ThreatTargets { get; } = [];
     public Dictionary<int, double> CooldownReadyAt { get; } = [];
-    public Dictionary<int, (int Serial, double Deadline)> Effects { get; } = [];
+    public Dictionary<int, (ushort Group, double Deadline)> Effects { get; } = [];
 
     public SentryActor(int objectId, SentryProfile profile, Vec3F spawnPosition, int generation = 1)
     {
@@ -195,7 +195,13 @@ public sealed class FieldCombatEngine
         if (sentry.ThreatTargets.Count == 0)
             return new SentryAiStepResult("idle");
 
-        if (CombatEffectMath.BlocksCast(Effects, sentry.Effects, now))
+        if (sentry.Effects.Count > 0 && CombatEffectMath.BlocksCast(Effects,
+            sentry.Effects.GroupBy(entry => (int)entry.Value.Group)
+                .ToDictionary(group => group.Key, group =>
+                {
+                    var longest = group.MaxBy(entry => entry.Value.Deadline);
+                    return (Serial: longest.Key, Deadline: longest.Value.Deadline);
+                }), now))
             return new SentryAiStepResult("controlled");
 
         // Phase transition check (e.g., Boss HP thresholds)

@@ -9,8 +9,10 @@ internal sealed class CharacterWriteQueue : IDisposable
     private readonly Thread worker;
     private readonly object gate = new();
     private readonly Dictionary<ulong, CharacterCheckpoint> pending = [];
+    private readonly Dictionary<ulong, CharacterCheckpoint> retry = [];
     private readonly HashSet<ulong> failed = [];
     private readonly HashSet<ulong> inFlight = [];
+    private readonly HashSet<ulong> invalidatedInFlight = [];
     private long? pendingClockTick;
     private bool clockInFlight;
     private bool stopping;
@@ -31,6 +33,8 @@ internal sealed class CharacterWriteQueue : IDisposable
         lock (gate)
         {
             if (stopping || disposed) return;
+            if (retry.Remove(checkpoint.Id, out var priorFailure)) checkpoint = Merge(priorFailure, checkpoint);
+            if (pending.TryGetValue(checkpoint.Id, out var queued)) checkpoint = Merge(queued, checkpoint);
             pending[checkpoint.Id] = checkpoint;
             failed.Remove(checkpoint.Id);
             Monitor.PulseAll(gate);
@@ -49,23 +53,43 @@ internal sealed class CharacterWriteQueue : IDisposable
 
     public void Invalidate(ulong id)
     {
-        lock (gate) InvalidatePending(id);
+        lock (gate)
+        {
+            retry.Remove(id);
+            failed.Remove(id);
+            if (inFlight.Contains(id)) invalidatedInFlight.Add(id);
+            if (pending.Remove(id)) Monitor.PulseAll(gate);
+        }
     }
 
     public void WaitForIdle(ulong id)
     {
         lock (gate)
         {
-            InvalidatePending(id);
-            while (inFlight.Contains(id) && !workerExited) Monitor.Wait(gate);
+            while (!workerExited)
+            {
+                if (pending.TryGetValue(id, out var queued) && !HasState(queued))
+                {
+                    pending.Remove(id);
+                    Monitor.PulseAll(gate);
+                }
+                if (!pending.ContainsKey(id) && !inFlight.Contains(id)) break;
+                Monitor.Wait(gate);
+            }
         }
     }
 
-    private void InvalidatePending(ulong id)
-    {
-        failed.Remove(id);
-        if (pending.Remove(id)) Monitor.PulseAll(gate);
-    }
+    private static bool HasState(CharacterCheckpoint item) =>
+        item.Vitals != null || item.Timing != null || item.ActiveQuests != null;
+
+    private static CharacterCheckpoint Merge(CharacterCheckpoint older, CharacterCheckpoint newer) =>
+        older.Account != newer.Account ? newer : newer with
+        {
+            GameTick = Math.Max(older.GameTick, newer.GameTick),
+            Vitals = newer.Vitals ?? older.Vitals,
+            Timing = newer.Timing ?? older.Timing,
+            ActiveQuests = newer.ActiveQuests ?? older.ActiveQuests,
+        };
 
     public ulong[] DrainFailed()
     {
@@ -138,7 +162,7 @@ internal sealed class CharacterWriteQueue : IDisposable
                     clockInFlight = clock != null;
                 }
 
-                List<ulong>? batchFailures = null;
+                HashSet<ulong>? batchFailures = null;
                 try
                 {
                     var result = store.CommitCheckpoints(batch, clock);
@@ -152,17 +176,23 @@ internal sealed class CharacterWriteQueue : IDisposable
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine($"Checkpoint batch failed: {ex.Message}");
-                    batchFailures = batch.Select(item => item.Id).ToList();
+                    batchFailures = batch.Select(item => item.Id).ToHashSet();
                 }
                 finally
                 {
                     lock (gate)
                     {
-                        foreach (var item in batch) inFlight.Remove(item.Id);
-                        if (batchFailures != null && !stopping && !disposed)
+                        foreach (var item in batch)
                         {
-                            foreach (ulong id in batchFailures)
-                                if (!pending.ContainsKey(id)) failed.Add(id);
+                            inFlight.Remove(item.Id);
+                            if (invalidatedInFlight.Remove(item.Id) || batchFailures?.Contains(item.Id) != true) continue;
+                            if (pending.TryGetValue(item.Id, out var newer))
+                                pending[item.Id] = Merge(item, newer);
+                            else if (!stopping && !disposed)
+                            {
+                                if (HasState(item)) retry[item.Id] = item;
+                                failed.Add(item.Id);
+                            }
                         }
                         clockInFlight = false;
                         Monitor.PulseAll(gate);

@@ -97,7 +97,8 @@ public sealed class GatewayPacketHandlers
                     new(task.X, task.Y, task.Z), task.AreaId, task.Predicted), sightRadius), allPeers),
                 OpenLoot loot => Deliver(Game.OpenLoot(session.Player, loot.TargetId), allPeers),
                 TakeAllLoot => Deliver(Game.TakeLoot(session.Player), allPeers),
-                ReviveAtPortal => Deliver(Game.Revive(session.Player, sightRadius), allPeers),
+                ReviveAtPortal revive when revive.Mode == 0 => Deliver(Game.Revive(session.Player, sightRadius), allPeers),
+                ReviveAtPortal => [], // B3b will handle revival invitation replies (modes 1 and 4).
                 CancelState cancel => Deliver(Game.CancelState(session.Player, cancel.Serial, sightRadius), allPeers),
                 MoveItem item => Deliver(Game.DragInventory(session.Player, item.Source, item.Destination, sightRadius), allPeers),
                 ToggleAvatar avatar => Deliver(Game.ToggleAvatar(session.Player, avatar.FlagIndex, sightRadius), allPeers),

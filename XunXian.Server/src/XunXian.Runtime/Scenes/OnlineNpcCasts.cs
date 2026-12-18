@@ -48,7 +48,9 @@ public sealed partial class OnlineCombat
         CastProgram program;
         try
         {
-            program = rules.Compile(skillId, 1, npc.Actor.Effects.Keys.ToHashSet(), false, NextDraw, npc: true);
+            var groups = npc.Actor.Effects.Values.Where(entry => entry.Deadline > now)
+                .Select(entry => (int)entry.Group).ToHashSet();
+            program = rules.Compile(skillId, 1, groups, false, NextDraw, npc: true);
             if (!program.RequiresTarget || Vec3F.DistanceXZ(npc.Position, target.Position) >
                 program.Reach + rules.ActorRadius(target.Appearance.Model) + rules.ActorRadius(npc.TemplateId)) return false;
         }
@@ -136,8 +138,7 @@ public sealed partial class OnlineCombat
             {
                 npc.Actor.Effects.Remove(serial);
                 viewers ??= NpcViewers(npc, peers, sight).ToArray();
-                // ApplyNpcEffect stores (group, deadline) keyed by serial in npc.Actor.Effects.
-                var packet = new SwordState((ushort)npc.ObjectId, (ushort)entry.Serial, (ushort)serial, Remove: true);
+                var packet = new SwordState((ushort)npc.ObjectId, entry.Group, (ushort)serial, Remove: true);
                 foreach (var viewer in viewers) deliveries.Add(new(viewer, packet));
             }
         }

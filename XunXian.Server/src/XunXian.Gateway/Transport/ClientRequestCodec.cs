@@ -62,7 +62,7 @@ public static partial class NativeAppCodecs
             0x0A => new MoveItem(first, second) { Quantity = BinaryPrimitives.ReadUInt16LittleEndian(body[6..]) },
             0x0B => new UseItem(first) { Target = second, Argument = body[8] },
             0x0E => new TakeAllLoot(),
-            0x1B => new ReviveAtPortal(),
+            0x1B => new ReviveAtPortal(first),
             0x23 => new CancelState(first),
             0x2C => new ToggleAvatar(second) { Position = first },
             _ => null

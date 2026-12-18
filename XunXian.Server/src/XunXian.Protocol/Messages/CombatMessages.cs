@@ -2,7 +2,19 @@ namespace XunXian.Protocol;
 
 public sealed record SkillStart(ushort Actor, ushort Skill, ushort Target, byte Method, uint Seed, ushort Yaw,
     float X, float Z, ulong Navigation) : ServerMessage;
+public sealed record TargetSkillStart(ushort Actor, ushort Skill, ushort Target, byte Method, uint Seed, ushort Yaw) : ServerMessage;
 public sealed record SkillStop(ushort Actor, ushort Yaw, uint Seed = 0) : ServerMessage;
+public sealed record ActorPosture(ushort Actor, byte Status, int First = 0, int Second = 0) : ServerMessage;
+public static class ActorPostureStatus
+{
+    public const byte Normal = 0;
+    public const byte Knockdown = 1;
+    public const byte StandUp = 2;
+    public const byte Knockback = 3;
+    public const byte KnockbackDown = 4;
+    public const byte Knockup = 5;
+    public const byte Guard = 6;
+}
 public sealed record SkillRejected(SkillRejection Reason) : ServerMessage;
 public enum SkillRejection
 {

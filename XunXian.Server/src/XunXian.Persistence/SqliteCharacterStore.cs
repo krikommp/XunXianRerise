@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using Server;
 
 namespace XunXian.Persistence;
@@ -6,7 +7,10 @@ namespace XunXian.Persistence;
 public sealed record CharacterResidence(byte HomeLine, ulong? Guild);
 public sealed record SavedBuff(ushort Serial, ushort Group, long Expires, long? NextPulse = null, int Interval = 0, int Amount = 0);
 public sealed record SavedCooldown(int Group, long Ready);
-public sealed record CharacterTiming(SavedBuff[] Buffs, SavedCooldown[] Cooldowns);
+public sealed record SavedShield(ushort Group, int Remaining, long ExpiresAtMs);
+public sealed record CharacterTiming(SavedBuff[] Buffs, SavedCooldown[] Cooldowns,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SavedShield[]? Shields = null);
+public sealed record CombatVitalsCheckpoint(int Health, int Mana, int Rage, int Stamina);
 public sealed record CharacterSnapshot(ulong Id, ulong Account, long Revision, byte[] Save,
     CharacterResidence? Residence = null, long GameTick = 0, CharacterTiming? Timing = null,
     CharacterQuests? Quests = null, CharacterInventory? Inventory = null,
@@ -19,7 +23,10 @@ public sealed record CharacterReceipt(long Revision, bool Replayed);
 public sealed record CharacterCheckpoint(
     ulong Id, ulong Account, int Scene, int Line,
     float X, float Y, float Z,
-    CharacterTiming? Timing, long GameTick, SavedQuestUnit[]? ActiveQuests = null);
+    CharacterTiming? Timing, long GameTick, SavedQuestUnit[]? ActiveQuests = null)
+{
+    public CombatVitalsCheckpoint? Vitals { get; init; }
+}
 public sealed record CheckpointFailure(ulong Id, string Reason);
 public sealed record CheckpointBatchResult(
     IReadOnlyList<ulong> Committed,
@@ -185,6 +192,15 @@ public sealed class SqliteCharacterStore : IDisposable
             WriteSkills(database, ulong.Parse(id), null, skills);
             return SkillSaveCodec.Strip(document);
         });
+        Migrate(db, 5, null, static database => database.Execute("""
+            CREATE TABLE IF NOT EXISTS character_shield (
+                id TEXT NOT NULL REFERENCES character_state(id),
+                group_id INTEGER NOT NULL CHECK(group_id BETWEEN 1 AND 65535),
+                remaining INTEGER NOT NULL CHECK(remaining >= 0),
+                expires_at_ms INTEGER NOT NULL CHECK(expires_at_ms >= 0),
+                PRIMARY KEY(id, group_id)
+            );
+            """));
     }
 
     private static void EnsureCharacterStateColumns(SqliteDatabase db)
@@ -203,7 +219,7 @@ public sealed class SqliteCharacterStore : IDisposable
     }
 
     private static void Migrate(SqliteDatabase db, int targetVersion,
-        Func<SqliteDatabase, string, byte[], byte[]?> migratePayload, Action<SqliteDatabase>? prepare = null)
+        Func<SqliteDatabase, string, byte[], byte[]?>? migratePayload, Action<SqliteDatabase>? prepare = null)
     {
         if (SchemaVersion(db) >= targetVersion) return;
         db.Execute("BEGIN IMMEDIATE");
@@ -212,18 +228,21 @@ public sealed class SqliteCharacterStore : IDisposable
             if (SchemaVersion(db) < targetVersion)
             {
                 prepare?.Invoke(db);
-                List<(string Id, byte[] Payload)> characters = [];
-                using (var rows = db.Prepare("SELECT id, payload FROM character_state"))
-                    while (rows.Step()) characters.Add((rows.Text(0), rows.Blob(1)));
-
-                foreach (var (id, payload) in characters)
+                if (migratePayload != null)
                 {
-                    var baseSave = migratePayload(db, id, payload);
-                    if (baseSave == null) continue;
-                    using var update = db.Prepare("UPDATE character_state SET payload=?2 WHERE id=?1");
-                    update.Bind(1, id);
-                    update.Bind(2, baseSave);
-                    update.Step();
+                    List<(string Id, byte[] Payload)> characters = [];
+                    using (var rows = db.Prepare("SELECT id, payload FROM character_state"))
+                        while (rows.Step()) characters.Add((rows.Text(0), rows.Blob(1)));
+
+                    foreach (var (id, payload) in characters)
+                    {
+                        var baseSave = migratePayload(db, id, payload);
+                        if (baseSave == null) continue;
+                        using var update = db.Prepare("UPDATE character_state SET payload=?2 WHERE id=?1");
+                        update.Bind(1, id);
+                        update.Bind(2, baseSave);
+                        update.Step();
+                    }
                 }
                 db.Execute(FormattableString.Invariant($"PRAGMA user_version = {targetVersion}"));
             }
@@ -448,14 +467,7 @@ public sealed class SqliteCharacterStore : IDisposable
         {
             if (ProfileSaveCodec.IsCoreAttribute(attrId) ||
                 old.Attributes.TryGetValue(attrId, out int oldValue) && oldValue == value) continue;
-            using var upsert = db.Prepare("""
-                INSERT INTO character_attribute(id, attr_id, value) VALUES(?1, ?2, ?3)
-                ON CONFLICT(id, attr_id) DO UPDATE SET value=excluded.value
-                """);
-            upsert.Bind(1, key);
-            upsert.Bind(2, attrId);
-            upsert.Bind(3, value);
-            upsert.Step();
+            UpsertAttribute(db, key, attrId, value);
         }
         foreach (int flagId in old.Flags)
         {
@@ -541,6 +553,18 @@ public sealed class SqliteCharacterStore : IDisposable
         delete.Step();
     }
 
+    private static void UpsertAttribute(SqliteDatabase db, string key, int attrId, int value)
+    {
+        using var upsert = db.Prepare("""
+            INSERT INTO character_attribute(id, attr_id, value) VALUES(?1, ?2, ?3)
+            ON CONFLICT(id, attr_id) DO UPDATE SET value=excluded.value
+            """);
+        upsert.Bind(1, key);
+        upsert.Bind(2, attrId);
+        upsert.Bind(3, value);
+        upsert.Step();
+    }
+
     private static CharacterTiming ReadTiming(SqliteDatabase db, ulong id)
     {
         List<SavedBuff> buffs = [];
@@ -557,7 +581,13 @@ public sealed class SqliteCharacterStore : IDisposable
             rows.Bind(1, id.ToString());
             while (rows.Step()) cooldowns.Add(new(checked((int)rows.Integer(0)), rows.Integer(1)));
         }
-        return new(buffs.ToArray(), cooldowns.ToArray());
+        List<SavedShield> shields = [];
+        using (var rows = db.Prepare("SELECT group_id, remaining, expires_at_ms FROM character_shield WHERE id=?1 ORDER BY group_id"))
+        {
+            rows.Bind(1, id.ToString());
+            while (rows.Step()) shields.Add(new(checked((ushort)rows.Integer(0)), checked((int)rows.Integer(1)), rows.Integer(2)));
+        }
+        return new(buffs.ToArray(), cooldowns.ToArray(), shields.Count == 0 ? null : shields.ToArray());
     }
 
     private static CharacterQuests ReadQuests(SqliteDatabase db, string id)
@@ -921,9 +951,11 @@ public sealed class SqliteCharacterStore : IDisposable
                             Bits(stored.X) != Bits(item.X) || Bits(stored.Y) != Bits(item.Y) || Bits(stored.Z) != Bits(item.Z);
                         bool timingChanged = item.Timing != null && (previous.Timing == null ||
                             !item.Timing.Buffs.SequenceEqual(previous.Timing.Buffs) ||
-                            !item.Timing.Cooldowns.SequenceEqual(previous.Timing.Cooldowns));
+                            !item.Timing.Cooldowns.SequenceEqual(previous.Timing.Cooldowns) ||
+                            !(item.Timing.Shields ?? []).OrderBy(shield => shield.Group).SequenceEqual(previous.Timing.Shields ?? []));
                         var questUpdates = CheckpointQuestUpdates(previous.Quests, item.ActiveQuests);
-                        if (!locationChanged && !timingChanged && questUpdates.Count == 0)
+                        var vitalUpdates = CheckpointVitalUpdates(previous.Profile, item.Vitals);
+                        if (!locationChanged && !timingChanged && questUpdates.Count == 0 && vitalUpdates.Count == 0)
                         {
                             db.Execute("RELEASE SAVEPOINT cp");
                             continue;
@@ -937,7 +969,8 @@ public sealed class SqliteCharacterStore : IDisposable
                         var write = new CharacterWrite(item.Id, item.Account, previous.Revision, Guid.Empty, blob,
                             previous.Residence, item.GameTick, timingChanged ? item.Timing : null);
                         var location = new V11Location(checked((ushort)item.Scene), checked((byte)item.Line), item.X, item.Y, item.Z);
-                        WriteState(db, write, previous, revision, 0, location);
+                        WriteState(db, write, previous, revision, 0, location, updatePayload: locationChanged);
+                        foreach (var (attribute, value) in vitalUpdates) UpsertAttribute(db, item.Id.ToString(), attribute, value);
                         if (timingChanged) WriteTiming(db, item.Id, item.Timing!);
                         foreach (var unit in questUpdates) UpdateQuestCheckpoint(db, item.Id.ToString(), unit);
                         WriteClock(db, item.GameTick);
@@ -963,6 +996,22 @@ public sealed class SqliteCharacterStore : IDisposable
             }
             return new(committed, failed);
         }
+    }
+
+    private static List<(int Attribute, int Value)> CheckpointVitalUpdates(CharacterProfile? previous, CombatVitalsCheckpoint? vitals)
+    {
+        List<(int, int)> updates = [];
+        if (vitals == null) return updates;
+        var attributes = (previous ?? CharacterProfile.Empty).Attributes;
+        void AddIfChanged(int attribute, int value)
+        {
+            if (!attributes.TryGetValue(attribute, out int saved) || saved != value) updates.Add((attribute, value));
+        }
+        AddIfChanged(PlayerAttributeIds.Health, vitals.Health);
+        AddIfChanged(PlayerAttributeIds.Mana, vitals.Mana);
+        AddIfChanged(PlayerAttributeIds.Rage, vitals.Rage);
+        AddIfChanged(PlayerAttributeIds.CurrentStamina, vitals.Stamina);
+        return updates;
     }
 
     private static void EnsureOwner(CharacterWrite write, CharacterSnapshot? previous)
@@ -999,10 +1048,11 @@ public sealed class SqliteCharacterStore : IDisposable
     {
         if (timing.Buffs.Any(buff => buff.Serial == 0 || buff.Group == 0 || buff.Expires < 0 ||
                 (buff.NextPulse is long next && (next < 0 || next > buff.Expires || buff.Interval <= 0))) ||
-            timing.Cooldowns.Any(cooldown => cooldown.Group <= 0 || cooldown.Ready < 0))
+            timing.Cooldowns.Any(cooldown => cooldown.Group <= 0 || cooldown.Ready < 0) ||
+            timing.Shields?.Any(shield => shield.Group == 0 || shield.Remaining < 0 || shield.ExpiresAtMs < 0) == true)
             throw new InvalidDataException("invalid saved timing");
         var key = id.ToString();
-        foreach (var table in new[] { "character_buff", "character_cooldown" })
+        foreach (var table in new[] { "character_buff", "character_cooldown", "character_shield" })
         {
             using var clear = db.Prepare($"DELETE FROM {table} WHERE id=?1");
             clear.Bind(1, key);
@@ -1028,16 +1078,26 @@ public sealed class SqliteCharacterStore : IDisposable
             add.Bind(3, cooldown.Ready);
             add.Step();
         }
+        foreach (var shield in timing.Shields ?? [])
+        {
+            using var add = db.Prepare("INSERT INTO character_shield(id, group_id, remaining, expires_at_ms) VALUES(?1, ?2, ?3, ?4)");
+            add.Bind(1, key);
+            add.Bind(2, shield.Group);
+            add.Bind(3, shield.Remaining);
+            add.Bind(4, shield.ExpiresAtMs);
+            add.Step();
+        }
     }
 
     private static void WriteState(SqliteDatabase db, CharacterWrite write, CharacterSnapshot? previous, long revision,
-        int slot, V11Location location)
+        int slot, V11Location location, bool updatePayload = true)
     {
-        const string values = "revision=?4, scene=?5, line=?6, x=?7, y=?8, z=?9, home=?10, guild=?11, tick=?12, payload=?13";
+        const string values = "revision=?4, scene=?5, line=?6, x=?7, y=?8, z=?9, home=?10, guild=?11, tick=?12";
+        string payload = updatePayload ? ", payload=?13" : "";
         using var query = db.Prepare(previous == null ? """
             INSERT INTO character_state(id, account, slot, revision, scene, line, x, y, z, home, guild, tick, payload, format)
             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 11)
-            """ : $"UPDATE character_state SET {values} WHERE id=?1 AND account=?2 AND revision=?3");
+            """ : $"UPDATE character_state SET {values}{payload} WHERE id=?1 AND account=?2 AND revision=?3");
         void Optional(int index, long? value)
         {
             if (value is long number) query.Bind(index, number);
@@ -1057,7 +1117,7 @@ public sealed class SqliteCharacterStore : IDisposable
         if (residence?.Guild is ulong guild) query.Bind(11, guild.ToString());
         else query.Null(11);
         query.Bind(12, write.GameTick ?? previous?.GameTick ?? 0);
-        query.Bind(13, write.Save);
+        if (previous == null || updatePayload) query.Bind(13, write.Save);
         query.Step();
         if (db.Changes != 1) throw new CharacterConflictException("character revision changed");
     }
@@ -1073,8 +1133,14 @@ public sealed class SqliteCharacterStore : IDisposable
         hash.AppendData(System.Text.Encoding.ASCII.GetBytes(metadata));
         hash.AppendData([0]);
         hash.AppendData(baseSave);
-        if (write.Timing != null)
-            hash.AppendData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(write.Timing));
+        if (write.Timing is { } timing)
+        {
+            if (timing.Shields is { Length: > 0 } shields)
+                timing = timing with { Shields = shields.OrderBy(shield => shield.Group).ToArray() };
+            else if (timing.Shields != null)
+                timing = timing with { Shields = null };
+            hash.AppendData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(timing));
+        }
         if (quests != null) QuestSaveCodec.AppendCanonicalDigest(hash, quests);
         if (inventory != null) InventorySaveCodec.AppendCanonicalDigest(hash, inventory);
         if (profile != null) ProfileSaveCodec.AppendCanonicalDigest(hash, profile);

@@ -30,6 +30,183 @@ static class AsyncPersistenceTests
         Check.Equal(expected, SavedLocation.Read(SaveDocument.Parse(snapshot.Save)), $"character {snapshot.Id} location");
     }
 
+    private static void CheckVitals(byte[] v11, CombatVitalsCheckpoint expected)
+    {
+        var attributes = PlayerAttributes.Read(v11);
+        Check.Equal(expected, new CombatVitalsCheckpoint(attributes[7], attributes[8], attributes[9], attributes[10]));
+    }
+
+    [Test]
+    static void vitals_only_checkpoint_persists_across_restart()
+    {
+        var root = Directory.CreateTempSubdirectory("xx-async-vitals-");
+        try
+        {
+            const ulong id = 101;
+            var path = Path.Combine(root.FullName, "characters.sqlite");
+            var vitals = new CombatVitalsCheckpoint(111, 22, 33, 44);
+            CharacterSnapshot before;
+            using (var store = new SqliteCharacterStore(path))
+            {
+                Seed(store, id);
+                before = store.Read(id)!;
+                using var plane = new OfflineControlPlane(database: store);
+                plane.EnqueueCheckpoint(Account, id, 1, 1, 0, 0, 0, null, 2000, vitals: vitals);
+                plane.FlushPersistence();
+            }
+
+            using var reopened = new SqliteCharacterStore(path);
+            var saved = reopened.Read(id)!;
+            Check.Equal(before.Revision + 1, saved.Revision);
+            Check.True(before.Save.SequenceEqual(saved.Save));
+            Check.Equal(before.Profile!.Money, saved.Profile!.Money);
+            CheckVitals(reopened.ExportV11(id)!, vitals);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Test]
+    static void unchanged_vitals_checkpoint_does_not_bump_revision()
+    {
+        var root = Directory.CreateTempSubdirectory("xx-async-unchanged-vitals-");
+        try
+        {
+            const ulong id = 101;
+            using var store = new SqliteCharacterStore(Path.Combine(root.FullName, "characters.sqlite"));
+            Seed(store, id);
+            var checkpoint = new CharacterCheckpoint(id, Account, 1, 1, 0, 0, 0, null, 2000)
+                { Vitals = new(111, 22, 33, 44) };
+            Check.Equal(id, store.CommitCheckpoints([checkpoint], null).Committed.Single());
+            long revision = store.Read(id)!.Revision;
+
+            var replay = store.CommitCheckpoints([checkpoint with { GameTick = 3000 }], null);
+            Check.Equal(0, replay.Committed.Count);
+            Check.Equal(0, replay.Failed.Count);
+            Check.Equal(revision, store.Read(id)!.Revision);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Test]
+    static void movement_checkpoint_merges_into_pending_combat_state()
+    {
+        var root = Directory.CreateTempSubdirectory("xx-async-merge-");
+        try
+        {
+            const ulong id = 101, blockerId = 102;
+            using var store = new SqliteCharacterStore(Path.Combine(root.FullName, "characters.sqlite"));
+            Seed(store, id);
+            Seed(store, blockerId);
+            var vitals = new CombatVitalsCheckpoint(111, 22, 33, 44);
+            var timing = new CharacterTiming([new SavedBuff(1, 99, 5000)], []);
+            var combat = new CharacterCheckpoint(id, Account, 1, 1, 0, 0, 0, timing, 2000) { Vitals = vitals };
+            var blocker = new CharacterCheckpoint(blockerId, Account, 1, 1, 10, 0, 10, null, 1000);
+            using var queue = new CharacterWriteQueue(store, maxBatchSize: 1);
+
+            var result = store.CommitCheckpoints([blocker], null, _ =>
+            {
+                queue.Enqueue(blocker);
+                queue.Enqueue(combat);
+                queue.Enqueue(new(id, Account, 1, 1, 20, 0, 30, null, 3000));
+            });
+            Check.Equal(blockerId, result.Committed.Single());
+            queue.WaitForIdle(id);
+            queue.Flush();
+
+            var saved = store.Read(id)!;
+            Check.Equal(2L, saved.Revision);
+            CheckLocation(saved, new(20, 0, 30));
+            Check.Equal(timing.Buffs.Single(), saved.Timing!.Buffs.Single());
+            CheckVitals(store.ExportV11(id)!, vitals);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Test]
+    static void failed_combat_checkpoint_rolls_back_and_retains_state_for_movement_retry()
+    {
+        var root = Directory.CreateTempSubdirectory("xx-async-vitals-retry-");
+        try
+        {
+            const ulong id = 101;
+            var path = Path.Combine(root.FullName, "characters.sqlite");
+            using var store = new SqliteCharacterStore(path);
+            Seed(store, id);
+            var before = store.Read(id)!;
+            byte[] beforeV11 = store.ExportV11(id)!;
+            using var raw = new SqliteDatabase(path);
+            raw.Execute("""
+                CREATE TRIGGER reject_shield BEFORE INSERT ON character_shield
+                BEGIN SELECT RAISE(ABORT, 'checkpoint can be retried'); END;
+                """);
+
+            var vitals = new CombatVitalsCheckpoint(111, 22, 33, 44);
+            var shield = new SavedShield(99, 30, 5000);
+            var timing = new CharacterTiming([new SavedBuff(1, 99, 5000)], [], [shield]);
+            using var queue = new CharacterWriteQueue(store);
+            queue.Enqueue(new(id, Account, 1, 1, 0, 0, 0, timing, 2000) { Vitals = vitals });
+            queue.Flush();
+            Check.Equal(id, queue.DrainFailed().Single());
+            var unchanged = store.Read(id)!;
+            Check.Equal(before.Revision, unchanged.Revision);
+            Check.Equal(0, unchanged.Timing!.Buffs.Length);
+            Check.True(unchanged.Timing.Shields == null);
+            Check.True(beforeV11.SequenceEqual(store.ExportV11(id)!));
+
+            raw.Execute("DROP TRIGGER reject_shield");
+            queue.Enqueue(new(id, Account, 1, 1, 20, 0, 30, null, 3000));
+            queue.Flush();
+            Check.Equal(0, queue.DrainFailed().Length);
+            var saved = store.Read(id)!;
+            Check.Equal(before.Revision + 1, saved.Revision);
+            CheckLocation(saved, new(20, 0, 30));
+            Check.Equal(timing.Buffs.Single(), saved.Timing!.Buffs.Single());
+            Check.Equal(shield, saved.Timing.Shields!.Single());
+            CheckVitals(store.ExportV11(id)!, vitals);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Test]
+    static void schema_four_migrates_shield_timing_and_recovers_it_after_restart()
+    {
+        var root = Directory.CreateTempSubdirectory("xx-async-shield-");
+        try
+        {
+            const ulong id = 101;
+            var path = Path.Combine(root.FullName, "characters.sqlite");
+            using (var store = new SqliteCharacterStore(path))
+                Seed(store, id);
+            using (var raw = new SqliteDatabase(path))
+                raw.Execute("DROP TABLE character_shield; PRAGMA user_version = 4;");
+
+            var shield = new SavedShield(99, 30, 5000);
+            var timing = new CharacterTiming([], [], [shield]);
+            var checkpoint = new CharacterCheckpoint(id, Account, 1, 1, 0, 0, 0, timing, 2000);
+            using (var migrated = new SqliteCharacterStore(path))
+            {
+                Check.True(migrated.Read(id)!.Timing!.Shields == null);
+                Check.Equal(id, migrated.CommitCheckpoints([checkpoint], null).Committed.Single());
+            }
+
+            using var reopened = new SqliteCharacterStore(path);
+            Check.Equal(shield, reopened.Read(id)!.Timing!.Shields!.Single());
+            Check.Equal(0, reopened.CommitCheckpoints([checkpoint], null).Committed.Count);
+            var clear = checkpoint with { Timing = new([], [], []), GameTick = 3000 };
+            Check.Equal(id, reopened.CommitCheckpoints([clear], null).Committed.Single());
+            Check.True(reopened.Read(id)!.Timing!.Shields == null);
+
+            var saved = reopened.Read(id)!;
+            var write = new CharacterWrite(id, Account, saved.Revision, Guid.NewGuid(), reopened.ExportV11(id)!,
+                GameTick: 4000, Timing: timing);
+            var receipt = reopened.Commit(write);
+            Check.True(!receipt.Replayed);
+            Check.Equal(new CharacterReceipt(receipt.Revision, true), reopened.Commit(write));
+            Check.Equal(shield, reopened.Read(id)!.Timing!.Shields!.Single());
+        }
+        finally { root.Delete(true); }
+    }
+
     [Test]
     static void async_checkpoint_skips_idle_players_without_bumping_revision()
     {

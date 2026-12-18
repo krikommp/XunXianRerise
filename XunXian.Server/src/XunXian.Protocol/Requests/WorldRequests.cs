@@ -4,7 +4,8 @@ public sealed record SelectTarget(ushort TargetId) : IClientRequest;
 public sealed record ChangeMoveMethod(byte Method) : IClientRequest;
 public sealed record OpenLoot(ushort TargetId) : IClientRequest;
 public sealed record TakeAllLoot : IClientRequest;
-public sealed record ReviveAtPortal : IClientRequest;
+// Mode 0: revive at portal; 1: accept a revival invitation; 4: decline it.
+public sealed record ReviveAtPortal(ushort Mode = 0) : IClientRequest;
 public sealed record CancelState(ushort Serial) : IClientRequest;
 public sealed record ReturnToSelection(int Ping) : IClientRequest;
 public sealed record MoveItem(ushort Source, ushort Destination) : IClientRequest
